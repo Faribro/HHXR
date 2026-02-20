@@ -14,133 +14,24 @@ enum Role {
   SPM
 }
 
-enum InmateType {
-  UNDER_TRIAL
-  CONVICTED
-  OTHER
-}
-
-enum Sex {
-  MALE
-  FEMALE
-  TG
-}
-
-enum ChestXrayResult {
-  SUSPECTED_TB
-  ABNORMAL
-  NORMAL
-}
-
-enum TBType {
-  PULMONARY
-  EXTRAPULMONARY
-}
-
-enum HIVStatus {
-  POSITIVE
-  NEGATIVE
-  UNKNOWN
-}
-
-enum ARTStatus {
-  PRE_ART
-  ON_ART
-}
-
-// Enterprise-grade User model with security tracking
 model User {
-  id              String        @id @default(uuid())
-  name            String
-  email           String        @unique
-  hashedPassword  String
-  role            Role
-  isApproved      Boolean       @default(false)
-  lastLoginIp     String?
-  lastLoginAt     DateTime?
-  facilityCode    String?
-  stateCode       String?
-  districtCode    String?
-  trackingEnabled Boolean       @default(true)
-  createdAt       DateTime      @default(now())
-  updatedAt       DateTime      @updatedAt
-  
-  sessions        Session[]
-  locationLogs    LocationLog[]
-  patients        Patient[]
-  
-  @@index([email])
-  @@index([role, isApproved])
+  id         String    @id @default(uuid())
+  email      String    @unique
+  name       String
+  password   String
+  role       Role      @default(PC)
+  isApproved Boolean   @default(false)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  sessions   Session[]
 }
 
-// Session model for device fingerprinting and offline resilience
 model Session {
-  id          String   @id @default(uuid())
-  userId      String
-  deviceInfo  String
-  expiresAt   DateTime
-  isValid     Boolean  @default(true)
-  createdAt   DateTime @default(now())
+  id         String   @id @default(uuid())
+  userId     String
+  expiresAt  DateTime
+  deviceInfo String?
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   
-  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  
-  @@index([userId, isValid])
-  @@index([expiresAt])
-}
-
-model Patient {
-  id                      String          @id @default(uuid())
-  uniqueId                String          @unique
-  staffName               String
-  submittedOn             DateTime        @default(now())
-  state                   String
-  district                String
-  facilityName            String
-  facilityType            String
-  screeningDate           DateTime?
-  inmateName              String
-  inmateType              InmateType      @default(OTHER)
-  fatherHusbandName       String?
-  dateOfBirth             DateTime?
-  age                     Int?
-  sex                     Sex             @default(MALE)
-  contactNumber           String?
-  address                 String?
-  chestXrayResult         ChestXrayResult?
-  symptoms                String?
-  pastTBHistory           Boolean         @default(false)
-  referralDate            DateTime?
-  referredFacility        String?
-  tbDiagnosed             Boolean         @default(false)
-  diagnosisDate           DateTime?
-  tbType                  TBType?
-  attStartDate            DateTime?
-  treatmentCompletionDate DateTime?
-  hivStatus               HIVStatus       @default(UNKNOWN)
-  artStatus               ARTStatus?
-  artNumber               String?
-  nikshayAbhaId           String?
-  registrationDate        DateTime?
-  remarks                 String?
-  koboUUID                String?         @unique
-  koboID                  String?
-  createdBy               String
-  user                    User            @relation(fields: [createdBy], references: [id], onDelete: Cascade)
-  createdAt               DateTime        @default(now())
-  updatedAt               DateTime        @updatedAt
-  
-  @@index([state, district, facilityName])
-  @@index([uniqueId])
-  @@index([createdBy])
-}
-
-model LocationLog {
-  id        String   @id @default(uuid())
-  userId    String
-  latitude  Float
-  longitude Float
-  timestamp DateTime @default(now())
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@index([userId, timestamp])
+  @@index([userId])
 }

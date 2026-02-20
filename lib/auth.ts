@@ -24,17 +24,9 @@ export const authOptions: NextAuthOptions = {
           return null
         }
 
-        if (!(await compare(credentials.password, user.hashedPassword))) {
+        if (!(await compare(credentials.password, user.password))) {
           return null
         }
-
-        await prisma.user.update({
-          where: { id: user.id },
-          data: {
-            lastLoginAt: new Date(),
-            lastLoginIp: 'web'
-          }
-        })
 
         return {
           id: user.id,

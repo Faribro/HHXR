@@ -4,7 +4,7 @@ import { hash } from 'bcryptjs'
 const prisma = new PrismaClient()
 
 async function main() {
-  const hashedPassword = await hash('Alliance@123', 10)
+  const password = await hash('Alliance@123', 10)
 
   const users = [
     { name: 'PC User', email: 'pc@alliance.in', role: 'PC', isApproved: true },
@@ -17,7 +17,7 @@ async function main() {
     await prisma.user.upsert({
       where: { email: userData.email },
       update: { isApproved: true },
-      create: { ...userData, hashedPassword },
+      create: { ...userData, password },
     })
     console.log(`✅ ${userData.email} (${userData.role})`)
   }
