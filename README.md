@@ -161,10 +161,59 @@ model User {
   email           String        @unique
   password        String
   role            Role
+  facilityCode    String?       // For ID generation
+  stateCode       String?
+  districtCode    String?
   trackingEnabled Boolean       @default(true)
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
   locationLogs    LocationLog[]
+  patients        Patient[]
+}
+
+model Patient {
+  id                      String          @id @default(cuid())
+  uniqueId                String          @unique // AI-{State}-{District}-{Facility}-{Seq}
+  staffName               String
+  submittedOn             DateTime        @default(now())
+  state                   String
+  district                String
+  facilityName            String
+  facilityType            String
+  screeningDate           DateTime?
+  inmateName              String
+  inmateType              InmateType
+  fatherHusbandName       String?
+  dateOfBirth             DateTime?
+  age                     Int?
+  sex                     Sex
+  contactNumber           String?
+  address                 String?
+  chestXrayResult         ChestXrayResult?
+  symptoms                String?
+  pastTBHistory           Boolean
+  referralDate            DateTime?
+  referredFacility        String?
+  tbDiagnosed             Boolean
+  diagnosisDate           DateTime?
+  tbType                  TBType?
+  attStartDate            DateTime?
+  treatmentCompletionDate DateTime?
+  hivStatus               HIVStatus
+  artStatus               ARTStatus?
+  artNumber               String?
+  nikshayAbhaId           String?
+  registrationDate        DateTime?
+  remarks                 String?
+  koboUUID                String?         @unique
+  koboID                  String?
+  createdBy               String
+  user                    User            @relation(fields: [createdBy], references: [id])
+  createdAt               DateTime        @default(now())
+  updatedAt               DateTime        @updatedAt
+  
+  @@index([state, district, facilityName])
+  @@index([uniqueId])
 }
 
 model LocationLog {
@@ -178,6 +227,38 @@ model LocationLog {
   @@index([userId, timestamp])
 }
 ```
+
+## 🏥 Patient Registration System
+
+### Unique ID Format
+`AI-{State}-{District}-{Facility}-{Seq}`
+
+**Example**: `AI-MH-PU-CJ-000001` (Maharashtra, Pune, Central Jail, Patient #1)
+
+### 34-Column Form Structure
+- **Identity Tab**: Staff, State, District, Facility, Patient Details (16 fields)
+- **Clinical Tab**: X-ray, Symptoms, TB Diagnosis, Treatment (10 fields)
+- **Sample/HIV Tab**: HIV Status, ART, NIKSHAY ID, Remarks (6 fields)
+
+### Access Form
+- **Local**: http://localhost:3000/dashboard/pc/new-patient
+- **Production**: https://hhxr-tb-app.vercel.app/dashboard/pc/new-patient
+
+### Test Users (Password: Alliance@123)
+```bash
+bun run seed-users.ts  # Create test users
+```
+- pc@alliance.in (PC)
+- me@alliance.in (M&E)
+- pm@alliance.in (PM)
+- spm@alliance.in (SPM)
+
+### Database Connection Issue Fix
+If "Invalid credentials" error occurs:
+1. Check Azure PostgreSQL firewall allows Vercel IPs
+2. Verify DATABASE_URL in Vercel environment variables
+3. Run `bun run seed-users.ts` to create test users locally
+4. For production: Add Vercel IP ranges to Azure firewall
 
 ## 🎨 UI Components
 
