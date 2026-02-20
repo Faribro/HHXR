@@ -30,7 +30,7 @@ export default function NewPatientPage() {
   const [activeTab, setActiveTab] = useState("identity")
 
   const form = useForm<PatientFormValues>({
-    resolver: zodResolver(patientFormSchema),
+    resolver: zodResolver(patientFormSchema) as any,
     defaultValues: {
       staffName: session?.user?.email?.split('@')[0] || "",
       inmateType: "OTHER",
