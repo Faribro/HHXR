@@ -20,12 +20,17 @@ export const authOptions: NextAuthOptions = {
           where: { email: credentials.email }
         })
 
-        if (!user || !user.isApproved) {
+        if (!user) {
           return null
         }
 
-        if (!(await compare(credentials.password, user.password))) {
+        const isValid = await compare(credentials.password, user.password)
+        if (!isValid) {
           return null
+        }
+
+        if (!user.isApproved) {
+          throw new Error("Account pending State Program Manager approval.")
         }
 
         return {
@@ -33,6 +38,7 @@ export const authOptions: NextAuthOptions = {
           email: user.email,
           name: user.name,
           role: user.role,
+          isApproved: user.isApproved,
         }
       }
     })
@@ -40,20 +46,20 @@ export const authOptions: NextAuthOptions = {
   callbacks: {
     async jwt({ token, user }) {
       if (user) {
+        token.id = user.id
         token.role = user.role
+        token.isApproved = user.isApproved
       }
       return token
     },
     async session({ session, token }) {
       if (session.user) {
+        session.user.id = token.id as string
         session.user.role = token.role as string
-        session.user.id = token.sub as string
+        session.user.isApproved = token.isApproved as boolean
       }
       return session
     },
-    async signIn({ user }) {
-      return true
-    }
   },
   pages: {
     signIn: "/login",
