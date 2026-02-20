@@ -14,21 +14,6 @@ enum Role {
   SPM
 }
 
-model User {
-  id              String        @id @default(cuid())
-  email           String        @unique
-  password        String
-  role            Role
-  facilityCode    String?       // For ID generation (e.g., "CJ", "DJ")
-  stateCode       String?       // For ID generation (e.g., "MH", "GJ")
-  districtCode    String?       // For ID generation (e.g., "PU", "MU")
-  trackingEnabled Boolean       @default(true)
-  createdAt       DateTime      @default(now())
-  updatedAt       DateTime      @updatedAt
-  locationLogs    LocationLog[]
-  patients        Patient[]
-}
-
 enum InmateType {
   UNDER_TRIAL
   CONVICTED
@@ -63,58 +48,86 @@ enum ARTStatus {
   ON_ART
 }
 
+// Enterprise-grade User model with security tracking
+model User {
+  id              String        @id @default(uuid())
+  name            String
+  email           String        @unique
+  hashedPassword  String
+  role            Role
+  isApproved      Boolean       @default(false)
+  lastLoginIp     String?
+  lastLoginAt     DateTime?
+  facilityCode    String?
+  stateCode       String?
+  districtCode    String?
+  trackingEnabled Boolean       @default(true)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  
+  sessions        Session[]
+  locationLogs    LocationLog[]
+  patients        Patient[]
+  
+  @@index([email])
+  @@index([role, isApproved])
+}
+
+// Session model for device fingerprinting and offline resilience
+model Session {
+  id          String   @id @default(uuid())
+  userId      String
+  deviceInfo  String
+  expiresAt   DateTime
+  isValid     Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@index([userId, isValid])
+  @@index([expiresAt])
+}
+
 model Patient {
-  id                    String          @id @default(cuid())
-  uniqueId              String          @unique // AI-{State}-{District}-{Facility}-{Seq}
-  
-  // Identity Section (Columns 1-8)
-  staffName             String
-  submittedOn           DateTime        @default(now())
-  state                 String
-  district              String
-  facilityName          String
-  facilityType          String
-  screeningDate         DateTime?
-  
-  // Patient Details (Columns 9-16)
-  inmateName            String
-  inmateType            InmateType      @default(OTHER)
-  fatherHusbandName     String?
-  dateOfBirth           DateTime?
-  age                   Int?
-  sex                   Sex             @default(MALE)
-  contactNumber         String?
-  address               String?
-  
-  // Clinical Section (Columns 17-26)
-  chestXrayResult       ChestXrayResult?
-  symptoms              String?         // Comma-separated
-  pastTBHistory         Boolean         @default(false)
-  referralDate          DateTime?
-  referredFacility      String?
-  tbDiagnosed           Boolean         @default(false)
-  diagnosisDate         DateTime?
-  tbType                TBType?
-  attStartDate          DateTime?
+  id                      String          @id @default(uuid())
+  uniqueId                String          @unique
+  staffName               String
+  submittedOn             DateTime        @default(now())
+  state                   String
+  district                String
+  facilityName            String
+  facilityType            String
+  screeningDate           DateTime?
+  inmateName              String
+  inmateType              InmateType      @default(OTHER)
+  fatherHusbandName       String?
+  dateOfBirth             DateTime?
+  age                     Int?
+  sex                     Sex             @default(MALE)
+  contactNumber           String?
+  address                 String?
+  chestXrayResult         ChestXrayResult?
+  symptoms                String?
+  pastTBHistory           Boolean         @default(false)
+  referralDate            DateTime?
+  referredFacility        String?
+  tbDiagnosed             Boolean         @default(false)
+  diagnosisDate           DateTime?
+  tbType                  TBType?
+  attStartDate            DateTime?
   treatmentCompletionDate DateTime?
-  
-  // Sample/HIV Section (Columns 27-32)
-  hivStatus             HIVStatus       @default(UNKNOWN)
-  artStatus             ARTStatus?
-  artNumber             String?
-  nikshayAbhaId         String?
-  registrationDate      DateTime?
-  remarks               String?
-  
-  // Metadata (Columns 33-34)
-  koboUUID              String?         @unique
-  koboID                String?
-  
-  // Relations
-  createdBy             String
-  user                  User            @relation(fields: [createdBy], references: [id], onDelete: Cascade)
-  createdAt             DateTime        @default(now())
-  updatedAt             DateTime        @updatedAt
+  hivStatus               HIVStatus       @default(UNKNOWN)
+  artStatus               ARTStatus?
+  artNumber               String?
+  nikshayAbhaId           String?
+  registrationDate        DateTime?
+  remarks                 String?
+  koboUUID                String?         @unique
+  koboID                  String?
+  createdBy               String
+  user                    User            @relation(fields: [createdBy], references: [id], onDelete: Cascade)
+  createdAt               DateTime        @default(now())
+  updatedAt               DateTime        @updatedAt
   
   @@index([state, district, facilityName])
   @@index([uniqueId])
@@ -122,7 +135,7 @@ model Patient {
 }
 
 model LocationLog {
-  id        String   @id @default(cuid())
+  id        String   @id @default(uuid())
   userId    String
   latitude  Float
   longitude Float

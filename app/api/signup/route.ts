@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma"
 import { z } from "zod"
 
 const signupSchema = z.object({
+  name: z.string().min(3),
   email: z.string().email(),
   password: z.string().min(8),
   role: z.enum(["PC", "ME", "PM", "SPM"]),
@@ -14,7 +15,7 @@ export async function POST(req: Request) {
     const body = await req.json()
     console.log("[SIGNUP API] Received body:", body)
     
-    const { email, password, role } = signupSchema.parse(body)
+    const { name, email, password, role } = signupSchema.parse(body)
 
     const exists = await prisma.user.findUnique({
       where: { email }
@@ -28,9 +29,11 @@ export async function POST(req: Request) {
 
     const user = await prisma.user.create({
       data: {
+        name,
         email,
-        password: hashedPassword,
+        hashedPassword,
         role,
+        isApproved: false,
       }
     })
 
