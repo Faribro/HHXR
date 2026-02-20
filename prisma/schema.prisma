@@ -15,14 +15,110 @@ enum Role {
 }
 
 model User {
-  id            String        @id @default(cuid())
-  email         String        @unique
-  password      String
-  role          Role
-  trackingEnabled Boolean     @default(true)
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
-  locationLogs  LocationLog[]
+  id              String        @id @default(cuid())
+  email           String        @unique
+  password        String
+  role            Role
+  facilityCode    String?       // For ID generation (e.g., "CJ", "DJ")
+  stateCode       String?       // For ID generation (e.g., "MH", "GJ")
+  districtCode    String?       // For ID generation (e.g., "PU", "MU")
+  trackingEnabled Boolean       @default(true)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  locationLogs    LocationLog[]
+  patients        Patient[]
+}
+
+enum InmateType {
+  UNDER_TRIAL
+  CONVICTED
+  OTHER
+}
+
+enum Sex {
+  MALE
+  FEMALE
+  TG
+}
+
+enum ChestXrayResult {
+  SUSPECTED_TB
+  ABNORMAL
+  NORMAL
+}
+
+enum TBType {
+  PULMONARY
+  EXTRAPULMONARY
+}
+
+enum HIVStatus {
+  POSITIVE
+  NEGATIVE
+  UNKNOWN
+}
+
+enum ARTStatus {
+  PRE_ART
+  ON_ART
+}
+
+model Patient {
+  id                    String          @id @default(cuid())
+  uniqueId              String          @unique // AI-{State}-{District}-{Facility}-{Seq}
+  
+  // Identity Section (Columns 1-8)
+  staffName             String
+  submittedOn           DateTime        @default(now())
+  state                 String
+  district              String
+  facilityName          String
+  facilityType          String
+  screeningDate         DateTime?
+  
+  // Patient Details (Columns 9-16)
+  inmateName            String
+  inmateType            InmateType      @default(OTHER)
+  fatherHusbandName     String?
+  dateOfBirth           DateTime?
+  age                   Int?
+  sex                   Sex             @default(MALE)
+  contactNumber         String?
+  address               String?
+  
+  // Clinical Section (Columns 17-26)
+  chestXrayResult       ChestXrayResult?
+  symptoms              String?         // Comma-separated
+  pastTBHistory         Boolean         @default(false)
+  referralDate          DateTime?
+  referredFacility      String?
+  tbDiagnosed           Boolean         @default(false)
+  diagnosisDate         DateTime?
+  tbType                TBType?
+  attStartDate          DateTime?
+  treatmentCompletionDate DateTime?
+  
+  // Sample/HIV Section (Columns 27-32)
+  hivStatus             HIVStatus       @default(UNKNOWN)
+  artStatus             ARTStatus?
+  artNumber             String?
+  nikshayAbhaId         String?
+  registrationDate      DateTime?
+  remarks               String?
+  
+  // Metadata (Columns 33-34)
+  koboUUID              String?         @unique
+  koboID                String?
+  
+  // Relations
+  createdBy             String
+  user                  User            @relation(fields: [createdBy], references: [id], onDelete: Cascade)
+  createdAt             DateTime        @default(now())
+  updatedAt             DateTime        @updatedAt
+  
+  @@index([state, district, facilityName])
+  @@index([uniqueId])
+  @@index([createdBy])
 }
 
 model LocationLog {
