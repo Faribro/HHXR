@@ -1,0 +1,9 @@
+{
+  "buildCommand": "prisma generate && next build",
+  "installCommand": "bun install",
+  "framework": "nextjs",
+  "env": {
+    "SKIP_ENV_VALIDATION": "1",
+    "PRISMA_GENERATE_SKIP_AUTOINSTALL": "1"
+  }
+}

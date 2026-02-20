@@ -1,5 +1,5 @@
 {
-  "name": "hhxr",
+  "name": "hhxr-tb-app",
   "version": "18.0.0",
   "private": true,
   "scripts": {
@@ -24,7 +24,7 @@
     "@radix-ui/react-toast": "^1.2.4",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "tailwind-merge": "^2.2.0",
+    "tailwind-merge": "^2.6.0",
     "lucide-react": "^0.468.0",
     "bcryptjs": "^2.4.3"
   },
