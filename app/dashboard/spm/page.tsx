@@ -22,7 +22,7 @@ export default function SPMDashboard() {
 
   return (
     <div className="min-h-screen bg-gray-50">
-      <header className="bg-primary text-white p-4">
+      <header className="bg-[#0284c7] text-white p-4">
         <div className="container mx-auto flex justify-between items-center">
           <div className="font-bold text-xl">ALLIANCE INDIA - SPM Dashboard</div>
           <Button variant="secondary" onClick={() => signOut({ callbackUrl: "/login" })}>
@@ -33,7 +33,13 @@ export default function SPMDashboard() {
       <main className="container mx-auto p-8">
         <div className="bg-white rounded-lg shadow p-6 space-y-4">
           <h1 className="text-2xl font-bold">Welcome, {session?.user?.email}</h1>
-          <p className="text-muted-foreground">Role: SPM (Senior Project Manager)</p>
+          <p className="text-muted-foreground">Role: SPM (State Program Manager)</p>
+          
+          <div className="mt-6">
+            <Button onClick={() => router.push('/dashboard/spm/approvals')} className="bg-[#0284c7] hover:bg-[#0369a1]">
+              Manage User Approvals
+            </Button>
+          </div>
           
           {permission !== "granted" && (
             <div className="bg-yellow-50 border border-yellow-200 rounded p-4">
