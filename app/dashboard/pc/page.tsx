@@ -36,8 +36,11 @@ export default function PCDashboard() {
           <p className="text-muted-foreground">Role: PC (Project Coordinator)</p>
           
           <div className="mt-6">
-            <Button onClick={() => router.push('/dashboard/pc/new-patient')} className="bg-[#0284c7] hover:bg-[#0369a1]">
+            <Button onClick={() => router.push('/dashboard/pc/new-patient')} className="bg-[#0284c7] hover:bg-[#0369a1] mr-3">
               + New Patient Registration
+            </Button>
+            <Button onClick={() => router.push('/dashboard/pc/wizard')} variant="outline" className="border-[#0284c7] text-[#0284c7]">
+              📱 Mobile Wizard
             </Button>
           </div>
           
