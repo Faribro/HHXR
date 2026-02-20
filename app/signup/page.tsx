@@ -19,9 +19,7 @@ const signupSchema = z.object({
   email: z.string().email("Invalid email format"),
   password: z.string().min(8, "Password must be at least 8 characters"),
   confirmPassword: z.string().min(8, "Please confirm your password"),
-  role: z.enum(["PC", "ME", "PM", "SPM"]).refine((val) => val !== undefined, {
-    message: "Please select a role",
-  }),
+  role: z.enum(["PC", "ME", "PM", "SPM"]),
   locationConsent: z.boolean().refine((val) => val === true, {
     message: "Location tracking consent is mandatory",
   }),
@@ -44,7 +42,7 @@ export default function SignupPage() {
       email: "",
       password: "",
       confirmPassword: "",
-      role: undefined,
+      role: "PC" as const,
       locationConsent: false,
     },
   })
@@ -53,24 +51,29 @@ export default function SignupPage() {
     setError("")
     setIsLoading(true)
 
-    const response = await fetch("/api/signup", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        email: data.email,
-        password: data.password,
-        role: data.role,
-      }),
-    })
+    try {
+      const response = await fetch("/api/signup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: data.email,
+          password: data.password,
+          role: data.role,
+        }),
+      })
 
-    if (!response.ok) {
-      const result = await response.json()
-      setError(result.error || "Registration failed")
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({ error: "Server error" }))
+        setError(result.details || result.error || "Registration failed")
+        setIsLoading(false)
+        return
+      }
+
+      router.push("/login")
+    } catch (err) {
+      setError("Cannot connect to server. Please check your connection.")
       setIsLoading(false)
-      return
     }
-
-    router.push("/login")
   }
 
   return (

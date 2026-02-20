@@ -12,6 +12,8 @@ const signupSchema = z.object({
 export async function POST(req: Request) {
   try {
     const body = await req.json()
+    console.log("[SIGNUP API] Received body:", body)
+    
     const { email, password, role } = signupSchema.parse(body)
 
     const exists = await prisma.user.findUnique({
@@ -34,6 +36,15 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ user: { id: user.id, email: user.email, role: user.role } })
   } catch (error) {
+    console.error("[SIGNUP API] Error:", error)
+    
+    if (error instanceof z.ZodError) {
+      return NextResponse.json({ 
+        error: "Validation failed", 
+        details: error.errors.map(e => `${e.path.join('.')}: ${e.message}`).join(', ')
+      }, { status: 400 })
+    }
+    
     return NextResponse.json({ error: "Invalid request" }, { status: 400 })
   }
 }
