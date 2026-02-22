@@ -31,17 +31,18 @@ export async function POST(request: NextRequest) {
       expectedChallenge,
       expectedOrigin,
       expectedRPID: rpID,
-      credentialID: Buffer.from(authenticator.credentialID, 'base64'),
-      credentialPublicKey: Buffer.from(authenticator.credentialPublicKey, 'base64'),
-      counter: authenticator.counter,
+      credential: {
+        id: authenticator.credentialID,
+        publicKey: authenticator.credentialPublicKey,
+        counter: Number(authenticator.counter),
+      },
     })
 
     if (verification.verified) {
       await prisma.authenticator.update({
         where: { credentialID },
         data: { 
-          counter: verification.authenticationInfo.newCounter,
-          updatedAt: new Date()
+          counter: verification.authenticationInfo.newCounter
         }
       })
 

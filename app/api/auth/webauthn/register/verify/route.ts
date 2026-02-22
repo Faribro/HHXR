@@ -30,18 +30,17 @@ export async function POST(request: NextRequest) {
     })
 
     if (verification.verified && verification.registrationInfo) {
-      const { credentialID, credentialPublicKey, counter } = verification.registrationInfo
+      const { credential, credentialDeviceType, credentialBackedUp } = verification.registrationInfo
 
       await prisma.authenticator.create({
         data: {
-          credentialID: Buffer.from(credentialID).toString('base64'),
+          credentialID: credential.id,
           userId: session.user.id,
-          providerAccountId: session.user.id,
-          credentialPublicKey: Buffer.from(credentialPublicKey).toString('base64'),
-          counter,
-          credentialDeviceType: 'singleDevice',
-          credentialBackedUp: false,
-          transports: body.response.transports ? JSON.stringify(body.response.transports) : null,
+          credentialPublicKey: Buffer.from(credential.publicKey),
+          counter: BigInt(credential.counter),
+          credentialDeviceType,
+          credentialBackedUp,
+          transports: body.response.transports || [],
         },
       })
 

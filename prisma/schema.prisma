@@ -42,6 +42,8 @@ model User {
   auditLogs      AuditLog[]
   otpCodes       OTPCode[]
   authenticators Authenticator[]
+  patients       Patient[] @relation("PatientCreator")
+  locationLogs   LocationLog[]
   
   @@index([email])
   @@index([phone])
@@ -49,17 +51,49 @@ model User {
 }
 
 model Patient {
-  id               String      @id @default(uuid())
-  inmateId         String      @unique
-  name             String
-  age              Int
-  gender           String
-  biometricHash    String?
-  facilityLocation String
-  createdAt        DateTime    @default(now())
-  updatedAt        DateTime    @updatedAt
+  id                      String      @id @default(uuid())
+  uniqueId                String      @unique
+  staffName               String
+  submittedOn             DateTime    @default(now())
+  state                   String
+  district                String
+  facilityName            String
+  facilityType            String
+  screeningDate           DateTime?
+  inmateName              String
+  inmateType              String
+  fatherHusbandName       String?
+  dateOfBirth             DateTime?
+  age                     Int?
+  sex                     String
+  contactNumber           String?
+  address                 String?
+  chestXrayResult         String?
+  symptoms                String?
+  pastTBHistory           Boolean     @default(false)
+  referralDate            DateTime?
+  referredFacility        String?
+  tbDiagnosed             Boolean     @default(false)
+  diagnosisDate           DateTime?
+  tbType                  String?
+  attStartDate            DateTime?
+  treatmentCompletionDate DateTime?
+  hivStatus               String      @default("UNKNOWN")
+  artStatus               String?
+  artNumber               String?
+  nikshayAbhaId           String?
+  registrationDate        DateTime?
+  remarks                 String?
+  createdBy               String
+  createdAt               DateTime    @default(now())
+  updatedAt               DateTime    @updatedAt
 
-  screenings       Screening[]
+  creator                 User        @relation("PatientCreator", fields: [createdBy], references: [id])
+  screenings              Screening[]
+
+  @@index([uniqueId])
+  @@index([inmateName])
+  @@index([createdBy])
 }
 
 model Screening {
@@ -101,6 +135,17 @@ model OTPCode {
 
   user       User?    @relation(fields: [userId], references: [id])
   @@index([identifier, code, expiresAt])
+}
+
+model LocationLog {
+  id        String   @id @default(uuid())
+  userId    String
+  latitude  Float
+  longitude Float
+  timestamp DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, timestamp])
 }
 
 model Authenticator {

@@ -11,7 +11,7 @@ export async function POST(request: NextRequest) {
 
     const otpRecord = await prisma.oTPCode.findFirst({
       where: {
-        phone,
+        identifier: phone,
         code: otp,
         used: false,
         expiresAt: { gt: new Date() }

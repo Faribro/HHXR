@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client'
+import { PrismaClient, Role } from '@prisma/client'
 import { hash } from 'bcryptjs'
 
 const prisma = new PrismaClient()
@@ -7,10 +7,10 @@ async function main() {
   const password = await hash('Alliance@123', 10)
 
   const users = [
-    { name: 'PC User', email: 'pc@alliance.in', role: 'PC', isApproved: true },
-    { name: 'ME User', email: 'me@alliance.in', role: 'ME', isApproved: true },
-    { name: 'PM User', email: 'pm@alliance.in', role: 'PM', isApproved: true },
-    { name: 'SPM User', email: 'spm@alliance.in', role: 'SPM', isApproved: true },
+    { name: 'PC User', email: 'pc@alliance.in', phone: '9876543210', role: 'PC' as Role, isApproved: true },
+    { name: 'ME User', email: 'me@alliance.in', phone: '9876543211', role: 'ME' as Role, isApproved: true },
+    { name: 'PM User', email: 'pm@alliance.in', phone: '9876543212', role: 'PM' as Role, isApproved: true },
+    { name: 'SPM User', email: 'spm@alliance.in', phone: '9876543213', role: 'SPM' as Role, isApproved: true },
   ]
 
   for (const userData of users) {

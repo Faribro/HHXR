@@ -24,21 +24,28 @@ export async function parseAndUploadBulkTBData(csvData: any[], uploaderId: strin
                 if (!inmateId || inmateId === "undefined") throw new Error("Missing Inmate ID");
 
                 const patient = await tx.patient.upsert({
-                    where: { inmateId: inmateId },
+                    where: { uniqueId: inmateId },
                     update: {
-                        facilityLocation: row.FACILITY || row.facilityLocation || "UNKNOWN"
+                        facilityName: row.FACILITY || row.facilityLocation || "UNKNOWN"
                     },
                     create: {
-                        inmateId: inmateId,
-                        name: row.NAME || row.name || "Unknown Patient",
-                        age: Number(row.AGE || row.age) || 0,
-                        gender: row.GENDER || row.gender || "Unknown",
-                        facilityLocation: row.FACILITY || row.facilityLocation || "UNKNOWN",
+                        uniqueId: inmateId,
+                        staffName: "Bulk Upload",
+                        inmateName: row.NAME || row.name || "Unknown Patient",
+                        age: Number(row.AGE || row.age) || null,
+                        sex: row.GENDER || row.gender || "Unknown",
+                        facilityName: row.FACILITY || row.facilityLocation || "UNKNOWN",
+                        facilityType: "Prison",
+                        state: "Unknown",
+                        district: "Unknown",
+                        inmateType: "Unknown",
+                        hivStatus: "UNKNOWN",
+                        createdBy: uploaderId
                     }
                 });
 
                 // Normalize test results
-                const parseResult = (val: string) => {
+                const parseResult = (val: string): "PENDING" | "NORMAL" | "ABNORMAL" => {
                     if (!val) return "PENDING";
                     const upper = val.toUpperCase();
                     if (upper.includes("ABNORMAL") || upper.includes("POS")) return "ABNORMAL";

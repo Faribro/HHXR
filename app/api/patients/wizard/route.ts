@@ -16,6 +16,7 @@ export async function POST(req: NextRequest) {
       data: {
         name: data.inmateName,
         email: `patient_${Date.now()}@temp.local`,
+        phone: `temp${Date.now()}`,
         password: "temp",
         role: "PC",
       },

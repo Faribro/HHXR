@@ -28,7 +28,7 @@ export async function registerPatient(
 
         const patient = await prisma.patient.create({
             data: {
-                uniqueId: `AI-${validatedData.state.substring(0,2).toUpperCase()}-${validatedData.district.substring(0,2).toUpperCase()}-${Date.now()}`,
+                uniqueId: `AI-${validatedData.state.substring(0, 2).toUpperCase()}-${validatedData.district.substring(0, 2).toUpperCase()}-${Date.now()}`,
                 staffName: validatedData.staffName,
                 submittedOn: new Date(),
                 state: validatedData.state,
@@ -40,7 +40,7 @@ export async function registerPatient(
                 inmateType: validatedData.inmateType,
                 fatherHusbandName: validatedData.fatherHusbandName || null,
                 dateOfBirth: validatedData.dateOfBirth || null,
-                age: validatedData.age || null,
+                age: validatedData.age ?? null,
                 sex: validatedData.sex,
                 contactNumber: validatedData.contactNumber || null,
                 address: validatedData.address || null,

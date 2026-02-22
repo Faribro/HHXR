@@ -59,7 +59,7 @@ export default function BulkUploadModule() {
             reader.readAsArrayBuffer(file);
         } catch (err) {
             console.error(err);
-            setResult({ type: 'error', msg: "File parse error. Ensure it's a valid CSV/XLSX." });
+            setResult({ type: 'error', msg: "File parse error. Ensure it&apos;s a valid CSV/XLSX." });
             setIsUploading(false);
         }
     };

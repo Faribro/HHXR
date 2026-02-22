@@ -73,12 +73,12 @@ export async function generateCSCReport() {
         });
 
         const reportData = verifiedScreenings.map(s => ({
-            "Annexure 1 Client ID": s.patient.inmateId + "-A1",
-            "Annexure 2 Client ID": s.patient.inmateId + "-A2",
-            "Patient Name": s.patient.name,
+            "Annexure 1 Client ID": s.patient.uniqueId + "-A1",
+            "Annexure 2 Client ID": s.patient.uniqueId + "-A2",
+            "Patient Name": s.patient.inmateName,
             "Age": s.patient.age,
-            "Gender": s.patient.gender,
-            "Facility": s.patient.facilityLocation,
+            "Gender": s.patient.sex,
+            "Facility": s.patient.facilityName,
             "Symptoms": s.symptoms.join(", "),
             "X-Ray Result": s.xrayResult,
             "Sputum Result": s.sputumResult,

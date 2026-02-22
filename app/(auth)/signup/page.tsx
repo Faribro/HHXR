@@ -472,7 +472,7 @@ export default function SignupPage() {
                         </div>
 
                         <p className="text-slate-400 text-sm leading-relaxed">
-                          Lock your account to this device's secure enclave using biometric authentication. Phishing-resistant and tethered to native hardware.
+                          Lock your account to this device&apos;s secure enclave using biometric authentication. Phishing-resistant and tethered to native hardware.
                         </p>
 
                         <Button

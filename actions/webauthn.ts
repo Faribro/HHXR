@@ -29,13 +29,13 @@ export async function getRegistrationOptions(userId: string) {
         const options = await generateRegistrationOptions({
             rpName,
             rpID,
-            userID: user.id,
+            userID: Buffer.from(user.id),
             userName: user.email,
             userDisplayName: user.name,
             // Don't allow users to register a device they've already registered
             excludeCredentials: user.authenticators.map((auth) => ({
-                id: Buffer.from(auth.credentialID, 'base64'),
-                type: "public-key",
+                id: auth.credentialID,
+                type: "public-key" as const,
                 transports: auth.transports as AuthenticatorTransport[],
             })),
             authenticatorSelection: {
@@ -72,17 +72,17 @@ export async function verifyRegistration(userId: string, body: any, expectedChal
         });
 
         if (verification.verified && verification.registrationInfo) {
-            const { credentialPublicKey, credentialID, counter } = verification.registrationInfo;
+            const { credential, credentialDeviceType, credentialBackedUp } = verification.registrationInfo;
 
             // Persist the new authenticator
             await prisma.authenticator.create({
                 data: {
                     userId: user.id,
-                    credentialID: Buffer.from(credentialID).toString('base64'),
-                    credentialPublicKey: Buffer.from(credentialPublicKey),
-                    counter: BigInt(counter),
-                    credentialDeviceType: verification.registrationInfo.credentialDeviceType,
-                    credentialBackedUp: verification.registrationInfo.credentialBackedUp,
+                    credentialID: credential.id,
+                    credentialPublicKey: Buffer.from(credential.publicKey),
+                    counter: BigInt(credential.counter),
+                    credentialDeviceType,
+                    credentialBackedUp,
                     transports: body.response.transports || [],
                 },
             });
@@ -116,8 +116,8 @@ export async function getAuthenticationOptions(identifier: string) {
         const options = await generateAuthenticationOptions({
             rpID,
             allowCredentials: user.authenticators.map((auth) => ({
-                id: Buffer.from(auth.credentialID, 'base64'),
-                type: "public-key",
+                id: auth.credentialID,
+                type: "public-key" as const,
                 transports: auth.transports as AuthenticatorTransport[],
             })),
             userVerification: "preferred",
@@ -153,9 +153,9 @@ export async function verifyAuthentication(userId: string, body: any, expectedCh
             expectedChallenge,
             expectedOrigin: origin,
             expectedRPID: rpID,
-            authenticator: {
-                credentialID: Buffer.from(dbAuthenticator.credentialID, 'base64'),
-                credentialPublicKey: dbAuthenticator.credentialPublicKey,
+            credential: {
+                id: dbAuthenticator.credentialID,
+                publicKey: dbAuthenticator.credentialPublicKey,
                 counter: Number(dbAuthenticator.counter),
             },
         });

@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
     // Store OTP in database
     await prisma.oTPCode.create({
       data: {
-        phone,
+        identifier: phone,
         code: otp,
         userId: user.id,
         expiresAt

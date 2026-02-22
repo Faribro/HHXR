@@ -21,7 +21,7 @@ export async function POST(request: NextRequest) {
         allowCredentials = user.authenticators.map(auth => ({
           id: auth.credentialID,
           type: 'public-key' as const,
-          transports: auth.transports ? JSON.parse(auth.transports) : undefined,
+          transports: auth.transports as any,
         }))
       }
     }

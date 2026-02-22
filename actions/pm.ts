@@ -22,7 +22,7 @@ export async function getOperationalMetrics() {
                 }
             }),
             prisma.patient.groupBy({
-                by: ['facilityLocation'],
+                by: ['facilityName'],
                 _count: true
             }),
             prisma.screening.groupBy({

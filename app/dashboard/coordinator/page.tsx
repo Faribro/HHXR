@@ -49,7 +49,7 @@ export default function CoordinatorDashboard() {
                     <div className="absolute top-0 right-0 p-4 text-slate-100 group-hover:text-blue-50 transition-colors">
                         <ActivitySquare size={80} />
                     </div>
-                    <p className="text-slate-500 font-bold text-xs uppercase tracking-widest mb-1">Today's Screenings</p>
+                    <p className="text-slate-500 font-bold text-xs uppercase tracking-widest mb-1">Today&apos;s Screenings</p>
                     <h2 className="text-4xl font-bold text-slate-900">14</h2>
                     <div className="mt-4 flex items-center gap-2 text-xs font-semibold text-emerald-600">
                         <div className="w-1.5 h-1.5 rounded-full bg-emerald-500" />

@@ -44,8 +44,13 @@ export default function NewPatientPage() {
     // Form State
     const [formData, setFormData] = useState<Partial<PatientFormValues>>({
         symptoms: [],
-        gender: "Male",
-        facilityLocation: ""
+        sex: "MALE",
+        facilityName: "",
+        staffName: "",
+        state: "",
+        district: "",
+        facilityType: "Prison",
+        inmateType: "UNDER_TRIAL"
     });
 
     const handleCaptureComplete = (imageStr: string) => {
@@ -144,21 +149,41 @@ export default function NewPatientPage() {
 
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-6">
                             <div className="space-y-2">
-                                <Label className="text-xs font-bold uppercase tracking-widest text-slate-400">Inmate ID</Label>
+                                <Label className="text-xs font-bold uppercase tracking-widest text-slate-400">Staff Name</Label>
                                 <Input
                                     required
-                                    value={formData.inmateId || ""}
-                                    onChange={e => setFormData({ ...formData, inmateId: e.target.value })}
-                                    placeholder="e.g. TH-1234"
-                                    className="h-14 bg-slate-50 border-slate-200 rounded-xl focus:bg-white transition-all text-lg font-mono"
+                                    value={formData.staffName || ""}
+                                    onChange={e => setFormData({ ...formData, staffName: e.target.value })}
+                                    placeholder="Staff member name"
+                                    className="h-14 bg-slate-50 border-slate-200 rounded-xl focus:bg-white transition-all"
+                                />
+                            </div>
+                            <div className="space-y-2">
+                                <Label className="text-xs font-bold uppercase tracking-widest text-slate-400">State</Label>
+                                <Input
+                                    required
+                                    value={formData.state || ""}
+                                    onChange={e => setFormData({ ...formData, state: e.target.value })}
+                                    placeholder="State name"
+                                    className="h-14 bg-slate-50 border-slate-200 rounded-xl focus:bg-white transition-all"
+                                />
+                            </div>
+                            <div className="space-y-2">
+                                <Label className="text-xs font-bold uppercase tracking-widest text-slate-400">District</Label>
+                                <Input
+                                    required
+                                    value={formData.district || ""}
+                                    onChange={e => setFormData({ ...formData, district: e.target.value })}
+                                    placeholder="District name"
+                                    className="h-14 bg-slate-50 border-slate-200 rounded-xl focus:bg-white transition-all"
                                 />
                             </div>
                             <div className="space-y-2">
                                 <Label className="text-xs font-bold uppercase tracking-widest text-slate-400">Full Name</Label>
                                 <Input
                                     required
-                                    value={formData.name || ""}
-                                    onChange={e => setFormData({ ...formData, name: e.target.value })}
+                                    value={formData.inmateName || ""}
+                                    onChange={e => setFormData({ ...formData, inmateName: e.target.value })}
                                     placeholder="Full name as per record"
                                     className="h-14 bg-slate-50 border-slate-200 rounded-xl focus:bg-white transition-all"
                                 />
@@ -177,16 +202,16 @@ export default function NewPatientPage() {
                             <div className="space-y-2">
                                 <Label className="text-xs font-bold uppercase tracking-widest text-slate-400">Gender</Label>
                                 <RadioGroup
-                                    value={formData.gender}
-                                    onValueChange={(val) => setFormData({ ...formData, gender: val })}
+                                    value={formData.sex}
+                                    onValueChange={(val) => setFormData({ ...formData, sex: val as "MALE" | "FEMALE" | "TG" })}
                                     className="flex gap-4 pt-2"
                                 >
                                     <div className="flex items-center space-x-2 bg-slate-50 p-3 px-4 rounded-xl border border-slate-100 flex-1 justify-center">
-                                        <RadioGroupItem value="Male" id="male" />
+                                        <RadioGroupItem value="MALE" id="male" />
                                         <Label htmlFor="male" className="cursor-pointer">Male</Label>
                                     </div>
                                     <div className="flex items-center space-x-2 bg-slate-50 p-3 px-4 rounded-xl border border-slate-100 flex-1 justify-center">
-                                        <RadioGroupItem value="Female" id="female" />
+                                        <RadioGroupItem value="FEMALE" id="female" />
                                         <Label htmlFor="female" className="cursor-pointer">Female</Label>
                                     </div>
                                 </RadioGroup>
@@ -197,8 +222,8 @@ export default function NewPatientPage() {
                                     <MapPin className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
                                     <Input
                                         required
-                                        value={formData.facilityLocation || ""}
-                                        onChange={e => setFormData({ ...formData, facilityLocation: e.target.value })}
+                                        value={formData.facilityName || ""}
+                                        onChange={e => setFormData({ ...formData, facilityName: e.target.value })}
                                         placeholder="e.g. Block B, Cell 4"
                                         className="h-14 pl-12 bg-slate-50 border-slate-200 rounded-xl focus:bg-white transition-all"
                                     />

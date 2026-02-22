@@ -60,7 +60,7 @@ export async function registerUser(data: z.infer<typeof signupSchema>): Promise<
     if (error instanceof z.ZodError) {
       return {
         success: false,
-        error: createAuthError('VALIDATION_ERROR', error.errors[0]?.message || AUTH_ERRORS.VALIDATION_ERROR)
+        error: createAuthError('VALIDATION_ERROR', error.issues?.[0]?.message || AUTH_ERRORS.VALIDATION_ERROR)
       }
     }
     

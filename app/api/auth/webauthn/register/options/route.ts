@@ -26,15 +26,15 @@ export async function POST(request: NextRequest) {
 
     const userAuthenticators = user.authenticators.map(auth => ({
       credentialID: auth.credentialID,
-      credentialPublicKey: Buffer.from(auth.credentialPublicKey, 'base64'),
+      credentialPublicKey: auth.credentialPublicKey,
       counter: auth.counter,
-      transports: auth.transports ? JSON.parse(auth.transports) : undefined,
+      transports: auth.transports as any,
     }))
 
     const options = await generateRegistrationOptions({
       rpName,
       rpID,
-      userID: user.id,
+      userID: Buffer.from(user.id),
       userName: user.email,
       userDisplayName: user.name,
       attestationType: 'none',

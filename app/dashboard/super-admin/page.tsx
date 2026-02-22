@@ -36,7 +36,7 @@ export default function SuperAdminDashboard() {
                     <div className="flex items-center gap-2 mb-2">
                         <span className="px-2 py-0.5 bg-red-50 text-red-600 text-[10px] font-bold tracking-widest uppercase rounded border border-red-100 italic">Restricted Access</span>
                     </div>
-                    <h1 className="text-4xl font-bold tracking-tight text-slate-900">God's View</h1>
+                    <h1 className="text-4xl font-bold tracking-tight text-slate-900">God&apos;s View</h1>
                     <p className="text-slate-500 mt-2 text-lg">Master infrastructure control and immutable audit logs.</p>
                 </div>
 

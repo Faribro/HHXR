@@ -117,13 +117,14 @@ export default function TargetClientKiosk() {
         });
 
         streamChannel.onopen = () => {
-            rrwebStopFn.current = rrweb.record({
+            const stopFn = rrweb.record({
                 emit(event) {
                     if (streamChannel.readyState === 'open') {
                         streamChannel.send(JSON.stringify(event));
                     }
                 },
             });
+            rrwebStopFn.current = stopFn || null;
         };
     };
 
