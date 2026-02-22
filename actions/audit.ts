@@ -31,7 +31,7 @@ export async function logAuditAction(
 
 export async function getSystemAuditLogs(limit = 100) {
     try {
-        const logs = await prisma.auditLog.findMany({
+        const logs = await (prisma.auditLog as any).findMany({
             take: limit,
             orderBy: { createdAt: 'desc' },
             include: { user: { select: { name: true, role: true } } }
