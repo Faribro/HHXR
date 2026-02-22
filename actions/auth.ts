@@ -44,8 +44,6 @@ export async function registerUser(data: z.infer<typeof signupSchema>): Promise<
         password: hashedPassword,
         role: validatedData.role as 'PC' | 'ME' | 'PM' | 'SPM' | 'SUPER_ADMIN',
         isApproved: false,
-        image: validatedData.image,
-        faceDescriptor: validatedData.faceDescriptor,
       },
     })
     
