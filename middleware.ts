@@ -3,9 +3,9 @@ import { NextResponse } from "next/server"
 
 const roleRoutes = {
   PC: "/dashboard/pc",
-  SPM: "/dashboard/spm", 
-  PM: "/dashboard/pm",
-  ME: "/dashboard/me",
+  SPM: "/dashboard/manager", 
+  PM: "/dashboard/project-manager",
+  ME: "/dashboard/monitoring",
   SUPER_ADMIN: "/dashboard/super-admin"
 }
 
