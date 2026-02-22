@@ -23,7 +23,7 @@ function getStatusBadge(patient: any) {
 export default async function SubmissionsPage({ 
   searchParams 
 }: { 
-  searchParams: { q?: string, status?: string } 
+  searchParams: Promise<{ q?: string, status?: string }> 
 }) {
   const session = await getServerSession(authOptions)
   
@@ -31,21 +31,22 @@ export default async function SubmissionsPage({
     redirect('/login')
   }
 
+  const params = await searchParams
   const whereClause: any = {
     createdBy: session.user.id
   }
 
   // Search filter
-  if (searchParams.q) {
+  if (params.q) {
     whereClause.OR = [
-      { inmateName: { contains: searchParams.q, mode: 'insensitive' } },
-      { uniqueId: { contains: searchParams.q, mode: 'insensitive' } }
+      { inmateName: { contains: params.q, mode: 'insensitive' } },
+      { uniqueId: { contains: params.q, mode: 'insensitive' } }
     ]
   }
 
   // Status filter
-  if (searchParams.status) {
-    switch (searchParams.status) {
+  if (params.status) {
+    switch (params.status) {
       case 'Screened':
         whereClause.chestXrayResult = { not: null }
         whereClause.tbDiagnosed = false

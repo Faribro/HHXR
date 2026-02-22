@@ -1,30 +1,39 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { signIn } from 'next-auth/react'
+import { prisma } from '@/lib/prisma'
 
 export async function POST(request: NextRequest) {
   try {
-    const { otp } = await request.json()
-    const otpData = request.cookies.get('otp-data')?.value
+    const { otp, phone } = await request.json()
 
-    if (!otpData) {
-      return NextResponse.json({ error: 'OTP session expired' }, { status: 400 })
+    if (!otp || !phone) {
+      return NextResponse.json({ error: 'OTP and phone required' }, { status: 400 })
     }
 
-    const { otp: storedOtp, phone, userId } = JSON.parse(otpData)
-
-    if (otp !== storedOtp) {
-      return NextResponse.json({ error: 'Invalid OTP' }, { status: 400 })
-    }
-
-    const response = NextResponse.json({ 
-      success: true, 
-      message: 'OTP verified successfully',
-      userId 
+    const otpRecord = await prisma.oTPCode.findFirst({
+      where: {
+        phone,
+        code: otp,
+        used: false,
+        expiresAt: { gt: new Date() }
+      },
+      include: { user: true }
     })
 
-    response.cookies.delete('otp-data')
-    
-    return response
+    if (!otpRecord) {
+      return NextResponse.json({ error: 'Invalid or expired OTP' }, { status: 400 })
+    }
+
+    // Mark OTP as used
+    await prisma.oTPCode.update({
+      where: { id: otpRecord.id },
+      data: { used: true }
+    })
+
+    return NextResponse.json({ 
+      success: true, 
+      message: 'OTP verified successfully',
+      userId: otpRecord.userId
+    })
 
   } catch (error) {
     console.error('OTP verification error:', error)

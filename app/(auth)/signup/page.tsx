@@ -1,502 +1,610 @@
-'use client'
+"use client";
 
-import { useState } from 'react'
-import { useForm } from 'react-hook-form'
-import { zodResolver } from '@hookform/resolvers/zod'
-import { z } from 'zod'
-import Image from 'next/image'
-import { motion, AnimatePresence } from 'framer-motion'
-import { registerUser } from '@/actions/auth'
-import { signupSchema } from '@/lib/validations/auth'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Checkbox } from '@/components/ui/checkbox'
-import { MapPin, Shield, CheckCircle, Brain, ArrowRight, ArrowLeft, User, Smartphone } from 'lucide-react'
-import NeuralFaceCapture from '@/components/NeuralFaceCapture'
+import { useState } from "react";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import Image from "next/image";
+import Link from "next/link";
+import { motion, AnimatePresence } from "framer-motion";
+import { registerUser } from "@/actions/auth";
+import { generateAndSendOTP, verifyOTP } from "@/actions/recovery"; // Reusing for verify
+import { signupSchema } from "@/lib/validations/auth";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Shield, Brain, ArrowRight, ArrowLeft, User, Eye, EyeOff, MapPin, Loader2, CheckCircle2, ChevronRight, Smartphone, Key, Fingerprint } from "lucide-react";
+import NeuralFaceCapture from "@/components/NeuralFaceCapture";
+import { startRegistration } from "@simplewebauthn/browser";
+import { getRegistrationOptions, verifyRegistration } from "@/actions/webauthn";
 
-type SignupFormData = z.infer<typeof signupSchema>
+type SignupFormData = z.infer<typeof signupSchema>;
 
 const roles = [
-  { id: 'PC', name: 'Prison Coordinator', desc: 'Field data collection and patient intake' },
-  { id: 'ME', name: 'Monitoring & Evaluation', desc: 'Data analysis and program monitoring' },
-  { id: 'PM', name: 'Project Manager', desc: 'Project oversight and coordination' },
-  { id: 'SPM', name: 'State Program Manager', desc: 'State-level program management' },
-]
+  { id: "PC", name: "Prison Coordinator", desc: "Field data collection and secure intake." },
+  { id: "ME", name: "Monitoring & Eval.", desc: "Data analysis and verification protocols." },
+  { id: "PM", name: "Project Manager", desc: "Project oversight and metrics tracking." },
+  { id: "SPM", name: "State Program Mgr.", desc: "State-level program reporting and approval." },
+];
+
+const steps = [
+  { id: 1, title: "Identity", description: "Personal details" },
+  { id: 2, title: "Verify", description: "Phone validation" },
+  { id: 3, title: "Credentials", description: "Role & Security" },
+  { id: 4, title: "Authorization", description: "Neural & Tracking" },
+];
 
 export default function SignupPage() {
-  const [currentStep, setCurrentStep] = useState(1)
-  const [isLoading, setIsLoading] = useState(false)
-  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
-  const [showNeuralCapture, setShowNeuralCapture] = useState(false)
-  const [capturedImage, setCapturedImage] = useState<string | null>(null)
-  const [neuralDescriptor, setNeuralDescriptor] = useState<number[] | null>(null)
-  const [phoneVerified, setPhoneVerified] = useState(false)
-  const [otpSent, setOtpSent] = useState(false)
-  const [otp, setOtp] = useState('')
+  const [currentStep, setCurrentStep] = useState(1);
+  const [direction, setDirection] = useState(1);
+  const [isLoading, setIsLoading] = useState(false);
+  const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  const [showNeuralCapture, setShowNeuralCapture] = useState(false);
+  const [capturedImage, setCapturedImage] = useState<string | null>(null);
+  const [neuralDescriptor, setNeuralDescriptor] = useState<number[] | null>(null);
+
+  const [showPassword, setShowPassword] = useState(false);
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpCode, setOtpCode] = useState("");
+  const [otpVerified, setOtpVerified] = useState(false);
+  const [isBioEnrolled, setIsBioEnrolled] = useState(false);
+  const [registeredUserId, setRegisteredUserId] = useState<string | null>(null);
 
   const {
     register,
     handleSubmit,
-    formState: { errors },
-    reset,
     setValue,
     watch,
+    trigger,
+    formState: { errors },
   } = useForm<SignupFormData>({
     resolver: zodResolver(signupSchema),
-  })
+    defaultValues: {
+      locationConsent: false,
+    }
+  });
 
-  const selectedRole = watch('role')
-  const locationConsent = watch('locationConsent')
+  const selectedRole = watch("role");
+  const locationConsent = watch("locationConsent");
+  const phone = watch("phone");
+
+  const paginate = (newDirection: number) => {
+    setDirection(newDirection);
+    setCurrentStep((prev) => prev + newDirection);
+  };
+
+  const handleSendOTP = async () => {
+    const isPhoneValid = await trigger("phone");
+    if (!isPhoneValid) return;
+
+    setIsLoading(true);
+    const res = await generateAndSendOTP(phone);
+    setIsLoading(false);
+
+    if (res.success) {
+      setOtpSent(true);
+      setMessage({ type: "success", text: "Verification code sent to your phone." });
+    } else {
+      setMessage({ type: "error", text: res.error || "Failed to send code." });
+    }
+  };
+
+  const handleVerifyOTP = async () => {
+    if (otpCode.length !== 6) return;
+
+    setIsLoading(true);
+    setMessage(null);
+    const res = await verifyOTP(phone, otpCode);
+    setIsLoading(false);
+
+    if (res.success) {
+      setOtpVerified(true);
+      setMessage({ type: "success", text: "Phone number verified successfully." });
+      paginate(1);
+    } else {
+      setMessage({ type: "error", text: res.error || "Verification failed." });
+    }
+  };
+
+  const handleNext = async () => {
+    let isValid = false;
+
+    if (currentStep === 1) {
+      isValid = await trigger(["name", "email", "phone"]);
+    } else if (currentStep === 2) {
+      isValid = otpVerified;
+      if (!isValid) setMessage({ type: "error", text: "Please verify your phone number first." });
+    } else if (currentStep === 3) {
+      isValid = await trigger(["password", "confirmPassword", "role"]);
+    }
+
+    if (isValid) {
+      paginate(1);
+    }
+  };
+
+  const handleBioEnrollment = async () => {
+    setIsLoading(true);
+    setMessage(null);
+    try {
+      // 1. Ensure user is registered first
+      let userId = registeredUserId;
+      if (!userId) {
+        const formData = watch();
+        const res = await registerUser({
+          ...formData,
+          image: capturedImage || undefined,
+          faceDescriptor: neuralDescriptor || undefined,
+        });
+        if (!res.success) throw new Error(res.error?.message || "User registration failed");
+        userId = res.data?.userId || null;
+        setRegisteredUserId(userId);
+      }
+
+      if (!userId) throw new Error("Could not establish user identity.");
+
+      // 2. Get registration options
+      const optionsRes = await getRegistrationOptions(userId);
+      if (!optionsRes.success) throw new Error(optionsRes.error);
+
+      // 3. Start browser registration
+      const attestationResponse = await startRegistration({
+        optionsJSON: optionsRes.options as any
+      });
+
+      // 4. Verify on server
+      const verifyRes = await verifyRegistration(userId, attestationResponse, optionsRes.options?.challenge as string);
+      if (verifyRes.success) {
+        setIsBioEnrolled(true);
+        setMessage({ type: "success", text: "Biometric security locked to device." });
+        setTimeout(() => setCurrentStep(5), 1500);
+      } else {
+        throw new Error(verifyRes.error);
+      }
+    } catch (error: any) {
+      console.error("Bio Enrollment Error:", error);
+      setMessage({ type: "error", text: error.message || "Device security setup failed." });
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
   const onSubmit = async (data: SignupFormData) => {
-    setIsLoading(true)
-    setMessage(null)
+    setIsLoading(true);
+    setMessage(null);
 
     const submitData = {
       ...data,
       image: capturedImage || undefined,
-      faceDescriptor: neuralDescriptor || undefined
-    }
+      faceDescriptor: neuralDescriptor || undefined,
+    };
 
-    const result = await registerUser(submitData)
+    const result = await registerUser(submitData);
 
     if (result.success) {
-      setMessage({ type: 'success', text: result.message })
-      reset()
-      setCapturedImage(null)
-      setNeuralDescriptor(null)
-      setShowNeuralCapture(false)
+      setRegisteredUserId(result.data?.userId || null);
+      setMessage({ type: "success", text: result.data?.message || "Registration successful! Awaiting clearance." });
+      setCurrentStep(5); // Success step
     } else {
-      setMessage({ type: 'error', text: result.message })
+      setMessage({ type: "error", text: result.error?.message || "Registration failed. Verify your details." });
     }
 
-    setIsLoading(false)
-  }
+    setIsLoading(false);
+  };
 
-  const handleNeuralCapture = (descriptor: number[], imageData: string) => {
-    setNeuralDescriptor(descriptor)
-    setCapturedImage(imageData)
-    setShowNeuralCapture(false)
-  }
+  const handleNeuralCapture = (imageData: string) => {
+    setCapturedImage(imageData);
+    setShowNeuralCapture(false);
+  };
 
-  const sendOTP = async () => {
-    const phoneNumber = watch('phone')
-    if (!phoneNumber || phoneNumber.length !== 10) {
-      setMessage({ type: 'error', text: 'Please enter a valid 10-digit phone number' })
-      return
-    }
-
-    setIsLoading(true)
-    try {
-      const response = await fetch('/api/auth/otp/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: phoneNumber })
-      })
-      
-      const result = await response.json()
-      
-      if (result.success) {
-        setOtpSent(true)
-        setMessage({ type: 'success', text: `OTP sent to ${phoneNumber}${process.env.NODE_ENV === 'development' ? ` (Code: ${result.otp})` : ''}` })
-      } else {
-        setMessage({ type: 'error', text: result.error || 'Failed to send OTP' })
-      }
-    } catch (error) {
-      setMessage({ type: 'error', text: 'Failed to send OTP' })
-    } finally {
-      setIsLoading(false)
-    }
-  }
-
-  const verifyOTP = async () => {
-    if (!otp || otp.length !== 6) {
-      setMessage({ type: 'error', text: 'Please enter a valid 6-digit OTP' })
-      return
-    }
-
-    setIsLoading(true)
-    try {
-      const response = await fetch('/api/auth/otp/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ otp })
-      })
-      
-      const result = await response.json()
-      
-      if (result.success) {
-        setPhoneVerified(true)
-        setMessage({ type: 'success', text: 'Phone number verified successfully!' })
-      } else {
-        setMessage({ type: 'error', text: result.error || 'Invalid OTP' })
-      }
-    } catch (error) {
-      setMessage({ type: 'error', text: 'Failed to verify OTP' })
-    } finally {
-      setIsLoading(false)
-    }
-  }
-
-  const nextStep = () => {
-    if (currentStep < 4) setCurrentStep(currentStep + 1)
-  }
-
-  const prevStep = () => {
-    if (currentStep > 1) setCurrentStep(currentStep - 1)
-  }
+  // Animation variants
+  const variants = {
+    enter: (direction: number) => ({
+      x: direction > 0 ? 30 : -30,
+      opacity: 0,
+    }),
+    center: {
+      zIndex: 1,
+      x: 0,
+      opacity: 1,
+    },
+    exit: (direction: number) => ({
+      zIndex: 0,
+      x: direction < 0 ? 30 : -30,
+      opacity: 0,
+    }),
+  };
 
   return (
     <>
       <AnimatePresence>
         {showNeuralCapture && (
-          <NeuralFaceCapture 
+          <NeuralFaceCapture
             onCapture={handleNeuralCapture}
-            onClose={() => setShowNeuralCapture(false)}
+            onCancel={() => setShowNeuralCapture(false)}
           />
         )}
       </AnimatePresence>
 
-      <div className="min-h-screen bg-white text-gray-900">
-        {/* Header */}
-        <div className="relative z-10 p-4 md:p-6 bg-white border-b">
-          <div className="max-w-6xl mx-auto flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <Image src="/logo.png" alt="Alliance" width={40} height={40} className="drop-shadow-lg" />
-              <div>
-                <h1 className="text-lg md:text-xl font-bold text-gray-900">Alliance India</h1>
-                <p className="text-xs text-gray-600 font-mono">Prison Intervention System</p>
-              </div>
+      <div className="min-h-screen bg-[#fafafa] text-slate-900 flex flex-col md:flex-row font-sans selection:bg-slate-900 selection:text-white">
+
+        {/* Left Side: Elegant Branding Panel */}
+        <div className="hidden md:flex w-1/3 bg-slate-900 text-white flex-col justify-between p-12 relative overflow-hidden">
+          <div className="absolute -top-[20%] -left-[20%] w-[60%] h-[60%] bg-blue-500/20 rounded-full blur-[100px]" />
+          <div className="absolute -bottom-[20%] -right-[20%] w-[60%] h-[60%] bg-purple-500/20 rounded-full blur-[100px]" />
+
+          <div className="relative z-10 flex items-center gap-3">
+            <div className="bg-white p-2 rounded-xl">
+              <Image src="/logo.png" alt="Logo" width={32} height={32} />
             </div>
-            <div className="flex items-center gap-2">
-              {[1, 2, 3, 4].map((step) => (
-                <div
-                  key={step}
-                  className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold transition-all ${
-                    step === currentStep
-                      ? 'bg-gray-900 text-white shadow-lg'
-                      : step < currentStep
-                      ? 'bg-green-600 text-white'
-                      : 'bg-gray-200 text-gray-500'
-                  }`}
-                >
-                  {step < currentStep ? '✓' : step}
+            <span className="font-bold text-xl tracking-tight">TB Screening</span>
+          </div>
+
+          <div className="relative z-10">
+            <h2 className="text-4xl font-light tracking-tight mb-4 text-white leading-tight">
+              Join the <br /><span className="font-semibold text-blue-400">Network</span>
+            </h2>
+            <p className="text-slate-400 text-sm max-w-sm leading-relaxed mb-12">
+              Complete the 4-step verification to gain access to the secure TB Screening dashboard.
+            </p>
+
+            <div className="space-y-6">
+              {steps.map((step) => (
+                <div key={step.id} className="flex items-center gap-4 group">
+                  <div className={`w-8 h-8 rounded-full border flex items-center justify-center transition-all duration-500 ${currentStep === step.id ? 'border-blue-400 bg-blue-400/10 text-blue-400' : currentStep > step.id ? 'border-white bg-white text-slate-900' : 'border-slate-700 text-slate-500'}`}>
+                    {currentStep > step.id ? <CheckCircle2 size={16} className="text-slate-900" /> : <span className="text-sm font-medium">{step.id}</span>}
+                  </div>
+                  <div>
+                    <p className={`text-sm font-medium transition-colors duration-500 ${currentStep >= step.id ? 'text-white' : 'text-slate-500'}`}>{step.title}</p>
+                    <p className="text-xs text-slate-500">{step.description}</p>
+                  </div>
                 </div>
               ))}
             </div>
           </div>
+
+          <div className="relative z-10 text-xs text-slate-500 font-mono">
+            STATUS: <span className="text-green-400">ONLINE</span>
+          </div>
         </div>
 
-        {/* Content */}
-        <div className="px-4 md:px-6 pb-32">
-          <div className="max-w-4xl mx-auto">
-            <div className="min-h-[calc(100vh-200px)] overflow-y-auto">
-              <AnimatePresence mode="wait">
+        {/* Right Side: Multistep Form */}
+        <div className="flex-1 flex flex-col justify-center items-center p-6 md:p-12 relative overflow-y-auto">
+
+          <div className="w-full max-w-xl bg-white border border-slate-200/60 shadow-xl shadow-slate-200/50 rounded-3xl p-8 md:p-12 relative">
+
+            {message && (
+              <div className={`mb-8 p-4 rounded-xl text-sm font-medium flex items-start gap-3 border ${message.type === 'error' ? 'bg-red-50 text-red-600 border-red-100' : 'bg-emerald-50 text-emerald-600 border-emerald-100'}`}>
+                {message.type === 'error' ? <Shield className="w-5 h-5 shrink-0" /> : <CheckCircle2 className="w-5 h-5 shrink-0" />}
+                <p>{message.text}</p>
+              </div>
+            )}
+
+            <AnimatePresence mode="wait" custom={direction}>
+              <motion.div
+                key={currentStep}
+                custom={direction}
+                variants={variants}
+                initial="enter"
+                animate="center"
+                exit="exit"
+                transition={{ duration: 0.4, type: "spring", stiffness: 300, damping: 30 }}
+                className="w-full"
+              >
+                {/* STEP 1: IDENTITY */}
                 {currentStep === 1 && (
-                  <motion.div
-                    key="step1"
-                    initial={{ opacity: 0, x: 50 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -50 }}
-                    className="space-y-6"
-                  >
-                    <div className="text-center mb-8">
-                      <User className="h-12 w-12 text-gray-700 mx-auto mb-4" />
-                      <h2 className="text-2xl md:text-3xl font-bold mb-2 text-gray-900">Account Information</h2>
-                      <p className="text-gray-600">Enter your personal details</p>
+                  <div className="space-y-6">
+                    <div>
+                      <h2 className="text-2xl font-semibold text-slate-900 tracking-tight">Identity Details</h2>
+                      <p className="text-slate-500 text-sm mt-1">Provide your basic contact information.</p>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-6">
-                      <div>
-                        <Label className="text-gray-700 font-medium">Full Name *</Label>
+                    <div className="space-y-5">
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Full Name</Label>
                         <Input
-                          {...register('name')}
-                          placeholder="Enter your full name"
-                          className="mt-1 h-12 bg-white border-gray-300 text-gray-900 placeholder:text-gray-500 focus:border-gray-900 focus:ring-2 focus:ring-gray-900/20"
+                          {...register("name")}
+                          placeholder="John Doe"
+                          className="h-14 bg-slate-50/50 border-slate-200 rounded-xl"
                         />
-                        {errors.name && <p className="text-sm text-red-600 mt-1">{errors.name.message}</p>}
+                        {errors.name && <p className="text-xs text-red-500 font-medium">{errors.name.message}</p>}
                       </div>
 
-                      <div>
-                        <Label className="text-gray-700 font-medium">Official Email *</Label>
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Official Email</Label>
                         <Input
                           type="email"
-                          {...register('email')}
-                          placeholder="user@alliance.in"
-                          className="mt-1 h-12 bg-white border-gray-300 text-gray-900 placeholder:text-gray-500 focus:border-gray-900 focus:ring-2 focus:ring-gray-900/20"
+                          {...register("email")}
+                          placeholder="user@example.com"
+                          className="h-14 bg-slate-50/50 border-slate-200 rounded-xl"
                         />
-                        {errors.email && <p className="text-sm text-red-600 mt-1">{errors.email.message}</p>}
+                        {errors.email && <p className="text-xs text-red-500 font-medium">{errors.email.message}</p>}
                       </div>
 
-                      <div>
-                        <Label className="text-gray-700 font-medium">Phone Number *</Label>
-                        <div className="flex gap-2">
-                          <Input
-                            {...register('phone')}
-                            placeholder="9876543210"
-                            inputMode="numeric"
-                            className="mt-1 h-12 bg-white border-gray-300 text-gray-900 placeholder:text-gray-500 focus:border-gray-900 focus:ring-2 focus:ring-gray-900/20 font-mono flex-1"
-                          />
-                          {!phoneVerified && (
-                            <Button
-                              type="button"
-                              onClick={sendOTP}
-                              disabled={isLoading || !watch('phone') || watch('phone').length !== 10}
-                              className="mt-1 h-12 bg-gray-900 hover:bg-gray-800 text-white px-4"
-                            >
-                              {otpSent ? 'Resend' : 'Send OTP'}
-                            </Button>
-                          )}
-                          {phoneVerified && (
-                            <div className="mt-1 h-12 flex items-center px-3 bg-green-50 border border-green-500 rounded text-green-700">
-                              ✓ Verified
-                            </div>
-                          )}
-                        </div>
-                        {errors.phone && <p className="text-sm text-red-600 mt-1">{errors.phone.message}</p>}
-                        
-                        {otpSent && !phoneVerified && (
-                          <div className="mt-4 space-y-2">
-                            <Label className="text-gray-700 font-medium">Enter OTP *</Label>
-                            <div className="flex gap-2">
-                              <Input
-                                value={otp}
-                                onChange={(e) => setOtp(e.target.value)}
-                                placeholder="123456"
-                                inputMode="numeric"
-                                maxLength={6}
-                                className="h-12 bg-white border-gray-300 text-gray-900 placeholder:text-gray-500 focus:border-gray-900 focus:ring-2 focus:ring-gray-900/20 font-mono flex-1"
-                              />
-                              <Button
-                                type="button"
-                                onClick={verifyOTP}
-                                disabled={isLoading || otp.length !== 6}
-                                className="h-12 bg-green-600 hover:bg-green-700 text-white px-4"
-                              >
-                                Verify
-                              </Button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-
-                      <div>
-                        <Label className="text-gray-700 font-medium">Password *</Label>
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Phone Number</Label>
                         <Input
-                          type="password"
-                          {...register('password')}
-                          placeholder="Minimum 8 characters"
-                          className="mt-1 h-12 bg-white border-gray-300 text-gray-900 placeholder:text-gray-500 focus:border-gray-900 focus:ring-2 focus:ring-gray-900/20"
+                          {...register("phone")}
+                          placeholder="10-digit mobile"
+                          inputMode="numeric"
+                          className="h-14 bg-slate-50/50 border-slate-200 rounded-xl"
                         />
-                        {errors.password && <p className="text-sm text-red-600 mt-1">{errors.password.message}</p>}
-                      </div>
-
-                      <div className="md:col-span-2">
-                        <Label className="text-gray-700 font-medium">Re-enter Password *</Label>
-                        <Input
-                          type="password"
-                          {...register('confirmPassword')}
-                          placeholder="Confirm your password"
-                          className="mt-1 h-12 bg-white border-gray-300 text-gray-900 placeholder:text-gray-500 focus:border-gray-900 focus:ring-2 focus:ring-gray-900/20"
-                        />
-                        {errors.confirmPassword && <p className="text-sm text-red-600 mt-1">{errors.confirmPassword.message}</p>}
+                        {errors.phone && <p className="text-xs text-red-500 font-medium">{errors.phone.message}</p>}
                       </div>
                     </div>
-                  </motion.div>
+                  </div>
                 )}
 
+                {/* STEP 2: PHONE VERIFICATION */}
                 {currentStep === 2 && (
-                  <motion.div
-                    key="step2"
-                    initial={{ opacity: 0, x: 50 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -50 }}
-                    className="space-y-6"
-                  >
-                    <div className="text-center mb-8">
-                      <Shield className="h-12 w-12 text-blue-400 mx-auto mb-4" />
-                      <h2 className="text-2xl font-bold mb-2">Role Selection</h2>
-                      <p className="text-slate-400">Choose your operational role</p>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {roles.map((role) => (
-                        <motion.div
-                          key={role.id}
-                          whileHover={{ scale: 1.02 }}
-                          whileTap={{ scale: 0.98 }}
-                          onClick={() => setValue('role', role.id as any)}
-                          className={`p-4 md:p-6 rounded-lg cursor-pointer transition-all border-2 ${
-                            selectedRole === role.id
-                              ? 'border-blue-500 bg-blue-500/10'
-                              : 'border-slate-700 bg-slate-900/30 hover:border-slate-600'
-                          }`}
-                          style={{
-                            boxShadow: selectedRole === role.id ? '0 0 15px #0284c7' : 'none'
-                          }}
-                        >
-                          <div className="flex items-center justify-between">
-                            <div>
-                              <h3 className="font-semibold text-white mb-1">{role.name}</h3>
-                              <p className="text-sm text-slate-400">{role.desc}</p>
-                            </div>
-                            <div className={`w-6 h-6 rounded-full border-2 flex items-center justify-center ${
-                              selectedRole === role.id ? 'border-blue-500 bg-blue-500' : 'border-slate-600'
-                            }`}>
-                              {selectedRole === role.id && <div className="w-2 h-2 bg-white rounded-full"></div>}
-                            </div>
-                          </div>
-                        </motion.div>
-                      ))}
-                    </div>
-                    {errors.role && <p className="text-sm text-red-400 mt-2">{errors.role.message}</p>}
-
-                    <div className="bg-blue-500/10 border border-blue-500/30 rounded-lg p-4 mt-6">
-                      <div className="flex items-start gap-3">
-                        <MapPin className="h-5 w-5 text-blue-400 mt-1" />
-                        <div className="flex-1">
-                          <h4 className="font-semibold text-blue-300 mb-2">Location Protocol</h4>
-                          <p className="text-sm text-blue-200 mb-3">Continuous tracking for field operations</p>
-                          <div className="flex items-center gap-2">
-                            <Checkbox
-                              id="locationConsent"
-                              checked={locationConsent}
-                              onCheckedChange={(checked) => setValue('locationConsent', checked as boolean)}
-                              className="border-blue-400 data-[state=checked]:bg-blue-600"
-                            />
-                            <Label htmlFor="locationConsent" className="text-sm text-blue-200 cursor-pointer">
-                              I authorize location tracking *
-                            </Label>
-                          </div>
-                          {errors.locationConsent && <p className="text-sm text-red-400 mt-2">{errors.locationConsent.message}</p>}
-                        </div>
+                  <div className="space-y-6">
+                    <div className="text-center">
+                      <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center mx-auto mb-4 border border-blue-100">
+                        <Smartphone size={32} />
                       </div>
-                    </div>
-                  </motion.div>
-                )}
-
-                {currentStep === 3 && (
-                  <motion.div
-                    key="step3"
-                    initial={{ opacity: 0, x: 50 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -50 }}
-                    className="space-y-6"
-                  >
-                    <div className="text-center mb-8">
-                      <Brain className="h-12 w-12 text-purple-400 mx-auto mb-4" />
-                      <h2 className="text-2xl font-bold mb-2">Neural Biometric</h2>
-                      <p className="text-slate-400">Secure your account with biometric data</p>
+                      <h2 className="text-2xl font-semibold text-slate-900 tracking-tight">Verify Phone</h2>
+                      <p className="text-slate-500 text-sm mt-1">We need to confirm your mobile number {phone}.</p>
                     </div>
 
-                    {neuralDescriptor ? (
-                      <div className="text-center space-y-4">
-                        <div className="w-32 h-32 mx-auto rounded-full overflow-hidden border-4 border-green-500">
-                          <img src={capturedImage || ''} alt="Profile" className="w-full h-full object-cover" />
-                        </div>
-                        <div className="bg-green-500/10 border border-green-500/30 rounded-lg p-4">
-                          <h4 className="font-semibold text-green-400 mb-2">Neural Pattern Captured</h4>
-                          <p className="text-sm text-green-300 font-mono">Hash: {neuralDescriptor.slice(0, 8).map(n => n.toFixed(2)).join('')}...</p>
-                        </div>
-                      </div>
+                    {!otpSent ? (
+                      <Button
+                        onClick={handleSendOTP}
+                        disabled={isLoading}
+                        className="w-full h-14 bg-slate-900 hover:bg-slate-800 text-white rounded-xl flex items-center justify-center gap-2"
+                      >
+                        {isLoading ? <Loader2 className="animate-spin" /> : <>Send Code <ArrowRight size={18} /></>}
+                      </Button>
                     ) : (
-                      <div className="text-center">
+                      <div className="space-y-6">
+                        <div className="space-y-1.5">
+                          <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500 text-center block">Enter 6-Digit Code</Label>
+                          <Input
+                            value={otpCode}
+                            onChange={e => setOtpCode(e.target.value)}
+                            maxLength={6}
+                            placeholder="000000"
+                            className="h-16 text-center text-3xl tracking-[0.5em] font-mono bg-slate-50/50 border-slate-200 rounded-xl"
+                          />
+                        </div>
                         <Button
-                          type="button"
-                          onClick={() => setShowNeuralCapture(true)}
-                          className="w-full h-16 bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-700 hover:to-blue-700 text-white font-semibold"
+                          onClick={handleVerifyOTP}
+                          disabled={isLoading || otpCode.length !== 6}
+                          className="w-full h-14 bg-blue-600 hover:bg-blue-700 text-white rounded-xl"
                         >
-                          <Brain className="h-6 w-6 mr-3" />
-                          <div>
-                            <div className="font-semibold">Activate Neural Scanner</div>
-                            <div className="text-sm opacity-90">Biometric enrollment</div>
-                          </div>
+                          {isLoading ? <Loader2 className="animate-spin" /> : "Verify & Continue"}
                         </Button>
                       </div>
                     )}
+                  </div>
+                )}
+
+                {/* STEP 3: CREDENTIALS & ROLE */}
+                {currentStep === 3 && (
+                  <motion.div
+                    key="step3"
+                    custom={direction}
+                    variants={variants}
+                    initial="enter"
+                    animate="center"
+                    exit="exit"
+                    className="space-y-6"
+                  >
+                    <div>
+                      <h2 className="text-2xl font-semibold text-slate-900 tracking-tight">Security & Role</h2>
+                      <p className="text-slate-500 text-sm mt-1">Setup your password and operational access level.</p>
+                    </div>
+
+                    <div className="space-y-4">
+                      <div className="grid grid-cols-2 gap-4">
+                        <div className="space-y-1.5">
+                          <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Password</Label>
+                          <div className="relative">
+                            <Input
+                              type={showPassword ? "text" : "password"}
+                              {...register("password")}
+                              className="h-14 bg-slate-50/50 border-slate-200 rounded-xl pr-10"
+                            />
+                            <button type="button" onClick={() => setShowPassword(!showPassword)} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400">
+                              {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Confirm Password</Label>
+                          <Input
+                            type="password"
+                            {...register("confirmPassword")}
+                            className="h-14 bg-slate-50/50 border-slate-200 rounded-xl"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-3 pt-2">
+                        <Label className="text-xs font-semibold uppercase tracking-wider text-slate-500">Select Role</Label>
+                        <div className="grid grid-cols-1 gap-3">
+                          {roles.map((role) => (
+                            <div
+                              key={role.id}
+                              onClick={() => setValue("role", role.id as any)}
+                              className={`p-4 rounded-xl cursor-pointer transition-all border flex items-center justify-between ${selectedRole === role.id ? "bg-slate-900 border-slate-900 text-white shadow-lg shadow-slate-900/10" : "bg-white border-slate-100 hover:border-slate-300"
+                                }`}
+                            >
+                              <div>
+                                <h3 className="font-semibold text-sm">{role.name}</h3>
+                                <p className={`text-xs mt-0.5 ${selectedRole === role.id ? 'text-slate-400' : 'text-slate-500'}`}>{role.desc}</p>
+                              </div>
+                              {selectedRole === role.id && <CheckCircle2 size={16} className="text-blue-400" />}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
                   </motion.div>
                 )}
 
+                {/* STEP 4: AUTHORIZATION */}
                 {currentStep === 4 && (
                   <motion.div
                     key="step4"
-                    initial={{ opacity: 0, x: 50 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -50 }}
+                    custom={direction}
+                    variants={variants}
+                    initial="enter"
+                    animate="center"
+                    exit="exit"
                     className="space-y-6"
                   >
-                    <div className="text-center mb-8">
-                      <CheckCircle className="h-12 w-12 text-green-400 mx-auto mb-4" />
-                      <h2 className="text-2xl font-bold mb-2">Complete Registration</h2>
-                      <p className="text-slate-400">Review and submit your application</p>
+                    <div className="bg-slate-900 text-white p-8 rounded-[2rem] shadow-2xl relative overflow-hidden group">
+                      <div className="absolute top-0 right-0 p-8 opacity-10 group-hover:rotate-12 transition-transform duration-500">
+                        <Shield size={120} />
+                      </div>
+
+                      <div className="relative z-10 space-y-6">
+                        <div className="flex items-center gap-3">
+                          <div className="w-12 h-12 bg-blue-500/20 rounded-2xl flex items-center justify-center text-blue-400">
+                            <Fingerprint size={28} />
+                          </div>
+                          <div>
+                            <h3 className="text-xl font-bold">Hardware Security</h3>
+                            <p className="text-blue-400/60 text-xs font-bold uppercase tracking-widest">WebAuthn / Passkey</p>
+                          </div>
+                        </div>
+
+                        <p className="text-slate-400 text-sm leading-relaxed">
+                          Lock your account to this device's secure enclave using biometric authentication. Phishing-resistant and tethered to native hardware.
+                        </p>
+
+                        <Button
+                          type="button"
+                          onClick={handleBioEnrollment}
+                          disabled={isLoading || isBioEnrolled}
+                          className={`w-full py-8 text-lg font-bold rounded-[1.5rem] transition-all flex items-center justify-center gap-3 shadow-xl ${isBioEnrolled
+                            ? "bg-emerald-500 hover:bg-emerald-600 text-white shadow-emerald-500/20"
+                            : "bg-white text-slate-900 hover:bg-blue-50 shadow-white/10"
+                            }`}
+                        >
+                          {isLoading ? (
+                            <Loader2 className="animate-spin" size={24} />
+                          ) : isBioEnrolled ? (
+                            <>
+                              <CheckCircle2 size={24} />
+                              Device Secured
+                            </>
+                          ) : (
+                            <>
+                              <Smartphone size={24} />
+                              Secure This Device
+                            </>
+                          )}
+                        </Button>
+                      </div>
                     </div>
 
-                    {message && (
-                      <div className={`p-4 rounded-lg border ${
-                        message.type === 'success'
-                          ? 'bg-green-500/10 border-green-500/30 text-green-400'
-                          : 'bg-red-500/10 border-red-500/30 text-red-400'
-                      }`}>
-                        <div className="flex items-center gap-2">
-                          <CheckCircle className="h-4 w-4" />
-                          {message.text}
-                        </div>
+                    <div className="p-8 border-2 border-dashed border-slate-200 rounded-[2rem] flex flex-col items-center text-center gap-4 hover:border-blue-400 transition-colors cursor-pointer group" onClick={() => setShowNeuralCapture(true)}>
+                      <div className="w-16 h-16 bg-slate-50 text-slate-400 rounded-2xl flex items-center justify-center group-hover:bg-blue-50 group-hover:text-blue-500 transition-all">
+                        <Brain size={32} />
                       </div>
-                    )}
+                      <div>
+                        <h4 className="font-bold text-slate-900">Neural Scan (Backup)</h4>
+                        <p className="text-slate-500 text-xs mt-1">Fallback volumetric facial mapping.</p>
+                      </div>
+                      {capturedImage && (
+                        <div className="mt-2 text-[10px] font-bold text-emerald-600 flex items-center gap-1 uppercase tracking-widest bg-emerald-50 px-3 py-1 rounded-full">
+                          <CheckCircle2 size={12} /> Data Locked
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-start gap-4 p-6 bg-slate-50 rounded-[1.5rem] border border-slate-200">
+                      <div className="mt-1">
+                        <Checkbox
+                          id="locationConsent"
+                          checked={locationConsent}
+                          onCheckedChange={(checked) => setValue("locationConsent", checked === true)}
+                        />
+                      </div>
+                      <Label htmlFor="locationConsent" className="text-sm text-slate-600 leading-relaxed cursor-pointer select-none">
+                        I consent to geo-fencing and device tracking as per the <span className="font-bold text-slate-900 underline underline-offset-4">Security Protocol</span> for high-risk surveillance zones.
+                      </Label>
+                    </div>
                   </motion.div>
                 )}
-              </AnimatePresence>
-            </div>
-          </div>
-        </div>
 
-        {/* Sticky Bottom Action Bar */}
-        <div className="fixed bottom-0 left-0 right-0 bg-gradient-to-t from-[#050812] to-transparent p-4 md:p-6">
-          <div className="max-w-4xl mx-auto flex items-center justify-between">
-            <Button
-              type="button"
-              onClick={prevStep}
-              disabled={currentStep === 1}
-              variant="ghost"
-              className="text-slate-400 hover:text-white disabled:opacity-30"
-            >
-              <ArrowLeft className="h-4 w-4 mr-2" />
-              Back
-            </Button>
-
-            {currentStep < 4 ? (
-              <Button
-                type="button"
-                onClick={nextStep}
-                className="bg-blue-600 hover:bg-blue-700 text-white px-6 md:px-8"
-              >
-                Next
-                <ArrowRight className="h-4 w-4 ml-2" />
-              </Button>
-            ) : (
-              <Button
-                type="submit"
-                onClick={handleSubmit(onSubmit)}
-                disabled={isLoading}
-                className="bg-blue-600 hover:bg-blue-700 text-white px-6 md:px-8"
-              >
-                {isLoading ? (
-                  <>
-                    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
-                    Creating...
-                  </>
-                ) : (
-                  <>
-                    <Shield className="h-4 w-4 mr-2" />
-                    Register
-                  </>
+                {/* SUCCESS VIEW */}
+                {currentStep === 5 && (
+                  <motion.div
+                    key="step5"
+                    custom={direction}
+                    variants={variants}
+                    initial="enter"
+                    animate="center"
+                    exit="exit"
+                    className="py-8 text-center space-y-6 flex flex-col items-center"
+                  >
+                    <div className="w-20 h-20 bg-emerald-50 text-emerald-500 rounded-full flex items-center justify-center mb-4 border-[6px] border-emerald-100">
+                      <CheckCircle2 size={40} />
+                    </div>
+                    <h2 className="text-3xl font-bold text-slate-900 tracking-tight">Account Pending</h2>
+                    <p className="text-slate-500 text-base max-w-sm mx-auto leading-relaxed">
+                      Your registration has been submitted. A State Program Manager (SPM) will review your clearance shortly.
+                    </p>
+                    <Button
+                      onClick={() => window.location.href = '/login'}
+                      className="mt-8 h-14 bg-slate-900 hover:bg-slate-800 text-white rounded-xl px-10"
+                    >
+                      Go to Login
+                    </Button>
+                  </motion.div>
                 )}
-              </Button>
-            )}
-          </div>
-        </div>
-      </div>
+
+              </motion.div>
+            </AnimatePresence >
+
+            {
+              currentStep < 5 && (
+                <div className="mt-12 pt-6 border-t border-slate-100 flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => paginate(-1)}
+                    className={`flex items-center gap-2 text-sm font-medium ${currentStep === 1 ? 'text-transparent pointer-events-none' : 'text-slate-500 hover:text-slate-900'}`}
+                  >
+                    <ArrowLeft size={16} /> Back
+                  </button>
+
+                  {currentStep === 4 ? (
+                    <Button
+                      onClick={handleSubmit(onSubmit)}
+                      disabled={isLoading || !locationConsent}
+                      className="h-14 bg-slate-900 hover:bg-slate-800 text-white font-medium text-base rounded-xl px-10 shadow-lg shadow-slate-900/10 flex items-center gap-2"
+                    >
+                      {isLoading ? <Loader2 className="animate-spin" /> : <>Finish Registration <Shield size={18} /></>}
+                    </Button>
+                  ) : (
+                    <Button
+                      onClick={handleNext}
+                      disabled={currentStep === 2 && !otpVerified}
+                      className="h-14 bg-slate-900 hover:bg-slate-800 text-white font-medium text-base rounded-xl px-10 shadow-lg shadow-slate-900/10 flex items-center gap-2"
+                    >
+                      Continue <ArrowRight size={18} />
+                    </Button>
+                  )}
+                </div>
+              )
+            }
+
+          </div >
+
+          {
+            currentStep < 5 && (
+              <div className="mt-8 text-center text-sm font-medium text-slate-500">
+                Already have clearance?{" "}
+                <Link href="/login" className="text-blue-600 hover:underline">Sign In</Link>
+              </div>
+            )
+          }
+        </div >
+      </div >
     </>
-  )
+  );
 }

@@ -31,12 +31,9 @@ export async function POST(request: NextRequest) {
       expectedChallenge,
       expectedOrigin,
       expectedRPID: rpID,
-      authenticator: {
-        credentialID: Buffer.from(authenticator.credentialID, 'base64'),
-        credentialPublicKey: Buffer.from(authenticator.credentialPublicKey, 'base64'),
-        counter: authenticator.counter,
-        transports: authenticator.transports ? JSON.parse(authenticator.transports) : undefined,
-      },
+      credentialID: Buffer.from(authenticator.credentialID, 'base64'),
+      credentialPublicKey: Buffer.from(authenticator.credentialPublicKey, 'base64'),
+      counter: authenticator.counter,
     })
 
     if (verification.verified) {

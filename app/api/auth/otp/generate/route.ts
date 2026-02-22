@@ -19,23 +19,25 @@ export async function POST(request: NextRequest) {
     }
 
     const otp = Math.floor(100000 + Math.random() * 900000).toString()
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000) // 5 minutes
     
+    // Store OTP in database
+    await prisma.oTPCode.create({
+      data: {
+        phone,
+        code: otp,
+        userId: user.id,
+        expiresAt
+      }
+    })
+
     console.log(`OTP for ${phone}: ${otp}`)
 
-    const response = NextResponse.json({ 
+    return NextResponse.json({ 
       success: true, 
       message: 'OTP sent successfully',
       ...(process.env.NODE_ENV === 'development' && { otp })
     })
-
-    response.cookies.set('otp-data', JSON.stringify({ otp, phone, userId: user.id }), {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-      maxAge: 300
-    })
-
-    return response
 
   } catch (error) {
     console.error('OTP generation error:', error)

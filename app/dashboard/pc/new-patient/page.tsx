@@ -12,7 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Loader2, UserPlus, ClipboardList, Microscope, Activity } from "lucide-react"
+import { Loader2, UserPlus, ClipboardList, Microscope, Activity, WifiOff, CloudOff } from "lucide-react"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { 
   patientFormSchema, 
@@ -21,6 +21,8 @@ import {
   FACILITY_TYPES,
   REFERRED_FACILITIES
 } from "@/lib/patientValidation"
+import { useSyncEngine } from "@/hooks/useSyncEngine"
+import { saveLocally } from "@/lib/db/indexedDB"
 
 export default function NewPatientPage() {
   const router = useRouter()
@@ -28,6 +30,7 @@ export default function NewPatientPage() {
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState("")
   const [activeTab, setActiveTab] = useState("identity")
+  const { isOnline, pendingCount } = useSyncEngine(session?.user?.id)
 
   const form = useForm<PatientFormValues>({
     resolver: zodResolver(patientFormSchema) as any,
@@ -47,6 +50,12 @@ export default function NewPatientPage() {
     setIsLoading(true)
 
     try {
+      if (!isOnline) {
+        await saveLocally(data)
+        router.push(`/dashboard/pc?offline=Saved locally, will sync when online`)
+        return
+      }
+
       const response = await fetch("/api/patients", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -77,13 +86,28 @@ export default function NewPatientPage() {
       >
         <Card className="shadow-xl border-t-4 border-t-[#0284c7]">
           <CardHeader className="bg-gradient-to-r from-[#0284c7] to-[#0369a1] text-white">
-            <CardTitle className="text-2xl flex items-center gap-2">
-              <UserPlus className="h-6 w-6" />
-              New Patient Registration
-            </CardTitle>
-            <CardDescription className="text-blue-100">
-              Complete all 34 fields for TB surveillance tracking
-            </CardDescription>
+            <div className="flex items-center justify-between">
+              <div>
+                <CardTitle className="text-2xl flex items-center gap-2">
+                  <UserPlus className="h-6 w-6" />
+                  New Patient Registration
+                </CardTitle>
+                <CardDescription className="text-blue-100">
+                  Complete all 34 fields for TB surveillance tracking
+                </CardDescription>
+              </div>
+              {!isOnline && (
+                <div className="flex items-center gap-2 bg-amber-500 text-white px-3 py-1.5 rounded-lg text-sm font-bold">
+                  <CloudOff className="h-4 w-4" />
+                  Offline Mode
+                </div>
+              )}
+              {pendingCount > 0 && (
+                <div className="flex items-center gap-2 bg-white text-slate-900 px-3 py-1.5 rounded-lg text-sm font-bold">
+                  {pendingCount} Pending Sync
+                </div>
+              )}
+            </div>
           </CardHeader>
 
           <CardContent className="pt-6">

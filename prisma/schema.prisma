@@ -12,44 +12,107 @@ enum Role {
   ME
   PM
   SPM
+  SUPER_ADMIN
+}
+
+enum TestResult {
+  PENDING
+  NORMAL
+  ABNORMAL
+}
+
+enum VerificationStatus {
+  PENDING_VERIFICATION
+  VERIFIED
+  FLAGGED
 }
 
 model User {
-  id            String          @id @default(uuid())
-  email         String          @unique
-  phone         String          @unique
-  name          String
-  password      String
-  role          Role            @default(PC)
-  isApproved    Boolean         @default(false)
-  image         String?
-  faceDescriptor Json?
-  createdAt     DateTime        @default(now())
-  updatedAt     DateTime        @updatedAt
-  sessions      Session[]
+  id         String      @id @default(uuid())
+  name       String
+  email      String      @unique
+  phone      String      @unique
+  password   String
+  role       Role
+  isApproved Boolean     @default(false)
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+  
+  screenings Screening[]
+  auditLogs      AuditLog[]
+  otpCodes       OTPCode[]
   authenticators Authenticator[]
+  
+  @@index([email])
+  @@index([phone])
+  @@index([role, isApproved])
 }
 
-model Session {
+model Patient {
+  id               String      @id @default(uuid())
+  inmateId         String      @unique
+  name             String
+  age              Int
+  gender           String
+  biometricHash    String?
+  facilityLocation String
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  screenings       Screening[]
+}
+
+model Screening {
+  id           String             @id @default(uuid())
+  patientId    String
+  screenedById String
+  symptoms     String[]
+  xrayResult   TestResult         @default(PENDING)
+  sputumResult TestResult         @default(PENDING)
+  status       VerificationStatus @default(PENDING_VERIFICATION)
+  notes        String?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  patient    Patient @relation(fields: [patientId], references: [id])
+  screenedBy User    @relation(fields: [screenedById], references: [id])
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  userId    String
+  action    String   // e.g., "EXPORT_CSV", "VERIFY_SCREENING", "RESET_PASSWORD"
+  entity    String   // The table being modified
+  entityId  String?  // Optional ID of the modified entity
+  details   Json?    // Any extra state
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id])
+}
+
+model OTPCode {
   id         String   @id @default(uuid())
-  userId     String
+  userId     String?
+  identifier String   // The email or phone the code was sent to
+  code       String
   expiresAt  DateTime
-  deviceInfo String?
-  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  
-  @@index([userId])
+  used       Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  user       User?    @relation(fields: [userId], references: [id])
+  @@index([identifier, code, expiresAt])
 }
 
 model Authenticator {
-  credentialID         String  @id @unique
-  userId               String
-  providerAccountId    String
-  credentialPublicKey  String
-  counter              Int
+  id                   String   @id @default(uuid())
+  credentialID         String   @unique
+  credentialPublicKey  Bytes
+  counter              BigInt
   credentialDeviceType String
   credentialBackedUp   Boolean
-  transports           String?
-  user                 User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transports           String[]
+  userId               String
+  user                 User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
 }

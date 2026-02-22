@@ -8,16 +8,48 @@ export const authOptions: NextAuthOptions = {
     CredentialsProvider({
       name: "credentials",
       credentials: {
-        email: { label: "Email", type: "text" },
-        password: { label: "Password", type: "password" }
+        identifier: { label: "Email or Phone", type: "text" },
+        password: { label: "Password", type: "password" },
+        userId: { label: "User ID", type: "text" },
+        isBiometric: { label: "Biometric", type: "text" }
       },
       async authorize(credentials) {
-        if (!credentials?.email || !credentials?.password) {
+        // Biometric path
+        if (credentials?.isBiometric === "true" && credentials?.userId) {
+          const user = await prisma.user.findUnique({
+            where: { id: credentials.userId }
+          })
+
+          if (!user) return null
+          if (!user.isApproved) throw new Error("ACCOUNT_PENDING")
+
+          return {
+            id: user.id,
+            email: user.email,
+            name: user.name,
+            role: user.role,
+            isApproved: user.isApproved,
+          }
+        }
+
+        // Standard password path
+        if (!credentials?.identifier || !credentials?.password) {
           return null
         }
 
+        // Determine if identifier is email or phone
+        const isEmail = credentials.identifier.includes('@')
+        const isPhone = /^[0-9]{10}$/.test(credentials.identifier)
+
+        if (!isEmail && !isPhone) {
+          return null
+        }
+
+        // Find user by email or phone
         const user = await prisma.user.findUnique({
-          where: { email: credentials.email }
+          where: isEmail
+            ? { email: credentials.identifier }
+            : { phone: credentials.identifier }
         })
 
         if (!user) {
@@ -30,7 +62,8 @@ export const authOptions: NextAuthOptions = {
         }
 
         if (!user.isApproved) {
-          throw new Error("Account pending State Program Manager approval.")
+          // Throw a structured code — login page will surface a readable message
+          throw new Error("ACCOUNT_PENDING")
         }
 
         return {
@@ -44,6 +77,8 @@ export const authOptions: NextAuthOptions = {
     })
   ],
   callbacks: {
+    // NOTE: signIn callback removed — authorize() is the single approval gate.
+    // Having both caused a silent redirect loop for unapproved accounts.
     async jwt({ token, user }) {
       if (user) {
         token.id = user.id
@@ -68,4 +103,6 @@ export const authOptions: NextAuthOptions = {
     strategy: "jwt",
   },
   secret: process.env.NEXTAUTH_SECRET,
+  trustHost: true,
+  useSecureCookies: process.env.NODE_ENV === "production",
 }
