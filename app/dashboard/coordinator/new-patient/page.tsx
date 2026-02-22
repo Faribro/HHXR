@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { useSyncEngine } from "@/hooks/useSyncEngine";
 import { patientIntakeSchema, PatientIntakeSchema } from "@/lib/schemas";
-import { registerPatientAndScreening } from "@/actions/intake";
+import { registerPatient } from "@/actions/intake";
 import { saveLocally } from "@/lib/db/indexedDB";
 import NeuralFaceCapture from "@/components/NeuralFaceCapture";
 import { motion, AnimatePresence } from "framer-motion";
@@ -22,7 +22,8 @@ import {
     Loader2,
     CheckCircle2,
     AlertCircle,
-    Info
+    Info,
+    WifiOff
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -85,7 +86,7 @@ export default function NewPatientPage() {
                 setMessage({ type: 'warning', text: "Offline: Record saved to local encrypted vault. Will sync upon reconnection." });
                 setTimeout(() => router.push("/dashboard/coordinator"), 3000);
             } else {
-                const res = await registerPatientAndScreening(validData, userId);
+                const res = await registerPatient(validData, userId);
                 if (res.success) {
                     setMessage({ type: 'success', text: "Intake successful. Record committed to cloud registry." });
                     setTimeout(() => router.push("/dashboard/coordinator"), 2000);
