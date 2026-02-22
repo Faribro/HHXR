@@ -6,14 +6,28 @@ import { prisma } from '@/lib/prisma'
 import { signupSchema } from '@/lib/validations/auth'
 import { AuthResponse, createAuthError, AUTH_ERRORS } from '@/types/auth'
 
+async function retryOperation<T>(operation: () => Promise<T>, maxRetries = 3): Promise<T> {
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      return await operation()
+    } catch (error: any) {
+      if (attempt === maxRetries || !['P1001', 'P2024'].includes(error.code)) {
+        throw error
+      }
+      await new Promise(resolve => setTimeout(resolve, 500))
+    }
+  }
+  throw new Error('Max retries exceeded')
+}
+
 export async function registerUser(data: z.infer<typeof signupSchema>): Promise<AuthResponse> {
   try {
     const validatedData = signupSchema.parse(data)
     
-    // Check for existing email
-    const existingEmail = await prisma.user.findUnique({
-      where: { email: validatedData.email }
-    })
+    // Check for existing email with retry
+    const existingEmail = await retryOperation(() => 
+      prisma.user.findUnique({ where: { email: validatedData.email } })
+    )
     
     if (existingEmail) {
       return {
@@ -22,10 +36,10 @@ export async function registerUser(data: z.infer<typeof signupSchema>): Promise<
       }
     }
     
-    // Check for existing phone
-    const existingPhone = await prisma.user.findUnique({
-      where: { phone: validatedData.phone }
-    })
+    // Check for existing phone with retry
+    const existingPhone = await retryOperation(() => 
+      prisma.user.findUnique({ where: { phone: validatedData.phone } })
+    )
     
     if (existingPhone) {
       return {
@@ -36,16 +50,18 @@ export async function registerUser(data: z.infer<typeof signupSchema>): Promise<
     
     const hashedPassword = await bcrypt.hash(validatedData.password, 12)
     
-    const user = await prisma.user.create({
-      data: {
-        name: validatedData.name,
-        email: validatedData.email,
-        phone: validatedData.phone,
-        password: hashedPassword,
-        role: validatedData.role as 'PC' | 'ME' | 'PM' | 'SPM' | 'SUPER_ADMIN',
-        isApproved: false,
-      },
-    })
+    const user = await retryOperation(() => 
+      prisma.user.create({
+        data: {
+          name: validatedData.name,
+          email: validatedData.email,
+          phone: validatedData.phone,
+          password: hashedPassword,
+          role: validatedData.role as 'PC' | 'ME' | 'PM' | 'SPM' | 'SUPER_ADMIN',
+          isApproved: false,
+        },
+      })
+    )
     
     return { 
       success: true, 
@@ -55,7 +71,20 @@ export async function registerUser(data: z.infer<typeof signupSchema>): Promise<
       }
     }
   } catch (error: any) {
-    console.error('Registration error:', error)
+    console.error('[AUTH_ACTION_ERROR]', {
+      code: error.code,
+      message: error.message,
+      timestamp: new Date().toISOString(),
+      email: data.email
+    })
+    
+    // Connection errors - user-friendly message
+    if (['P1001', 'P2024'].includes(error.code)) {
+      return {
+        success: false,
+        error: createAuthError('CONNECTION_ERROR', 'System optimizing - Please retry in 10 seconds')
+      }
+    }
     
     if (error instanceof z.ZodError) {
       return {
