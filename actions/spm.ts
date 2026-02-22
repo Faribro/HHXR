@@ -2,8 +2,15 @@
 
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
 
 export async function getPendingUsers() {
+    const session = await getServerSession(authOptions);
+    if (!session?.user || session.user.role !== "SPM") {
+        return { success: false, error: "Unauthorized: SPM access required" };
+    }
+
     try {
         const users = await prisma.user.findMany({
             where: {
@@ -30,6 +37,11 @@ export async function getPendingUsers() {
 }
 
 export async function approveUser(userId: string) {
+    const session = await getServerSession(authOptions);
+    if (!session?.user || session.user.role !== "SPM") {
+        return { success: false, error: "Unauthorized: SPM access required" };
+    }
+
     try {
         await prisma.user.update({
             where: { id: userId },
@@ -44,6 +56,11 @@ export async function approveUser(userId: string) {
 }
 
 export async function generateCSCReport() {
+    const session = await getServerSession(authOptions);
+    if (!session?.user || !['SPM', 'SUPER_ADMIN'].includes(session.user.role)) {
+        return { success: false, error: "Unauthorized: SPM or SUPER_ADMIN access required" };
+    }
+
     try {
         const verifiedScreenings = await prisma.screening.findMany({
             where: {

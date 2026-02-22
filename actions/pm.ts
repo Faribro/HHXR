@@ -1,8 +1,15 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
 
 export async function getOperationalMetrics() {
+    const session = await getServerSession(authOptions);
+    if (!session?.user || !['PM', 'SPM', 'SUPER_ADMIN'].includes(session.user.role)) {
+        return { success: false, error: "Unauthorized: PM access required" };
+    }
+
     try {
         const [totalScreenings, highRiskInmates, activeFacilities, trajectory] = await Promise.all([
             prisma.screening.count(),

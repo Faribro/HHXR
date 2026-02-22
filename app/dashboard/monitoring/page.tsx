@@ -148,7 +148,7 @@ export default function MonitoringDashboard() {
                         <div className="p-20 text-center text-slate-400">
                             <ShieldAlert size={48} className="mx-auto mb-4 opacity-20" />
                             <p className="text-lg font-bold">No Records Detected</p>
-                            <p className="text-sm">Verification queue is currently clear.</p>
+                            <p className="text-sm">{searchQuery ? "No screenings match your search." : "Verification queue is currently clear."}</p>
                         </div>
                     ) : (
                         <table className="w-full text-left">

@@ -24,14 +24,22 @@ export function useSyncEngine(userId?: string) {
 
         try {
             const pendingRecords = await getPendingScreenings();
+            const syncedIds = new Set<number>();
 
             for (const record of pendingRecords) {
                 const { id, offlineCapturedAt, ...payload } = record;
+
+                if (syncedIds.has(id)) continue;
 
                 try {
                     const res = await registerPatient(payload, userId);
                     if (res.success) {
                         await removeScreening(id);
+                        syncedIds.add(id);
+                    } else if (res.error?.includes("Duplicate")) {
+                        console.warn(`Duplicate detected for record ${id}, removing from queue`);
+                        await removeScreening(id);
+                        syncedIds.add(id);
                     }
                 } catch (postError) {
                     console.error(`Failed to sync record ${id}, holding in queue.`, postError);

@@ -3,6 +3,8 @@
 import { prisma } from "@/lib/prisma";
 import { patientFormSchema } from "@/lib/patientValidation";
 import { revalidatePath } from "next/cache";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
 import type { PatientFormValues } from "@/lib/patientValidation";
 
 export type ActionResponse<T = any> = {
@@ -16,6 +18,11 @@ export async function registerPatient(
     data: PatientFormValues,
     pcUserId: string
 ): Promise<ActionResponse> {
+    const session = await getServerSession(authOptions);
+    if (!session?.user || session.user.role !== "PC" || session.user.id !== pcUserId) {
+        return { success: false, error: "Unauthorized: PC access required" };
+    }
+
     try {
         const validatedData = patientFormSchema.parse(data);
 
@@ -72,7 +79,7 @@ export async function registerPatient(
         console.error("[INTAKE_ERROR]", error);
 
         if (error.code === 'P2002') {
-            return { success: false, error: "A record with this identifier already exists." };
+            return { success: false, error: "Duplicate record detected. This patient may already exist." };
         }
 
         return {

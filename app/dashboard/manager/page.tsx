@@ -140,7 +140,7 @@ export default function ManagerDashboard() {
                                     <div className="p-20 text-center text-slate-400">
                                         <UserX size={48} className="mx-auto mb-4 opacity-20" />
                                         <p className="text-lg font-bold">Queue Empty</p>
-                                        <p className="text-sm">No pending authorizations at this time.</p>
+                                        <p className="text-sm">{searchQuery ? "No users match your search." : "No pending authorizations at this time."}</p>
                                     </div>
                                 ) : (
                                     <table className="w-full text-left">

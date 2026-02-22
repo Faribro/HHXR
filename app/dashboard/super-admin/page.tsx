@@ -112,7 +112,7 @@ export default function SuperAdminDashboard() {
                         <div className="p-20 text-center text-slate-400">
                             <ShieldCheck size={48} className="mx-auto mb-4 opacity-10" />
                             <p className="text-lg font-bold">No Records Detected</p>
-                            <p className="text-sm">Audit chain is currently in sync.</p>
+                            <p className="text-sm">{searchQuery ? "No audit logs match your search." : "Audit chain is currently in sync."}</p>
                         </div>
                     ) : (
                         <table className="w-full text-left">

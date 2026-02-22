@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { useSyncEngine } from "@/hooks/useSyncEngine";
-import { patientIntakeSchema, PatientIntakeSchema } from "@/lib/schemas";
+import { patientFormSchema, type PatientFormValues } from "@/lib/patientValidation";
 import { registerPatient } from "@/actions/intake";
 import { saveLocally } from "@/lib/db/indexedDB";
 import NeuralFaceCapture from "@/components/NeuralFaceCapture";
@@ -42,7 +42,7 @@ export default function NewPatientPage() {
     const [message, setMessage] = useState<{ type: 'success' | 'error' | 'warning', text: string } | null>(null);
 
     // Form State
-    const [formData, setFormData] = useState<Partial<PatientIntakeSchema>>({
+    const [formData, setFormData] = useState<Partial<PatientFormValues>>({
         symptoms: [],
         gender: "Male",
         facilityLocation: ""
@@ -78,7 +78,7 @@ export default function NewPatientPage() {
         setMessage(null);
 
         try {
-            const validData = patientIntakeSchema.parse(formData);
+            const validData = patientFormSchema.parse(formData);
 
             if (!isOnline) {
                 await saveLocally(validData);
