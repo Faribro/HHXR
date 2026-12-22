@@ -1,25 +1,29 @@
-import "next-auth"
+import type { DefaultSession } from "next-auth";
+import type { HhxrRole } from "./hhxr";
 
 declare module "next-auth" {
-  interface User {
-    role: string
-    isApproved: boolean
-  }
-  
   interface Session {
     user: {
-      id: string
-      email: string
-      role: string
-      isApproved: boolean
-    }
+      id: string;
+      role: HhxrRole;
+      states: string[];
+      isApproved: boolean;
+    } & DefaultSession["user"];
+  }
+
+  interface User {
+    id: string;
+    role: HhxrRole;
+    states: string[];
+    isApproved: boolean;
   }
 }
 
 declare module "next-auth/jwt" {
   interface JWT {
-    id: string
-    role: string
-    isApproved: boolean
+    id?: string;
+    role?: HhxrRole;
+    states?: string[];
+    isApproved?: boolean;
   }
 }

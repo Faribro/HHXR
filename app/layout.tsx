@@ -1,25 +1,26 @@
-import type { Metadata } from "next"
-import { Inter } from "next/font/google"
-import "./globals.css"
-import { Providers } from "@/components/providers"
+import type { Metadata } from "next";
+import { Inter } from "next/font/google";
+import "./globals.css";
+import { Providers } from "@/components/providers";
 
-const inter = Inter({ subsets: ["latin"] })
+const inter = Inter({ subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "HHXR - TB Industrial Engine V18",
-  description: "Alliance India Industrial Tracking System",
-}
+  title: "SAMADHAAN OS • HHXR",
+  description:
+    "National TB Elimination Programme — Multi-State Clinical Follow-Up & ART Linkage System (100% Google Sheets-Native)",
+};
 
 export default function RootLayout({
   children,
 }: {
-  children: React.ReactNode
+  children: React.ReactNode;
 }) {
   return (
     <html lang="en">
-      <body className={inter.className}>
+      <body className={`${inter.className} min-h-screen bg-[#F8FAFC] text-slate-900 antialiased`}>
         <Providers>{children}</Providers>
       </body>
     </html>
-  )
+  );
 }

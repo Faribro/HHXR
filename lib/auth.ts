@@ -1,130 +1,146 @@
-import { NextAuthOptions } from "next-auth"
-import CredentialsProvider from "next-auth/providers/credentials"
-import { prisma } from "@/lib/prisma"
-import { compare } from "bcryptjs"
+import type { NextAuthOptions } from "next-auth";
+import CredentialsProvider from "next-auth/providers/credentials";
+import { compare } from "bcryptjs";
+import type { HhxrRole } from "@/types/hhxr";
 
-async function retryOperation<T>(operation: () => Promise<T>, maxRetries = 3): Promise<T> {
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+interface ConfiguredUser {
+  id?: string;
+  email: string;
+  name: string;
+  role: HhxrRole;
+  states: string[];
+  passwordHash?: string;
+  password?: string;
+  isApproved?: boolean;
+}
+
+const VALID_ROLES = new Set<HhxrRole>(["PM", "SPM", "ME"]);
+
+function loadConfiguredUsers(): ConfiguredUser[] {
+  const raw = process.env.HHXR_USERS_JSON;
+  if (raw && raw.trim()) {
     try {
-      return await operation()
-    } catch (error: any) {
-      if (attempt === maxRetries || !['P1001', 'P2024'].includes(error.code)) {
-        throw error
+      const parsed = JSON.parse(raw) as ConfiguredUser[];
+      if (Array.isArray(parsed)) {
+        return parsed.filter(
+          (u) => u && u.email && VALID_ROLES.has(u.role)
+        );
       }
-      await new Promise(resolve => setTimeout(resolve, 500))
+    } catch {
+      console.error("[HHXR_AUTH] Failed to parse HHXR_USERS_JSON");
     }
   }
-  throw new Error('Max retries exceeded')
+
+  // Zero-DB dev fallback (disabled when HHXR_ALLOW_ENV_USERS=false)
+  if (process.env.HHXR_ALLOW_ENV_USERS === "false") {
+    return [];
+  }
+
+  return [
+    {
+      id: "pm-national",
+      email: "pm@allianceindia.org",
+      name: "National Project Manager (PM)",
+      role: "PM",
+      states: ["*"],
+      password: process.env.HHXR_DEMO_PASSWORD || "Alliance@2026",
+      isApproved: true,
+    },
+    {
+      id: "spm-mp",
+      email: "spm.mp@allianceindia.org",
+      name: "SPM Madhya Pradesh",
+      role: "SPM",
+      states: ["MP"],
+      password: process.env.HHXR_DEMO_PASSWORD || "Alliance@2026",
+      isApproved: true,
+    },
+    {
+      id: "me-mp",
+      email: "me.mp@allianceindia.org",
+      name: "M&E Officer Madhya Pradesh",
+      role: "ME",
+      states: ["MP"],
+      password: process.env.HHXR_DEMO_PASSWORD || "Alliance@2026",
+      isApproved: true,
+    },
+  ];
+}
+
+export function canAccessState(
+  role: HhxrRole | undefined,
+  states: string[] | undefined,
+  targetStateCode: string
+): boolean {
+  if (!role) return false;
+  if (role === "PM") return true;
+  if (!states || states.length === 0) return false;
+  const upper = targetStateCode.toUpperCase();
+  return states.some((s) => s === "*" || s.toUpperCase() === upper);
+}
+
+export function canWriteFollowUp(role: HhxrRole | undefined): boolean {
+  return role === "SPM" || role === "ME";
 }
 
 export const authOptions: NextAuthOptions = {
   providers: [
     CredentialsProvider({
-      name: "credentials",
+      name: "Alliance India Credentials",
       credentials: {
-        identifier: { label: "Email or Phone", type: "text" },
+        identifier: { label: "Email", type: "text" },
         password: { label: "Password", type: "password" },
-        userId: { label: "User ID", type: "text" },
-        isBiometric: { label: "Biometric", type: "text" }
       },
       async authorize(credentials) {
-        try {
-          // Biometric path
-          if (credentials?.isBiometric === "true" && credentials?.userId) {
-            const user = await retryOperation(() => 
-              prisma.user.findUnique({ where: { id: credentials.userId } })
-            )
+        const email = String(credentials?.identifier || "").trim().toLowerCase();
+        const password = String(credentials?.password || "");
+        if (!email || !password) return null;
 
-            if (!user) return null
-            if (!user.isApproved) throw new Error("ACCOUNT_PENDING")
+        const users = loadConfiguredUsers();
+        const found = users.find((u) => u.email.toLowerCase() === email);
+        if (!found) return null;
 
-            return {
-              id: user.id,
-              email: user.email,
-              name: user.name,
-              role: user.role,
-              isApproved: user.isApproved,
-            }
-          }
-
-          // Standard password path
-          if (!credentials?.identifier || !credentials?.password) {
-            return null
-          }
-
-          // Determine if identifier is email or phone
-          const isEmail = credentials.identifier.includes('@')
-          const isPhone = /^[0-9]{10}$/.test(credentials.identifier)
-
-          if (!isEmail && !isPhone) {
-            return null
-          }
-
-          // Find user by email or phone with retry
-          const user = await retryOperation(() => 
-            prisma.user.findUnique({
-              where: isEmail
-                ? { email: credentials.identifier }
-                : { phone: credentials.identifier }
-            })
-          )
-
-          if (!user) {
-            return null
-          }
-
-          const isValid = await compare(credentials.password, user.password)
-          if (!isValid) {
-            return null
-          }
-
-          if (!user.isApproved) {
-            throw new Error("ACCOUNT_PENDING")
-          }
-
-          return {
-            id: user.id,
-            email: user.email,
-            name: user.name,
-            role: user.role,
-            isApproved: user.isApproved,
-          }
-        } catch (error: any) {
-          console.error("[AUTH_ERROR]", {
-            code: error.code,
-            message: error.message,
-            timestamp: new Date().toISOString(),
-            identifier: credentials?.identifier
-          })
-          
-          // Connection errors - user-friendly message
-          if (['P1001', 'P2024'].includes(error.code)) {
-            throw new Error("SYSTEM_OPTIMIZING")
-          }
-          
-          throw error
+        let valid = false;
+        if (found.passwordHash) {
+          valid = await compare(password, found.passwordHash);
+        } else if (found.password) {
+          valid = password === found.password;
         }
-      }
-    })
+        if (!valid) return null;
+
+        if (found.isApproved === false) {
+          throw new Error("ACCOUNT_PENDING");
+        }
+
+        return {
+          id: found.id || found.email,
+          email: found.email,
+          name: found.name,
+          role: found.role,
+          states: Array.isArray(found.states) ? found.states : ["*"],
+          isApproved: true,
+        };
+      },
+    }),
   ],
   callbacks: {
-    // NOTE: signIn callback removed — authorize() is the single approval gate.
-    // Having both caused a silent redirect loop for unapproved accounts.
     async jwt({ token, user }) {
       if (user) {
-        token.id = user.id
-        token.role = user.role
-        token.isApproved = user.isApproved
+        token.id = user.id;
+        token.role = user.role;
+        token.states = user.states;
+        token.isApproved = user.isApproved;
       }
-      return token
+      return token;
     },
     async session({ session, token }) {
       if (session.user) {
-        session.user.id = token.id as string
-        session.user.role = token.role as string
-        session.user.isApproved = token.isApproved as boolean
+        session.user.id = String(token.id || "");
+        session.user.role = (token.role || "PM") as HhxrRole;
+        session.user.states = Array.isArray(token.states) ? token.states : ["*"];
+        session.user.isApproved = Boolean(token.isApproved);
       }
-      return session
+      return session;
     },
   },
   pages: {
@@ -133,5 +149,10 @@ export const authOptions: NextAuthOptions = {
   session: {
     strategy: "jwt",
   },
-  secret: process.env.NEXTAUTH_SECRET,
-}
+  secret:
+    process.env.NEXTAUTH_SECRET ||
+    process.env.AUTH_SECRET ||
+    (process.env.NODE_ENV === "production"
+      ? undefined
+      : "dev-only-hhxr-secret-change-in-production"),
+};

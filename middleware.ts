@@ -1,71 +1,63 @@
-import { withAuth } from "next-auth/middleware"
-import { NextResponse } from "next/server"
-
-const roleRoutes = {
-  PC: "/dashboard/pc",
-  SPM: "/dashboard/manager", 
-  PM: "/dashboard/project-manager",
-  ME: "/dashboard/monitoring",
-  SUPER_ADMIN: "/dashboard/super-admin"
-}
+import { withAuth } from "next-auth/middleware";
+import { NextResponse } from "next/server";
 
 export default withAuth(
   function middleware(req) {
-    const { pathname } = req.nextUrl
-    const token = req.nextauth.token
-    
-    // Redirect authenticated users from root/login to their dashboard
+    const { pathname } = req.nextUrl;
+    const token = req.nextauth.token;
+
+    // Redirect legacy removed PC routes cleanly to login
+    if (pathname.startsWith("/dashboard/pc")) {
+      return NextResponse.redirect(new URL("/login", req.url));
+    }
+
+    // Redirect authenticated users from root or login to their role landing
     if ((pathname === "/" || pathname === "/login") && token?.role) {
-      const redirectUrl = roleRoutes[token.role as keyof typeof roleRoutes]
-      return NextResponse.redirect(new URL(redirectUrl, req.url))
+      if (token.role === "PM") {
+        return NextResponse.redirect(new URL("/dashboard/pm", req.url));
+      }
+      const firstState = Array.isArray(token.states) && token.states[0] && token.states[0] !== "*"
+        ? token.states[0].toUpperCase()
+        : "MP";
+      return NextResponse.redirect(new URL(`/dashboard/${firstState}`, req.url));
     }
-    
-    // Protect dashboard routes
-    if (pathname.startsWith("/dashboard/")) {
-      if (!token?.role) {
-        return NextResponse.redirect(new URL("/login", req.url))
+
+    // Enforce state scoping for SPM/ME users on /dashboard/<STATE>
+    if (pathname.startsWith("/dashboard/") && token?.role && token.role !== "PM") {
+      const seg = pathname.split("/")[2]?.toUpperCase();
+      if (seg === "PM") {
+        const firstState = Array.isArray(token.states) && token.states[0] && token.states[0] !== "*"
+          ? token.states[0].toUpperCase()
+          : "MP";
+        return NextResponse.redirect(new URL(`/dashboard/${firstState}`, req.url));
       }
-      
-      const userRoute = roleRoutes[token.role as keyof typeof roleRoutes]
-      
-      // Allow access to user's own dashboard
-      if (pathname.startsWith(userRoute)) {
-        return NextResponse.next()
-      }
-      
-      // Block access to other dashboards
-      if (Object.values(roleRoutes).some(route => pathname.startsWith(route))) {
-        return NextResponse.redirect(new URL(userRoute, req.url))
+      const allowed = Array.isArray(token.states)
+        ? token.states.map((s) => String(s).toUpperCase())
+        : [];
+      if (seg && seg !== "SPM" && seg !== "ME" && allowed.length > 0 && !allowed.includes("*") && !allowed.includes(seg)) {
+        return NextResponse.redirect(new URL("/unauthorized", req.url));
       }
     }
-    
-    return NextResponse.next()
+
+    return NextResponse.next();
   },
   {
     callbacks: {
-      authorized: ({ token, req }) => {
-        const { pathname } = req.nextUrl
-        
-        // Allow public routes
-        if (pathname === "/login" || pathname === "/signup") {
-          return true
+      authorized: ({ req, token }) => {
+        const { pathname } = req.nextUrl;
+        if (pathname === "/" || pathname === "/login" || pathname === "/unauthorized") {
+          return true;
         }
-        
-        // Require authentication for dashboard
         if (pathname.startsWith("/dashboard/")) {
-          return !!token?.isApproved
+          // Allow seamless navigation inside the dashboard shell when signed in
+          return !!token?.role;
         }
-        
-        return true
+        return true;
       },
     },
   }
-)
+);
 
 export const config = {
-  matcher: [
-    "/",
-    "/login",
-    "/dashboard/:path*"
-  ]
-}
+  matcher: ["/", "/login", "/dashboard/:path*"],
+};

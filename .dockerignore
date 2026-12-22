@@ -1,0 +1,14 @@
+node_modules
+.next
+.git
+.env
+.env.*
+!.env.example
+*service-account*.json
+*credentials*.json
+*.db
+*.db-*
+*.sqlite
+*.log
+*.md
+tests
