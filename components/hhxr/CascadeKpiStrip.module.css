@@ -1,0 +1,289 @@
+/* Strictly scoped night-viaduct & steam locomotive kinematics */
+
+/* Institutional Daylight "Prisons & Other Closed Settings" Stage */
+.stage {
+  background: linear-gradient(180deg, #dbeafe 0%, #eff6ff 54%, #fef3c7 100%);
+  border: 1.5px solid #0a0a0a;
+  box-shadow: none;
+}
+
+.ocsSkyGlow {
+  background:
+    radial-gradient(ellipse 70% 42% at 50% 96%, rgba(254, 243, 199, 0.72) 0%, transparent 72%),
+    radial-gradient(circle at 12% 18%, rgba(186, 230, 253, 0.55) 0%, transparent 48%);
+}
+
+/* Subtle Evening/Night Starfield */
+.nightStars {
+  background-image:
+    radial-gradient(circle, rgba(255, 255, 255, 0.32) 1px, transparent 1.8px),
+    radial-gradient(circle, rgba(255, 255, 255, 0.42) 1px, transparent 1.4px);
+  background-size: 136px 96px, 88px 68px;
+  background-position: 0 0, 32px 18px;
+}
+
+/* Infinite Seamless Left-to-Right Background Parallax (Train Moves Left) */
+.parallaxTrack {
+  transform: translate3d(-50%, 0, 0);
+  will-change: transform;
+}
+
+.parallaxFarMoving {
+  animation: parallaxRight 120s linear infinite;
+  animation-play-state: var(--play-state, running);
+}
+
+.parallaxMidMoving {
+  animation: parallaxRight 60s linear infinite;
+  animation-play-state: var(--play-state, running);
+}
+
+@keyframes parallaxRight {
+  from {
+    transform: translate3d(-50%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* Iconic criss-cross steel X-truss viaduct bridge */
+.viaductBridge {
+  background-color: #02060c;
+  border-top: 2px solid #ffffff;
+  border-bottom: 2px solid #ffffff;
+}
+
+.trussLattice {
+  background-image:
+    linear-gradient(55deg, transparent 43%, #ffffff 43%, #ffffff 57%, transparent 57%),
+    linear-gradient(-55deg, transparent 43%, #ffffff 43%, #ffffff 57%, transparent 57%);
+  background-size: 12px 12px;
+  background-repeat: repeat-x;
+  will-change: transform;
+}
+
+.trussMoving {
+  animation: trussCrawl var(--truss-duration, 0.6s) linear infinite;
+  animation-play-state: var(--play-state, running);
+}
+
+@keyframes trussCrawl {
+  from {
+    transform: translate3d(-12px, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* Locomotive dark-steel boiler & stepped nose */
+.boilerMetal {
+  background: linear-gradient(
+    180deg,
+    #2f3744 0%,
+    #181e28 34%,
+    #0b0f17 72%,
+    #202733 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.headlampBeam {
+  background: linear-gradient(
+    270deg,
+    rgba(255, 248, 196, 0.42) 0%,
+    rgba(255, 248, 196, 0.12) 45%,
+    transparent 100%
+  );
+  clip-path: polygon(100% 35%, 0% 0%, 0% 100%, 100% 65%);
+}
+
+/* Tall crimson smokestack & bobbing amber crown */
+.chimneyBarrel {
+  background: linear-gradient(90deg, #6b0f0f 0%, #dc2626 45%, #5c0b0b 100%);
+}
+
+.chimneyCrown {
+  background: linear-gradient(180deg, #fbbf24 0%, #d97706 100%);
+  clip-path: polygon(0 0, 100% 0, 82% 100%, 18% 100%);
+}
+
+.chimneyBob {
+  animation: chimneyPop var(--chug-duration, 0.48s) ease-in-out infinite;
+  animation-play-state: var(--play-state, running);
+}
+
+@keyframes chimneyPop {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -2px, 0);
+  }
+}
+
+/* Feathered billowing steam (radial gradient, zero filter: blur) */
+.steamPuff {
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.92) 0%,
+    rgba(226, 232, 240, 0.52) 44%,
+    rgba(255, 255, 255, 0) 74%
+  );
+  border-radius: 9999px;
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: steamPlume var(--steam-duration, 1.8s) linear infinite;
+  animation-delay: var(--steam-delay, 0s);
+  animation-play-state: var(--play-state, running);
+}
+
+@keyframes steamPlume {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.55);
+  }
+  18% {
+    opacity: 0.92;
+  }
+  60% {
+    opacity: 0.55;
+    transform: translate3d(18px, -28px, 0) scale(1.75);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(42px, -54px, 0) scale(2.7);
+  }
+}
+
+/* Carriage rhythmic chug — pauses cleanly on hover/focus for reading */
+.carriageChug {
+  will-change: transform;
+  animation: bodyChug var(--chug-duration, 0.52s) ease-in-out infinite;
+  animation-delay: var(--chug-delay, 0s);
+  animation-play-state: var(--play-state, running);
+}
+
+.carriageChug:hover,
+.carriageChug:focus-within {
+  animation-play-state: paused;
+}
+
+@keyframes bodyChug {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -1.5px, 0);
+  }
+}
+
+.roofCanopy {
+  border-radius: 50% 50% 0 0;
+  animation: roofBob var(--chug-duration, 0.52s) ease-in-out infinite;
+  animation-delay: var(--roof-delay, 0.08s);
+  animation-play-state: var(--play-state, running);
+}
+
+@keyframes roofBob {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -1.5px, 0);
+  }
+}
+
+/* Wheel counter-clockwise spin matching leftward locomotive travel */
+.wheelSpin {
+  transform-box: fill-box;
+  transform-origin: center;
+  will-change: transform;
+  animation: wheelRotate var(--wheel-duration, 2.2s) linear infinite;
+  animation-play-state: var(--play-state, running);
+}
+
+@keyframes wheelRotate {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+/* True 8-point counter-clockwise circular crank orbit (r = 4.5px) */
+.crankOrbit {
+  will-change: transform;
+  animation: crankCircle var(--wheel-duration, 2.2s) linear infinite;
+  animation-play-state: var(--play-state, running);
+}
+
+@keyframes crankCircle {
+  0% {
+    transform: translate3d(4.5px, 0, 0);
+  }
+  12.5% {
+    transform: translate3d(3.18px, -3.18px, 0);
+  }
+  25% {
+    transform: translate3d(0, -4.5px, 0);
+  }
+  37.5% {
+    transform: translate3d(-3.18px, -3.18px, 0);
+  }
+  50% {
+    transform: translate3d(-4.5px, 0, 0);
+  }
+  62.5% {
+    transform: translate3d(-3.18px, 3.18px, 0);
+  }
+  75% {
+    transform: translate3d(0, 4.5px, 0);
+  }
+  87.5% {
+    transform: translate3d(3.18px, 3.18px, 0);
+  }
+  100% {
+    transform: translate3d(4.5px, 0, 0);
+  }
+}
+
+/* Mechanical buffer coupler pulse during Boost/Dispatch */
+.couplerGlow {
+  animation: couplerFlash 0.65s ease-out forwards;
+  animation-delay: var(--coupler-delay, 0s);
+}
+
+@keyframes couplerFlash {
+  0% {
+    opacity: 0.25;
+  }
+  45% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.25;
+  }
+}
+
+/* Strict prefers-reduced-motion freeze */
+@media (prefers-reduced-motion: reduce) {
+  .trussMoving,
+  .parallaxFarMoving,
+  .parallaxMidMoving,
+  .chimneyBob,
+  .steamPuff,
+  .carriageChug,
+  .roofCanopy,
+  .wheelSpin,
+  .crankOrbit,
+  .couplerGlow {
+    animation: none !important;
+    transform: none !important;
+  }
+}

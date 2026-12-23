@@ -167,6 +167,15 @@ export interface PendingActionItem {
   stepCode: "Ref" | "Diag" | "TB Tx" | "ART";
 }
 
+export interface MonthlySeriesPoint {
+  ym: string; // "YYYY-MM"
+  screened: number;
+  referred: number;
+  diagnosed: number;
+  tbTx: number;
+  artTx: number;
+}
+
 export interface VertexCalendarPayload {
   stateCode: string;
   stateName: string;
@@ -174,7 +183,9 @@ export interface VertexCalendarPayload {
   monthLabel: string; // "February 2026"
   monthShortLabel: string; // "Feb' 26"
   kpis: CascadeKpis;
+  facilityCount?: number;
   days: DayMilestoneBucket[];
+  monthlySeries?: MonthlySeriesPoint[];
   pendingActions: PendingActionItem[];
   pcTrackerUrl: string | null;
   spmTrackerUrl: string | null;
@@ -223,6 +234,7 @@ export interface DailyLinelistPayload {
   dayKpis: CascadeKpis;
   monthKpis: CascadeKpis;
   records: InmateRecord[];
+  monthRecords?: InmateRecord[];
   pcTrackerUrl: string | null;
   spmTrackerUrl: string | null;
   lastSyncedAt: string | null;

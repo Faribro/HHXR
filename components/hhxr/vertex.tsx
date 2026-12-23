@@ -1,29 +1,208 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
-import type { VertexCalendarPayload } from "@/types/hhxr";
+import { MotionConfig } from "framer-motion";
+import { ArrowUpRight, X } from "lucide-react";
+import type { DayMilestoneBucket, VertexCalendarPayload } from "@/types/hhxr";
 import { getRelativeMinutesLabel } from "@/lib/dateUtils";
+import {
+  AVAILABLE_YEARS,
+  buildPendingNotifications,
+  formatMonthNavUrl,
+  type ScopedNotificationInput,
+} from "@/lib/monthNav";
 import { TopHeader } from "./TopHeader";
-import { CascadeKpiStrip } from "./CascadeKpiStrip";
+import { MonthNavBar } from "./MonthNavBar";
+import { CascadeKpiStrip, type CascadeStageFilter } from "./CascadeKpiStrip";
 import { FooterBar } from "./FooterBar";
+import { LiquidCellCanvas } from "./liquid/LiquidCellCanvas";
+import { STRATA_PALETTE, type LiquidStageKey } from "./liquid/liquidMath";
 
 interface VertexProps {
   initialData: VertexCalendarPayload;
+  routeStateParam?: string;
   showMonthSwitcher?: boolean;
   backHref?: string;
   backLabel?: string;
 }
 
-const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
-const MONTH_NAMES = [
-  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-] as const;
+const WEEKDAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"] as const;
+
+const HATCH_STYLE: React.CSSProperties = {
+  backgroundColor: "#FFFFFF",
+  backgroundImage:
+    "repeating-linear-gradient(-45deg, transparent, transparent 6px, rgba(17, 17, 17, 0.045) 6px, rgba(17, 17, 17, 0.045) 7px)",
+};
+
+const LEGEND_SWATCHES: Array<{ key: LiquidStageKey; label: string }> = [
+  { key: "screened", label: "Screened" },
+  { key: "referred", label: "Referred" },
+  { key: "diagnosed", label: "Diagnosed" },
+  { key: "tbTx", label: "TB Tx Initiated" },
+  { key: "artTx", label: "ART Initiated" },
+];
+
+const STAGE_LABELS: Record<CascadeStageFilter, string> = {
+  screened: "Total Screened",
+  referred: "Suspected",
+  diagnosed: "Diagnosed",
+  tbTx: "TB Treatment",
+  artTx: "ART Initiated",
+};
+
+const STAGE_RING_COLORS: Record<CascadeStageFilter, string> = {
+  screened: "#1E3A8A",
+  referred: "#D97706",
+  diagnosed: "#DC2626",
+  tbTx: "#0EA5E9",
+  artTx: "#16A34A",
+};
+
+function dayMatchesStage(
+  d: DayMilestoneBucket,
+  stage: CascadeStageFilter
+): boolean {
+  switch (stage) {
+    case "screened":
+      return d.screened > 0;
+    case "referred":
+      return d.referred > 0;
+    case "diagnosed":
+      return d.diagnosed > 0;
+    case "tbTx":
+      return d.tbInitiated > 0;
+    case "artTx":
+      return d.artInitiated > 0;
+  }
+}
+
+interface ActiveLiquidDayCellProps {
+  d: DayMilestoneBucket;
+  href: string;
+  monthLabel: string;
+  selectedStage: CascadeStageFilter | null;
+}
+
+function ActiveLiquidDayCell({
+  d,
+  href,
+  monthLabel,
+  selectedStage,
+}: ActiveLiquidDayCellProps) {
+  const pointerRef = useRef({ active: false, normX: 0.5, velY: 0, pulse: 0 });
+  const lastYRef = useRef<number | null>(null);
+
+  const topmostIsDark = d.screened > 0;
+  const isMatched = selectedStage ? dayMatchesStage(d, selectedStage) : false;
+  const isDimmed = Boolean(selectedStage) && !isMatched;
+
+  const ariaParts: string[] = [];
+  if (d.screened > 0) ariaParts.push(`${d.screened} Screened`);
+  if (d.referred > 0) ariaParts.push(`${d.referred} Referred`);
+  if (d.diagnosed > 0) ariaParts.push(`${d.diagnosed} Diagnosed`);
+  if (d.tbInitiated > 0) ariaParts.push(`${d.tbInitiated} TB Tx Initiated`);
+  if (d.artInitiated > 0) ariaParts.push(`${d.artInitiated} ART Initiated`);
+  const ariaLabel = `${monthLabel} ${d.day}: ${ariaParts.join(", ")} — open daily linelist`;
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLAnchorElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const normX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const prevY = lastYRef.current;
+    const velY =
+      prevY === null ? 0 : Math.max(-1.4, Math.min(1.4, (e.clientY - prevY) / 14));
+    lastYRef.current = e.clientY;
+    pointerRef.current.active = true;
+    pointerRef.current.normX = normX;
+    pointerRef.current.velY = velY;
+  };
+
+  const handlePointerLeave = () => {
+    pointerRef.current.active = false;
+    lastYRef.current = null;
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLAnchorElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width > 0) {
+      pointerRef.current.normX = Math.max(
+        0,
+        Math.min(1, (e.clientX - rect.left) / rect.width)
+      );
+    }
+    pointerRef.current.pulse = 1;
+  };
+
+  const headerContent = (
+    <div className="flex items-start justify-between gap-2">
+      <span
+        className={`text-sm font-bold tabular-nums ${
+          topmostIsDark
+            ? "text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]"
+            : "text-[#111111]"
+        }`}
+      >
+        {d.day}
+      </span>
+
+      <div className="flex items-center gap-1.5 pt-0.5">
+        {d.pending > 0 && (
+          <span
+            title={`${d.pending} Pending Action`}
+            className={`w-2 h-2 rounded-full border-[1.5px] bg-transparent shrink-0 ${
+              topmostIsDark ? "border-white/90" : "border-[#111111]"
+            }`}
+          />
+        )}
+        <ArrowUpRight
+          className={`w-3.5 h-3.5 shrink-0 opacity-0 group-hover:opacity-90 transition-opacity ${
+            topmostIsDark ? "text-white" : "text-[#111111]"
+          }`}
+        />
+      </div>
+    </div>
+  );
+
+  return (
+    <Link
+      href={href}
+      aria-label={ariaLabel}
+      onPointerMove={handlePointerMove}
+      onPointerLeave={handlePointerLeave}
+      onPointerDown={handlePointerDown}
+      className={`group relative block aspect-square w-full h-full min-w-0 overflow-hidden bg-white transition-opacity duration-200 ${
+        isDimmed ? "opacity-35" : "opacity-100"
+      }`}
+    >
+      <LiquidCellCanvas
+        cellId={d.date}
+        day={{
+          screened: d.screened,
+          referred: d.referred,
+          diagnosed: d.diagnosed,
+          tbInitiated: d.tbInitiated,
+          artInitiated: d.artInitiated,
+        }}
+        pointerRef={pointerRef}
+        headerContent={headerContent}
+      />
+      {isMatched && selectedStage && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-20"
+          style={{
+            boxShadow: `inset 0 0 0 2.5px ${STAGE_RING_COLORS[selectedStage]}`,
+          }}
+        />
+      )}
+    </Link>
+  );
+}
 
 export function VertexCalendar({
   initialData,
+  routeStateParam,
   showMonthSwitcher = true,
   backHref,
   backLabel,
@@ -31,45 +210,162 @@ export function VertexCalendar({
   const [data, setData] = useState<VertexCalendarPayload>(initialData);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isLoadingMonth, setIsLoadingMonth] = useState(false);
+  const [selectedStage, setSelectedStage] = useState<CascadeStageFilter | null>(
+    null
+  );
+  const effectiveStateParam = routeStateParam || data.stateCode;
+
+  // Clear cascade highlight on Escape
+  useEffect(() => {
+    if (!selectedStage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectedStage(null);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [selectedStage]);
 
   const [currentYear, currentMonthNum] = useMemo(() => {
     const [y, m] = data.yearMonth.split("-").map(Number);
     return [y || 2026, m || 1];
   }, [data.yearMonth]);
 
-  const selectedIso = useMemo(() => {
-    const withPending = data.days.find((d) => d.pending > 0);
-    if (withPending) return withPending.date;
-    const withData = data.days.find((d) => d.screened > 0);
-    return withData?.date || data.days[0]?.date || "";
-  }, [data.days]);
+  const activeDaysCount = useMemo(
+    () =>
+      data.days.filter(
+        (d) =>
+          d.screened > 0 ||
+          d.referred > 0 ||
+          d.diagnosed > 0 ||
+          d.tbInitiated > 0 ||
+          d.artInitiated > 0
+      ).length,
+    [data.days]
+  );
 
-  const leadingBlanks = useMemo(() => {
+  // Card 01 subtext: "<facilityCount> Facilit(y/ies) • <activeDays> Active Day(s)" when > 0
+  const node1Subtext = useMemo(() => {
+    const activeLabel = `${activeDaysCount} Active Day${activeDaysCount === 1 ? "" : "s"}`;
+    const fac = data.facilityCount ?? 0;
+    if (fac > 0) {
+      return `${fac} ${fac === 1 ? "Facility" : "Facilities"} • ${activeLabel}`;
+    }
+    return activeLabel;
+  }, [activeDaysCount, data.facilityCount]);
+
+  // Operational Calendar Masthead Sub-Label
+  const mastheadStatus = useMemo(() => {
+    if (activeDaysCount === 0) return "NO ACTIVITY";
+    const parts = [
+      `${activeDaysCount} ACTIVE DAY${activeDaysCount === 1 ? "" : "S"}`,
+    ];
+    const tbPend = Math.max(0, data.kpis.tbPending);
+    const artPend = Math.max(0, data.kpis.artPending);
+    const refPend = Math.max(0, data.kpis.referred - data.kpis.documented);
+    if (tbPend > 0) parts.push(`${tbPend} PENDING TB TX`);
+    if (artPend > 0) parts.push(`${artPend} PENDING ART`);
+    if (refPend > 0) parts.push(`${refPend} PENDING REFERRAL`);
+    if (tbPend === 0 && artPend === 0 && refPend === 0) {
+      parts.push("ALL LINKAGES INITIATED");
+    }
+    return parts.join(" • ");
+  }, [activeDaysCount, data.kpis]);
+
+  // Scoped Notification Bell items built from live pending actions
+  const notifications = useMemo(() => {
+    const inputs: ScopedNotificationInput[] = [];
+    const byDateUrgency = new Map<string, ScopedNotificationInput>();
+
+    for (const pa of data.pendingActions) {
+      const urgency =
+        pa.stepCode === "TB Tx"
+          ? "tb_tx"
+          : pa.stepCode === "ART"
+          ? "art_tx"
+          : "referral";
+      const ym = pa.date ? pa.date.slice(0, 7) : data.yearMonth;
+      const key = `${ym}|${pa.date || ""}|${urgency}`;
+      const existing = byDateUrgency.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        byDateUrgency.set(key, {
+          stateCode: data.stateCode,
+          yearMonth: ym,
+          date: pa.date || undefined,
+          urgency,
+          count: 1,
+        });
+      }
+    }
+
+    inputs.push(...byDateUrgency.values());
+    return buildPendingNotifications(inputs, data.stateCode);
+  }, [data.pendingActions, data.stateCode, data.yearMonth]);
+
+  // Chunk calendar cells into 7-day rows for adaptive dry/active heights
+  const calendarWeeks = useMemo(() => {
     const first = new Date(Date.UTC(currentYear, currentMonthNum - 1, 1));
     const dow = first.getUTCDay(); // 0 Sun .. 6 Sat
-    return dow === 0 ? 6 : dow - 1;
-  }, [currentYear, currentMonthNum]);
+    const leadingCount = dow === 0 ? 6 : dow - 1;
+    const prevMonthLastDay = new Date(
+      Date.UTC(currentYear, currentMonthNum - 1, 0)
+    ).getUTCDate();
+
+    type Cell =
+      | { kind: "outside"; key: string; day: number }
+      | { kind: "current"; key: string; data: DayMilestoneBucket };
+
+    const cells: Cell[] = [];
+    for (let i = leadingCount - 1; i >= 0; i--) {
+      const d = prevMonthLastDay - i;
+      cells.push({ kind: "outside", key: `prev-${d}`, day: d });
+    }
+    for (const d of data.days) {
+      cells.push({ kind: "current", key: d.date, data: d });
+    }
+    const remainder = cells.length % 7;
+    if (remainder !== 0) {
+      const trailingCount = 7 - remainder;
+      for (let d = 1; d <= trailingCount; d++) {
+        cells.push({ kind: "outside", key: `next-${d}`, day: d });
+      }
+    }
+
+    const weeks: Array<{ key: string; cells: Cell[] }> = [];
+    for (let i = 0; i < cells.length; i += 7) {
+      weeks.push({
+        key: `wk-${i / 7}`,
+        cells: cells.slice(i, i + 7),
+      });
+    }
+    return weeks;
+  }, [currentYear, currentMonthNum, data.days]);
 
   const loadMonth = async (targetYearMonth: string) => {
     if (targetYearMonth === data.yearMonth) return;
     setIsLoadingMonth(true);
+    setSelectedStage(null);
     try {
       const res = await fetch(
-        `/api/v1/states/${data.stateCode}/calendar?month=${targetYearMonth}`,
+        `/api/v1/states/${encodeURIComponent(effectiveStateParam)}/calendar?month=${targetYearMonth}`,
         { cache: "no-store" }
       );
       if (res.ok) {
         setData((await res.json()) as VertexCalendarPayload);
+        if (typeof window !== "undefined") {
+          window.history.replaceState(
+            null,
+            "",
+            formatMonthNavUrl(effectiveStateParam, targetYearMonth)
+          );
+        }
       }
     } finally {
       setIsLoadingMonth(false);
     }
-  };
-
-  const handleStepMonth = (delta: number) => {
-    const d = new Date(Date.UTC(currentYear, currentMonthNum - 1 + delta, 1));
-    const nextYm = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
-    void loadMonth(nextYm);
   };
 
   const handleSync = async () => {
@@ -77,7 +373,7 @@ export function VertexCalendar({
     try {
       await fetch("/api/v1/sync", { method: "POST" });
       const res = await fetch(
-        `/api/v1/states/${data.stateCode}/calendar?month=${data.yearMonth}`,
+        `/api/v1/states/${encodeURIComponent(effectiveStateParam)}/calendar?month=${data.yearMonth}`,
         { cache: "no-store" }
       );
       if (res.ok) {
@@ -88,399 +384,193 @@ export function VertexCalendar({
     }
   };
 
-  const screenedCount = data.kpis.screened;
-  const referredCount = data.kpis.referred;
-  const diagnosedTbCount = data.kpis.diagnosedTb;
-  const tbTxCount = data.kpis.tbTreatmentInitiated;
-
-  const safePct = (num: number, den: number) =>
-    den > 0 ? Math.min(100, Math.max(0, (num / den) * 100)) : 0;
-
-  const refOfScreened = safePct(referredCount, screenedCount);
-  const diagOfRef = safePct(diagnosedTbCount, referredCount);
-  const txOfDiag = safePct(tbTxCount, diagnosedTbCount);
-  const screenedBar = screenedCount > 0 ? 100 : 0;
-
-  const fmt = (n: number) => n.toLocaleString("en-IN");
+  const handleToggleStage = (stage: CascadeStageFilter) => {
+    setSelectedStage((prev) => (prev === stage ? null : stage));
+  };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F8FAFC]">
-      <TopHeader
-        mode="state"
-        stateCode={data.stateCode}
-        stateName={data.stateName}
-        pcTrackerUrl={data.pcTrackerUrl}
-        spmTrackerUrl={data.spmTrackerUrl}
-        lastSyncLabel={getRelativeMinutesLabel(data.lastSyncedAt)}
-        isSyncing={isSyncing}
-        onSync={handleSync}
-      />
-
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-3 space-y-3">
-        {/* Tight Breadcrumb */}
-        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-          <Link
-            href={backHref || "/dashboard/pm"}
-            className="inline-flex items-center gap-1 font-semibold text-[#0F3A68] hover:underline"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            {backLabel || "Back to All States"}
-          </Link>
-          <span>›</span>
-          <span className="uppercase font-medium text-slate-600">
-            {data.stateName} ({data.stateCode})
-          </span>
-          <span>›</span>
-          <span className="uppercase font-medium text-slate-600">
-            Month-Wise Summary
-          </span>
-          <span>›</span>
-          <span className="font-semibold uppercase text-slate-800">
-            {data.monthLabel} Vertex Calendar
-          </span>
-        </div>
-
-        {/* Month Heading + Compact Switcher */}
-        <div className="flex flex-wrap items-center justify-between gap-2 !mt-1">
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-xl font-bold text-slate-900 tracking-tight">
-              {data.monthLabel}
-            </h1>
-            {isLoadingMonth && (
-              <Loader2 className="w-4 h-4 animate-spin text-[#0F3A68]" />
-            )}
-          </div>
-
-          {showMonthSwitcher && (
-            <div className="flex flex-wrap items-center gap-1">
-              <button
-                type="button"
-                onClick={() => handleStepMonth(-1)}
-                aria-label="Previous month"
-                className="h-7 w-7 rounded-md border border-[#E2E8F0] bg-white hover:bg-slate-50 flex items-center justify-center text-slate-600 transition"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
-              {MONTH_NAMES.map((mn, idx) => {
-                const mm = String(idx + 1).padStart(2, "0");
-                const ym = `${currentYear}-${mm}`;
-                const active = ym === data.yearMonth;
-                return (
-                  <button
-                    key={ym}
-                    type="button"
-                    onClick={() => void loadMonth(ym)}
-                    className={`h-7 px-2 rounded-md text-[11px] font-semibold transition ${
-                      active
-                        ? "bg-[#0F3A68] text-white shadow-sm"
-                        : "bg-white border border-[#E2E8F0] text-slate-600 hover:bg-slate-50"
-                    }`}
-                  >
-                    {mn}
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                onClick={() => handleStepMonth(1)}
-                aria-label="Next month"
-                className="h-7 w-7 rounded-md border border-[#E2E8F0] bg-white hover:bg-slate-50 flex items-center justify-center text-slate-600 transition"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* 5-Card Cascade KPI Strip */}
-        <CascadeKpiStrip
-          kpis={data.kpis}
-          screenedLabel={`Total Screened in ${data.stateCode} (CXR)`}
+    <MotionConfig reducedMotion="user">
+      <div className="min-h-screen flex flex-col bg-[#F8FAFC]">
+        <TopHeader
+          mode="state"
+          stateCode={data.stateCode}
+          stateName={data.stateName}
+          pcTrackerUrl={data.pcTrackerUrl}
+          spmTrackerUrl={data.spmTrackerUrl}
+          lastSyncLabel={getRelativeMinutesLabel(data.lastSyncedAt)}
+          isSyncing={isSyncing}
+          onSync={handleSync}
+          notifications={notifications}
         />
 
-        {/* Expanded Vertex Calendar + Right Trends Sidebar */}
-        <div className="grid grid-cols-1 xl:grid-cols-[1fr_280px] gap-4 items-start">
-          <section className="bg-white border border-[#E2E8F0] rounded-xl shadow-sm overflow-hidden">
-            <div className="px-4 py-2.5 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-bold text-slate-900">
-                VERTEX (vertex.tsx) — {data.monthLabel} Daily Follow-Up &amp; Milestone Calendar
+        <main className="flex-1 max-w-[1320px] w-full mx-auto px-4 sm:px-6 pt-3.5 pb-4">
+          {/* Pass 13 Single-Row Swiss Architectural Navigation Bar */}
+          {showMonthSwitcher && (
+            <MonthNavBar
+              routeStateParam={effectiveStateParam}
+              stateCode={data.stateCode}
+              stateName={data.stateName}
+              yearMonth={data.yearMonth}
+              availableYears={AVAILABLE_YEARS}
+              monthlySeries={data.monthlySeries}
+              selectedStage={selectedStage}
+              isLoading={isLoadingMonth}
+              backHref={backHref}
+              backLabel={backLabel}
+              onSelectMonth={(ym) => void loadMonth(ym)}
+            />
+          )}
+
+          {/* 5-Stage Chamfered SmartArt Cascade Nodes (01–05) — Click to Highlight */}
+          <CascadeKpiStrip
+            kpis={data.kpis}
+            screenedLabel="Total Screened"
+            screenedSubtext={node1Subtext}
+            selectedStage={selectedStage}
+            onSelectStage={handleToggleStage}
+          />
+
+          {/* Framed Swiss Architectural White & Black-Line Liquid Glass Calendar */}
+          <section className="w-full mt-4 bg-white border-[1.5px] border-[#111111] rounded-[2px] overflow-hidden">
+            {/* Editorial Operational Header Bar */}
+            <div className="px-5 py-3 border-b-[1.5px] border-[#111111] flex flex-wrap xl:flex-nowrap items-center justify-between gap-3 bg-white">
+              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                <h2 className="text-lg font-bold tracking-tight text-[#0A0A0A] leading-none whitespace-nowrap">
+                  {data.monthLabel}
+                </h2>
+                <span
+                  className="h-4 w-px bg-neutral-300 hidden sm:inline-block shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="text-[11px] font-semibold tracking-[0.06em] text-neutral-600 uppercase tabular-nums whitespace-nowrap">
+                  {mastheadStatus}
+                </span>
+
+                {selectedStage && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedStage(null)}
+                    className="print:hidden inline-flex items-center gap-1 border border-[#0A0A0A] rounded-[2px] px-2 py-0.5 text-[11px] font-semibold text-[#0A0A0A] bg-white hover:bg-neutral-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span>Filtered: {STAGE_LABELS[selectedStage]}</span>
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                )}
               </div>
-              <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-amber-500" /> Referred
+
+              {/* Single-Line Miniature Water-Band Swatch Legend */}
+              <div className="flex flex-wrap lg:flex-nowrap items-center gap-3 text-[11px] font-medium text-neutral-700 whitespace-nowrap shrink-0">
+                {LEGEND_SWATCHES.map((sw) => {
+                  const pal = STRATA_PALETTE[sw.key];
+                  return (
+                    <span
+                      key={sw.key}
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="inline-block w-3.5 h-2 rounded-[2px] border border-black/15 shrink-0"
+                        style={{
+                          background: `linear-gradient(180deg, #FFFFFF 0%, ${pal.topHex} 22%, ${pal.midHex} 55%, ${pal.botHex} 100%)`,
+                        }}
+                      />
+                      {sw.label}
+                    </span>
+                  );
+                })}
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <span className="w-2 h-2 rounded-full border-[1.5px] border-[#111111] bg-transparent shrink-0" />
+                  Pending Action
                 </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-emerald-600" /> Diagnosed
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-blue-600" /> TB Initiated
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-teal-600" /> ART Initiated
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-red-500" /> Pending Action
-                </span>
-                <span className="hidden md:inline text-slate-400">
-                  (Click date to view full linelist on next page →)
+                <span className="text-[11px] text-neutral-500 hidden lg:inline ml-0.5 whitespace-nowrap">
+                  Click date for linelist →
                 </span>
               </div>
             </div>
 
+            {/* Collapsed 1px Black-Line Grid with Strict 1:1 Aspect-Square Cells */}
             <div className="overflow-x-auto">
-              <div className="min-w-[720px]">
-                {/* Weekday headers */}
-                <div className="grid grid-cols-7 bg-slate-50 border-b border-[#E2E8F0]">
+              <div className="min-w-[980px]">
+                {/* Weekday Header Row (slim) */}
+                <div className="grid grid-cols-7 gap-px bg-[#1A1A1A] border-b-[1.5px] border-[#111111]">
                   {WEEKDAYS.map((wd) => (
                     <div
                       key={wd}
-                      className="py-2 px-3 text-center text-[11px] font-bold uppercase tracking-wider text-slate-500 border-r last:border-r-0 border-[#E2E8F0]"
+                      className="bg-white py-2.5 text-center text-[11px] font-semibold tracking-[0.1em] text-[#111111]"
                     >
                       {wd}
                     </div>
                   ))}
                 </div>
 
-                {/* Day Cells */}
-                <div className="grid grid-cols-7">
-                  {Array.from({ length: leadingBlanks }).map((_, i) => (
+                {/* Week Rows — every cell is a strict 1:1 square */}
+                <div className="flex flex-col gap-px bg-[#1A1A1A]">
+                  {calendarWeeks.map((week) => (
                     <div
-                      key={`blank-${i}`}
-                      className="min-h-[108px] bg-slate-50/40 border-r border-b border-[#E2E8F0]"
-                    />
-                  ))}
-
-                  {data.days.map((d) => {
-                    const isSelected = d.date === selectedIso;
-                    return (
-                      <Link
-                        key={d.date}
-                        href={`/dashboard/${data.stateCode}/${data.yearMonth}/${d.date}`}
-                        className={`min-h-[108px] p-2.5 border-r border-b border-[#E2E8F0] transition flex flex-col justify-between ${
-                          isSelected
-                            ? "bg-[#0F3A68] text-white"
-                            : "bg-white hover:bg-blue-50/60 text-slate-900"
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-1">
-                          <span
-                            className={`text-sm font-bold tabular-nums ${
-                              isSelected ? "text-white" : "text-slate-900"
-                            }`}
-                          >
-                            {d.day}
-                            {isSelected && (
-                              <span className="ml-1 text-[10px] font-semibold opacity-90">
-                                (Selected Day)
+                      key={week.key}
+                      className="grid grid-cols-7 gap-px bg-[#1A1A1A] print-avoid-break"
+                    >
+                      {week.cells.map((cell) => {
+                        if (cell.kind === "outside") {
+                          return (
+                            <div
+                              key={cell.key}
+                              style={HATCH_STYLE}
+                              className="aspect-square w-full h-full min-w-0 relative overflow-hidden p-3 select-none"
+                            >
+                              <span className="text-sm font-medium text-neutral-400 tabular-nums">
+                                {cell.day}
                               </span>
-                            )}
-                          </span>
-                          {d.pending > 0 && !isSelected && (
-                            <span className="w-2 h-2 rounded-full bg-amber-500 mt-1 shrink-0" />
-                          )}
-                        </div>
+                            </div>
+                          );
+                        }
 
-                        <div className="space-y-0.5 text-[10.5px] leading-snug tabular-nums">
-                          <div className={isSelected ? "text-blue-100" : "text-slate-700"}>
-                            {d.screened} CXR{d.referred > 0 ? ` • ${d.referred} Referred` : ""}
-                          </div>
-                          {d.diagnosed > 0 && (
-                            <div
-                              className={
-                                isSelected
-                                  ? "text-emerald-200 font-semibold"
-                                  : "text-[#15803D] font-semibold"
-                              }
+                        const d = cell.data;
+                        const hasActivity =
+                          d.screened > 0 ||
+                          d.referred > 0 ||
+                          d.diagnosed > 0 ||
+                          d.tbInitiated > 0 ||
+                          d.artInitiated > 0;
+
+                        if (!hasActivity) {
+                          // Completely dry pure-white square cell (zero canvas mounted, no "0 Screened" text)
+                          return (
+                            <Link
+                              key={cell.key}
+                              href={`/dashboard/${data.stateCode}/${data.yearMonth}/${d.date}`}
+                              aria-label={`${data.monthLabel} ${d.day}: No activity — open daily linelist`}
+                              className="group aspect-square w-full h-full min-w-0 relative overflow-hidden p-3 bg-white hover:bg-neutral-50 transition-colors flex items-start justify-between"
                             >
-                              {d.diagnosed} Diagnosed
-                            </div>
-                          )}
-                          {d.tbInitiated > 0 && (
-                            <div
-                              className={
-                                isSelected ? "text-blue-100" : "text-[#2563EB] font-medium"
-                              }
-                            >
-                              {d.tbInitiated} TB Tx Initiated
-                            </div>
-                          )}
-                          {d.pending > 0 && (
-                            <div
-                              className={
-                                isSelected
-                                  ? "text-amber-200 font-semibold"
-                                  : "text-[#B45309] font-semibold"
-                              }
-                            >
-                              {d.pending} Pending
-                            </div>
-                          )}
-                          {d.highlightInmate && (
-                            <div
-                              className={`truncate pt-0.5 text-[10px] ${
-                                isSelected ? "text-white font-medium" : "text-slate-500"
-                              }`}
-                            >
-                              {d.highlightInmate.patientName} ({d.highlightInmate.statusLabel})
-                            </div>
-                          )}
-                        </div>
-                      </Link>
-                    );
-                  })}
+                              <span className="text-sm font-semibold text-[#111111] tabular-nums">
+                                {d.day}
+                              </span>
+                              <ArrowUpRight className="w-3.5 h-3.5 text-neutral-400 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                            </Link>
+                          );
+                        }
+
+                        return (
+                          <ActiveLiquidDayCell
+                            key={cell.key}
+                            d={d}
+                            href={`/dashboard/${data.stateCode}/${data.yearMonth}/${d.date}`}
+                            monthLabel={data.monthLabel}
+                            selectedStage={selectedStage}
+                          />
+                        );
+                      })}
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>
           </section>
+        </main>
 
-          {/* Right-Hand Minimalist Trends Sidebar */}
-          <aside className="bg-white border border-[#E2E8F0] rounded-xl p-4 shadow-sm">
-            <div className="mb-3.5">
-              <h2 className="text-sm font-bold text-slate-900">
-                Trends ({data.monthShortLabel})
-              </h2>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Milestone Summary &amp; Performance
-              </p>
-            </div>
-
-            {/* Section 1: Cumulative Totals (2x2 Soft-Tinted Cards) */}
-            <div className="space-y-2">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                {data.monthLabel.toUpperCase()} CUMULATIVE TOTALS
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2">
-                  <div className="text-[10px] font-semibold text-slate-600 leading-tight">
-                    Total Screened
-                  </div>
-                  <div className="text-lg font-bold text-slate-900 tabular-nums leading-snug mt-0.5">
-                    {fmt(screenedCount)}
-                  </div>
-                  <div className="text-[10px] text-slate-500">CXR Screened</div>
-                </div>
-
-                <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-2">
-                  <div className="text-[10px] font-semibold text-amber-900 leading-tight">
-                    Suspected (Referred)
-                  </div>
-                  <div className="text-lg font-bold text-amber-900 tabular-nums leading-snug mt-0.5">
-                    {fmt(referredCount)}
-                  </div>
-                  <div className="text-[10px] text-amber-800/80">Presumptive Cases</div>
-                </div>
-
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-2">
-                  <div className="text-[10px] font-semibold text-emerald-900 leading-tight">
-                    Diagnosed (TB)
-                  </div>
-                  <div className="text-lg font-bold text-emerald-900 tabular-nums leading-snug mt-0.5">
-                    {fmt(diagnosedTbCount)}
-                  </div>
-                  <div className="text-[10px] text-emerald-800/80">Confirmed TB</div>
-                </div>
-
-                <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 py-2">
-                  <div className="text-[10px] font-semibold text-blue-900 leading-tight">
-                    TB Treatment Initiated
-                  </div>
-                  <div className="text-lg font-bold text-blue-900 tabular-nums leading-snug mt-0.5">
-                    {fmt(tbTxCount)}
-                  </div>
-                  <div className="text-[10px] text-blue-800/80 tabular-nums">
-                    Started ATT ({txOfDiag.toFixed(0)}%)
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Section 2: Monthly Cascade Conversion */}
-            <div className="border-t border-slate-100 pt-4 mt-4 space-y-3">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                MONTHLY CASCADE CONVERSION
-              </div>
-
-              <div className="space-y-3 text-[11px] tabular-nums">
-                {/* Row 1: Screened */}
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-800">Screened (CXR)</span>
-                    <span className="font-semibold text-[#1E3A8A]">
-                      {fmt(screenedCount)} • {screenedBar}%
-                    </span>
-                  </div>
-                  <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full bg-[#1E3A8A] transition-all ${
-                        screenedCount > 0 ? "min-w-[6px]" : ""
-                      }`}
-                      style={{ width: `${screenedBar}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* Row 2: Suspected / Referred */}
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-800">Suspected / Referred</span>
-                    <span className="font-semibold text-[#B45309]">
-                      {fmt(referredCount)} • {refOfScreened.toFixed(1)}% of Screened
-                    </span>
-                  </div>
-                  <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full bg-[#F59E0B] transition-all ${
-                        referredCount > 0 ? "min-w-[6px]" : ""
-                      }`}
-                      style={{ width: `${refOfScreened}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* Row 3: Diagnosed (TB) */}
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-800">Diagnosed (TB)</span>
-                    <span className="font-semibold text-[#047857]">
-                      {fmt(diagnosedTbCount)} • {diagOfRef.toFixed(1)}% of Referred
-                    </span>
-                  </div>
-                  <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full bg-[#10B981] transition-all ${
-                        diagnosedTbCount > 0 ? "min-w-[6px]" : ""
-                      }`}
-                      style={{ width: `${diagOfRef}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* Row 4: TB Treatment Initiated */}
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-800">TB Treatment Initiated</span>
-                    <span className="font-semibold text-[#2563EB]">
-                      {fmt(tbTxCount)} • {txOfDiag.toFixed(1)}% of Diagnosed
-                    </span>
-                  </div>
-                  <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full bg-[#2563EB] transition-all ${
-                        tbTxCount > 0 ? "min-w-[6px]" : ""
-                      }`}
-                      style={{ width: `${txOfDiag}%` }}
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-          </aside>
-        </div>
-      </main>
-
-      <FooterBar extraText="Vertex Analytics Component (vertex.tsx) v2.5" />
-    </div>
+        <FooterBar />
+      </div>
+    </MotionConfig>
   );
 }
 

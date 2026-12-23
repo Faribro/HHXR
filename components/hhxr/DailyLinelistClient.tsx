@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   CheckCircle2,
@@ -13,17 +14,37 @@ import {
   FileImage,
   FileText,
   NotebookPen,
-  Plus,
   Search,
+  X,
 } from "lucide-react";
 import type { DailyLinelistPayload, InmateRecord } from "@/types/hhxr";
-import { formatOrdinalDate, getRelativeMinutesLabel } from "@/lib/dateUtils";
+import { getRelativeMinutesLabel } from "@/lib/dateUtils";
+import {
+  AVAILABLE_YEARS,
+  buildInmateStageSegments,
+  buildPendingNotifications,
+  formatDayStepperLabel,
+  formatMonthStepperLabel,
+  resolveAdjacentDay,
+  resolveAdjacentMonth,
+  type ScopedNotificationInput,
+} from "@/lib/monthNav";
+import {
+  countActiveColumnFilters,
+  getFacetedOptions,
+  getRowHighlightTier,
+  matchesColumnFilters,
+  type ColumnFilterState,
+  type FilterableColumnKey,
+} from "@/lib/linelistFilters";
 import { TopHeader } from "./TopHeader";
-import { CascadeKpiStrip } from "./CascadeKpiStrip";
+import { CascadeKpiStrip, type CascadeStageFilter } from "./CascadeKpiStrip";
+import { ColumnFilterHeader } from "./ColumnFilterHeader";
 import { FooterBar } from "./FooterBar";
 
 interface DailyLinelistClientProps {
   initialData: DailyLinelistPayload;
+  routeStateParam?: string;
   samadhaanOsBaseUrl: string;
 }
 
@@ -31,29 +52,120 @@ type StatusFilter =
   | "all"
   | "presumptive"
   | "pending_referral"
-  | "pending_diagnosis"
   | "pending_treatment"
-  | "pending_art"
-  | "completed";
+  | "completed"
+  | "pending_diagnosis"
+  | "pending_art";
+
+function EmDash() {
+  return (
+    <span className="text-slate-300 font-medium select-none">
+      <span aria-hidden="true">—</span>
+      <span className="sr-only">Not applicable</span>
+    </span>
+  );
+}
+
+function formatShortDayMon(dateDisplay: string, iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+  if (m) {
+    const names = [
+      "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    return `${Number(m[3])} ${names[Number(m[2]) - 1]}`;
+  }
+  return dateDisplay.replace(/'\d{2}$/, "");
+}
+
+function stageToFilter(stage: CascadeStageFilter): StatusFilter {
+  switch (stage) {
+    case "screened":
+      return "all";
+    case "referred":
+      return "presumptive";
+    case "diagnosed":
+      return "all";
+    case "tbTx":
+      return "pending_treatment";
+    case "artTx":
+      return "pending_art";
+  }
+}
 
 export function DailyLinelistClient({
   initialData,
+  routeStateParam,
   samadhaanOsBaseUrl,
 }: DailyLinelistClientProps) {
+  const router = useRouter();
   const [data, setData] = useState<DailyLinelistPayload>(initialData);
-  const [kpiMode, setKpiMode] = useState<"day" | "month">("day");
+  const [scopeMode, setScopeMode] = useState<"day" | "month">("day");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [selectedStage, setSelectedStage] = useState<CascadeStageFilter | null>(null);
+  const [columnFilters, setColumnFilters] = useState<ColumnFilterState>({});
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [openMenuUp, setOpenMenuUp] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const menuContainerRef = useRef<HTMLDivElement>(null);
 
-  const filteredRecords = useMemo(() => {
+  const effectiveStateParam = routeStateParam || data.stateCode;
+
+  // Keep local state in sync when navigating between dates
+  useEffect(() => {
+    setData(initialData);
+    setOpenMenuId(null);
+  }, [initialData]);
+
+  // Escape & outside-click handling for popover and stage highlight
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpenMenuId(null);
+        setSelectedStage(null);
+      }
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      if (
+        openMenuId &&
+        menuContainerRef.current &&
+        !menuContainerRef.current.contains(e.target as Node)
+      ) {
+        setOpenMenuId(null);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("mousedown", onMouseDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onMouseDown);
+    };
+  }, [openMenuId]);
+
+  const scopedRecords = useMemo(() => {
+    if (scopeMode === "month" && data.monthRecords) {
+      return data.monthRecords;
+    }
+    return data.records;
+  }, [data.monthRecords, data.records, scopeMode]);
+
+  const baseFilteredRecords = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return data.records.filter((r) => {
-      if (statusFilter === "presumptive" && !r.isPresumptive) return false;
-      if (statusFilter !== "all" && statusFilter !== "presumptive" && r.derivedStatus !== statusFilter) {
+    return scopedRecords.filter((r) => {
+      if (selectedStage === "diagnosed") {
+        const hasDx = r.isTbDiagnosed || r.isHivPositive;
+        if (!hasDx) return false;
+      } else if (statusFilter === "presumptive" && !r.isPresumptive) {
+        return false;
+      } else if (
+        statusFilter !== "all" &&
+        statusFilter !== "presumptive" &&
+        r.derivedStatus !== statusFilter
+      ) {
         return false;
       }
+
       if (!q) return true;
       return (
         r.inmateId.toLowerCase().includes(q) ||
@@ -62,33 +174,110 @@ export function DailyLinelistClient({
         r.derivedStatusLabel.toLowerCase().includes(q)
       );
     });
-  }, [data.records, search, statusFilter]);
+  }, [scopedRecords, search, selectedStage, statusFilter]);
+
+  const filteredRecords = useMemo(
+    () =>
+      baseFilteredRecords.filter((r) => matchesColumnFilters(r, columnFilters)),
+    [baseFilteredRecords, columnFilters]
+  );
+
+  const activeColumnFilterCount = useMemo(
+    () => countActiveColumnFilters(columnFilters),
+    [columnFilters]
+  );
+
+  const setColFilter = (col: FilterableColumnKey, values: string[]) => {
+    setColumnFilters((prev) => {
+      if (values.length === 0) {
+        const next = { ...prev };
+        delete next[col];
+        return next;
+      }
+      return { ...prev, [col]: values };
+    });
+  };
 
   const counts = useMemo(() => {
     const c = {
-      all: data.records.length,
+      all: scopedRecords.length,
       presumptive: 0,
       pending_referral: 0,
-      pending_diagnosis: 0,
       pending_treatment: 0,
-      pending_art: 0,
       completed: 0,
+      pending_diagnosis: 0,
+      pending_art: 0,
     };
-    for (const r of data.records) {
+    for (const r of scopedRecords) {
       if (r.isPresumptive) c.presumptive += 1;
       if (r.derivedStatus in c) {
         c[r.derivedStatus as keyof typeof c] += 1;
       }
     }
     return c;
-  }, [data.records]);
+  }, [scopedRecords]);
+
+  // Scoped Notification Bell items built from active month/day records
+  const notifications = useMemo(() => {
+    const byKey = new Map<string, ScopedNotificationInput>();
+    for (const r of data.monthRecords || data.records) {
+      if (r.derivedStatus === "completed") continue;
+      const urgency =
+        r.nextStep === "tb_treatment"
+          ? "tb_tx"
+          : r.nextStep === "art_linkage"
+          ? "art_tx"
+          : "referral";
+      const ym = r.cxrDate ? r.cxrDate.slice(0, 7) : data.yearMonth;
+      const key = `${ym}|${r.cxrDate || ""}|${urgency}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        byKey.set(key, {
+          stateCode: data.stateCode,
+          yearMonth: ym,
+          date: r.cxrDate || undefined,
+          urgency,
+          count: 1,
+        });
+      }
+    }
+    return buildPendingNotifications([...byKey.values()], data.stateCode);
+  }, [data.monthRecords, data.records, data.stateCode, data.yearMonth]);
+
+  const prevTarget = useMemo(() => {
+    if (scopeMode === "day") {
+      const prev = data.prevDate ?? resolveAdjacentDay(data.date, -1, AVAILABLE_YEARS);
+      return prev
+        ? `/dashboard/${encodeURIComponent(effectiveStateParam)}/${prev.slice(0, 7)}/${prev}`
+        : null;
+    }
+    const prevYm = resolveAdjacentMonth(data.yearMonth, -1, AVAILABLE_YEARS);
+    return prevYm
+      ? `/dashboard/${encodeURIComponent(effectiveStateParam)}/${prevYm}/${prevYm}-01`
+      : null;
+  }, [data.date, data.prevDate, data.yearMonth, effectiveStateParam, scopeMode]);
+
+  const nextTarget = useMemo(() => {
+    if (scopeMode === "day") {
+      const next = data.nextDate ?? resolveAdjacentDay(data.date, 1, AVAILABLE_YEARS);
+      return next
+        ? `/dashboard/${encodeURIComponent(effectiveStateParam)}/${next.slice(0, 7)}/${next}`
+        : null;
+    }
+    const nextYm = resolveAdjacentMonth(data.yearMonth, 1, AVAILABLE_YEARS);
+    return nextYm
+      ? `/dashboard/${encodeURIComponent(effectiveStateParam)}/${nextYm}/${nextYm}-01`
+      : null;
+  }, [data.date, data.nextDate, data.yearMonth, effectiveStateParam, scopeMode]);
 
   const handleSync = async () => {
     setIsSyncing(true);
     try {
       await fetch("/api/v1/sync", { method: "POST" });
       const res = await fetch(
-        `/api/v1/states/${data.stateCode}/linelist?month=${data.yearMonth}&date=${data.date}`,
+        `/api/v1/states/${encodeURIComponent(effectiveStateParam)}/linelist?month=${data.yearMonth}&date=${data.date}`,
         { cache: "no-store" }
       );
       if (res.ok) {
@@ -106,8 +295,8 @@ export function DailyLinelistClient({
       "Age",
       "Sex",
       "Prison Facility",
-      "CXR Date",
-      "CXR Result",
+      "Screening Date",
+      "Screening Result",
       "Referral Status",
       "Diagnosis",
       "TB Treatment",
@@ -139,27 +328,33 @@ export function DailyLinelistClient({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${data.stateCode}_${data.date}_linelist.csv`;
+    a.download = `${data.stateCode}_${scopeMode === "month" ? data.yearMonth : data.date}_linelist.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
-  const badgeForStatus = (r: InmateRecord) => {
-    switch (r.derivedStatus) {
-      case "completed":
-        return "bg-[#DCFCE7] text-[#15803D]";
-      case "pending_referral":
-        return "bg-[#FEE2E2] text-[#B91C1C]";
-      default:
-        return "bg-[#FEF3C7] text-[#B45309]";
+  const handleToggleStage = (stage: CascadeStageFilter) => {
+    if (selectedStage === stage) {
+      setSelectedStage(null);
+      setStatusFilter("all");
+      return;
     }
+    setSelectedStage(stage);
+    setStatusFilter(stageToFilter(stage));
+  };
+
+  const handleResetFilters = () => {
+    setSearch("");
+    setStatusFilter("all");
+    setSelectedStage(null);
+    setColumnFilters({});
   };
 
   const baseUrl = samadhaanOsBaseUrl.replace(/\/+$/, "");
 
-  const renderTimelineDropdown = (r: InmateRecord) => {
+  const renderTimelineDropdown = (r: InmateRecord, flipUp: boolean) => {
     const updateHref = (step: string) =>
-      `/dashboard/${data.stateCode}/${data.yearMonth}/${data.date}/${encodeURIComponent(r.inmateId)}/update?step=${step}`;
+      `/dashboard/${encodeURIComponent(effectiveStateParam)}/${data.yearMonth}/${data.date}/${encodeURIComponent(r.inmateId)}/update?step=${step}`;
 
     const steps = [
       {
@@ -192,22 +387,29 @@ export function DailyLinelistClient({
     const pdfUrl = `${baseUrl}/api/v1/files/pdf?patient_id=${encodeURIComponent(r.inmateId)}`;
 
     return (
-      <div className="absolute right-0 mt-1.5 w-72 bg-white border border-[#E2E8F0] rounded-xl shadow-xl z-40 overflow-hidden text-left">
-        <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-100 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+      <div
+        role="menu"
+        aria-label={`Actions for ${r.patientName}`}
+        className={`absolute right-0 w-72 bg-white border-[1.5px] border-[#0A0A0A] rounded-[2px] z-50 overflow-hidden text-left ${
+          flipUp ? "bottom-full mb-1.5" : "top-full mt-1.5"
+        }`}
+      >
+        <div className="px-3.5 py-2 bg-neutral-50 border-b border-[#111111] text-[10px] font-bold uppercase tracking-[0.07em] text-[#0A0A0A] truncate">
           Follow-Up Timeline — {r.patientName}
         </div>
 
-        {/* Vertical 4-Step Clinical Progress Timeline (NO "Mark Linkage Completed") */}
-        <div className="py-2 px-2 relative">
+        {/* Vertical 4-Step Clinical Progress Timeline */}
+        <div className="py-1.5 px-1.5 relative">
           {steps.map((st, idx) => (
             <Link
               key={st.key}
               href={updateHref(st.key)}
+              role="menuitem"
               onClick={() => setOpenMenuId(null)}
-              className={`relative flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition ${
+              className={`relative flex items-center justify-between gap-2 px-2.5 py-2 text-xs font-medium transition-colors ${
                 st.isNext
                   ? "bg-blue-50 text-[#0F3A68] font-semibold"
-                  : "hover:bg-slate-50 text-slate-700"
+                  : "hover:bg-neutral-100 text-[#111111]"
               }`}
             >
               <div className="flex items-center gap-2.5 min-w-0">
@@ -215,7 +417,7 @@ export function DailyLinelistClient({
                   {idx < steps.length - 1 && (
                     <span
                       className={`absolute top-4 left-1/2 -translate-x-1/2 w-[1.5px] h-5 ${
-                        st.done ? "bg-[#15803D]/50" : "bg-slate-200"
+                        st.done ? "bg-[#15803D]/50" : "bg-neutral-200"
                       }`}
                     />
                   )}
@@ -233,20 +435,20 @@ export function DailyLinelistClient({
               </div>
 
               {st.done ? (
-                <span className="px-1.5 py-0.5 rounded bg-[#DCFCE7] text-[#15803D] text-[10px] font-bold shrink-0">
+                <span className="px-1.5 py-0.5 rounded-[2px] bg-[#DCFCE7] text-[#15803D] text-[10px] font-bold shrink-0">
                   Done
                 </span>
               ) : st.isNext ? (
-                <span className="px-1.5 py-0.5 rounded bg-blue-100 text-[#2563EB] text-[10px] font-bold shrink-0">
-                  Next Step
+                <span className="px-1.5 py-0.5 rounded-[2px] bg-blue-100 text-[#2563EB] text-[10px] font-bold shrink-0">
+                  Next
                 </span>
               ) : null}
             </Link>
           ))}
         </div>
 
-        <div className="border-t border-slate-100 px-3.5 py-2 bg-slate-50/70">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+        <div className="border-t border-neutral-200 px-3.5 py-2 bg-neutral-50">
+          <div className="text-[10px] font-bold uppercase tracking-[0.07em] text-neutral-500 mb-1.5">
             SAMADHAAN OS Archive
           </div>
           <div className="space-y-1">
@@ -254,13 +456,14 @@ export function DailyLinelistClient({
               href={dcmUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-white text-xs font-medium text-slate-700 transition"
+              role="menuitem"
+              className="flex items-center justify-between gap-2 px-2 py-1.5 hover:bg-white text-xs font-medium text-[#111111] transition-colors"
             >
               <span className="inline-flex items-center gap-2">
                 <FileImage className="w-3.5 h-3.5 text-[#15803D]" />
-                View CXR (.dcm)
+                View Screening Scan (.dcm)
               </span>
-              <span className="px-1.5 py-0.5 rounded bg-[#DCFCE7] text-[#15803D] text-[9px] font-bold">
+              <span className="px-1.5 py-0.5 rounded-[2px] bg-[#DCFCE7] text-[#15803D] text-[9px] font-bold">
                 SAMADHAAN
               </span>
             </a>
@@ -268,26 +471,28 @@ export function DailyLinelistClient({
               href={pdfUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-white text-xs font-medium text-slate-700 transition"
+              role="menuitem"
+              className="flex items-center justify-between gap-2 px-2 py-1.5 hover:bg-white text-xs font-medium text-[#111111] transition-colors"
             >
               <span className="inline-flex items-center gap-2">
                 <FileText className="w-3.5 h-3.5 text-[#B91C1C]" />
                 View Medical Report (.pdf)
               </span>
-              <span className="px-1.5 py-0.5 rounded bg-[#FEE2E2] text-[#B91C1C] text-[9px] font-bold">
+              <span className="px-1.5 py-0.5 rounded-[2px] bg-[#FEE2E2] text-[#B91C1C] text-[9px] font-bold">
                 SAMADHAAN
               </span>
             </a>
           </div>
         </div>
 
-        <div className="border-t border-slate-100 p-2">
+        <div className="border-t border-neutral-200 p-1.5">
           <Link
             href={updateHref("notes")}
+            role="menuitem"
             onClick={() => setOpenMenuId(null)}
-            className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-slate-50 text-xs font-medium text-slate-700 transition"
+            className="flex items-center gap-2 px-2.5 py-1.5 hover:bg-neutral-100 text-xs font-medium text-[#111111] transition-colors"
           >
-            <NotebookPen className="w-3.5 h-3.5 text-slate-500" />
+            <NotebookPen className="w-3.5 h-3.5 text-neutral-600" />
             Add Follow-Up Note / Audit Log
           </Link>
         </div>
@@ -295,7 +500,27 @@ export function DailyLinelistClient({
     );
   };
 
-  const activeKpis = kpiMode === "day" ? data.dayKpis : data.monthKpis;
+  const activeKpis = scopeMode === "day" ? data.dayKpis : data.monthKpis;
+  const stepperLabel =
+    scopeMode === "day"
+      ? formatDayStepperLabel(data.date)
+      : formatMonthStepperLabel(data.yearMonth);
+
+  const filterTabs: Array<[StatusFilter, string, number]> = [
+    ["all", "ALL", counts.all],
+    ["presumptive", "SUSPECTED", counts.presumptive],
+    ["pending_referral", "PENDING REF", counts.pending_referral],
+    ["pending_treatment", "PENDING TX", counts.pending_treatment],
+    ["completed", "COMPLETED", counts.completed],
+    ["pending_diagnosis", "PENDING DX", counts.pending_diagnosis],
+    ["pending_art", "PENDING ART", counts.pending_art],
+  ];
+
+  const isFiltered =
+    search.trim().length > 0 ||
+    statusFilter !== "all" ||
+    selectedStage !== null ||
+    activeColumnFilterCount > 0;
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAFC]">
@@ -308,278 +533,540 @@ export function DailyLinelistClient({
         lastSyncLabel={getRelativeMinutesLabel(data.lastSyncedAt)}
         isSyncing={isSyncing}
         onSync={handleSync}
+        notifications={notifications}
       />
 
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-4 space-y-4">
-        {/* Breadcrumb */}
-        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-          <Link
-            href={`/dashboard/${data.stateCode}/${data.yearMonth}`}
-            className="inline-flex items-center gap-1 font-semibold text-[#0F3A68] hover:underline"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Calendar
-          </Link>
-          <span>›</span>
-          <Link href={`/dashboard/${data.stateCode}`} className="hover:underline uppercase">
-            {data.stateName} ({data.stateCode})
-          </Link>
-          <span>›</span>
-          <Link
-            href={`/dashboard/${data.stateCode}/${data.yearMonth}`}
-            className="hover:underline uppercase"
-          >
-            {data.monthShortLabel} Calendar
-          </Link>
-          <span>›</span>
-          <span className="font-semibold uppercase text-slate-700">
-            {data.dateDisplay} Linelist
-          </span>
-        </div>
+      <main className="flex-1 max-w-[1320px] w-full mx-auto px-4 sm:px-6 pt-3.5 pb-6">
+        {/* 1. Single-Row Swiss Command Bar (flush with Cards 01–05, mb-6 clearance) */}
+        <nav
+          aria-label="Linelist scope and date navigation"
+          className="w-full mb-6 bg-white border-[1.5px] border-[#0A0A0A] rounded-[2px] flex flex-col md:flex-row md:items-stretch md:h-12"
+        >
+          {/* Row 1 (mobile) / Compartments 1 & 2 */}
+          <div className="flex items-stretch flex-1 min-w-0 h-11 md:h-auto border-b border-[#111111] md:border-b-0">
+            <Link
+              href={`/dashboard/${encodeURIComponent(effectiveStateParam)}/${data.yearMonth}`}
+              className="shrink-0 px-3.5 flex items-center gap-1.5 whitespace-nowrap text-[11.5px] font-bold tracking-[0.07em] uppercase text-[#0A0A0A] border-r border-[#111111] hover:bg-neutral-100 transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" strokeWidth={2.4} aria-hidden="true" />
+              <span>Calendar</span>
+            </Link>
 
-        {/* Clean Ordinal Heading + Day/Month Toggle + Day Stepper */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
-              {data.dateDisplay}
-            </h1>
-            <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              {data.stateName} State Workspace • {data.records.length} Inmate
-              {data.records.length === 1 ? "" : "s"} Screened on {data.dateDisplay}
-            </p>
+            <div className="flex-1 min-w-0 px-4 flex items-center text-[13px] font-extrabold tracking-[0.02em] text-[#0A0A0A] uppercase whitespace-nowrap truncate">
+              {data.stateName} ({data.stateCode}) • {scopedRecords.length.toLocaleString("en-IN")}{" "}
+              {scopedRecords.length === 1 ? "Inmate" : "Inmates"} Screened
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-lg border border-[#E2E8F0] bg-white p-0.5 shadow-sm">
+          {/* Row 2 (mobile) / Compartments 3 & 4 */}
+          <div className="flex items-stretch h-11 md:h-auto shrink-0">
+            {/* Flush DAY | MONTH Toggle */}
+            <div className="flex items-stretch md:border-l border-r border-[#111111]">
               <button
                 type="button"
-                onClick={() => setKpiMode("day")}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition ${
-                  kpiMode === "day"
-                    ? "bg-[#0F3A68] text-white"
-                    : "text-slate-600 hover:bg-slate-50"
+                onClick={() => {
+                  setScopeMode("day");
+                  setOpenMenuId(null);
+                }}
+                aria-pressed={scopeMode === "day"}
+                className={`px-4 text-[11.5px] font-extrabold tracking-[0.07em] uppercase transition-colors cursor-pointer ${
+                  scopeMode === "day"
+                    ? "bg-[#0A0A0A] text-white"
+                    : "bg-white text-[#111111] hover:bg-neutral-100"
                 }`}
               >
-                {data.dateDisplay} (Day)
+                Day
               </button>
               <button
                 type="button"
-                onClick={() => setKpiMode("month")}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition ${
-                  kpiMode === "month"
-                    ? "bg-[#0F3A68] text-white"
-                    : "text-slate-600 hover:bg-slate-50"
+                onClick={() => {
+                  setScopeMode("month");
+                  setOpenMenuId(null);
+                }}
+                aria-pressed={scopeMode === "month"}
+                className={`px-4 text-[11.5px] font-extrabold tracking-[0.07em] uppercase border-l border-[#111111] transition-colors cursor-pointer ${
+                  scopeMode === "month"
+                    ? "bg-[#0A0A0A] text-white"
+                    : "bg-white text-[#111111] hover:bg-neutral-100"
                 }`}
               >
-                {data.monthShortLabel} (Month)
+                Month
               </button>
             </div>
 
-            <div className="inline-flex items-center rounded-lg border border-[#E2E8F0] bg-white shadow-sm overflow-hidden">
-              {data.prevDate ? (
-                <Link
-                  href={`/dashboard/${data.stateCode}/${data.yearMonth}/${data.prevDate}`}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 border-r border-[#E2E8F0]"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                  {formatOrdinalDate(data.prevDate).replace(/'\d{2}$/, "")}
-                </Link>
-              ) : (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-slate-300 border-r border-[#E2E8F0]">
-                  <ChevronLeft className="w-3.5 h-3.5" /> Prev
-                </span>
-              )}
-              {data.nextDate ? (
-                <Link
-                  href={`/dashboard/${data.stateCode}/${data.yearMonth}/${data.nextDate}`}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  {formatOrdinalDate(data.nextDate).replace(/'\d{2}$/, "")}
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </Link>
-              ) : (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-slate-300">
-                  Next <ChevronRight className="w-3.5 h-3.5" />
-                </span>
-              )}
+            {/* Chronological Date / Month Stepper */}
+            <div className="flex items-stretch flex-1 md:flex-initial">
+              <button
+                type="button"
+                disabled={!prevTarget}
+                onClick={() => prevTarget && router.push(prevTarget)}
+                aria-label={scopeMode === "day" ? "Previous day" : "Previous month"}
+                className={`w-10 flex items-center justify-center transition-colors ${
+                  prevTarget
+                    ? "text-[#0A0A0A] hover:bg-neutral-100 cursor-pointer"
+                    : "text-[#94A3B8] cursor-not-allowed bg-white"
+                }`}
+              >
+                <ChevronLeft className="w-4 h-4" strokeWidth={2.4} aria-hidden="true" />
+              </button>
+
+              <span className="flex-1 md:flex-initial min-w-[118px] px-2 flex items-center justify-center text-[12px] font-extrabold tracking-[0.05em] text-[#0A0A0A] tabular-nums whitespace-nowrap">
+                {stepperLabel}
+              </span>
+
+              <button
+                type="button"
+                disabled={!nextTarget}
+                onClick={() => nextTarget && router.push(nextTarget)}
+                aria-label={scopeMode === "day" ? "Next day" : "Next month"}
+                className={`w-10 flex items-center justify-center transition-colors ${
+                  nextTarget
+                    ? "text-[#0A0A0A] hover:bg-neutral-100 cursor-pointer"
+                    : "text-[#94A3B8] cursor-not-allowed bg-white"
+                }`}
+              >
+                <ChevronRight className="w-4 h-4" strokeWidth={2.4} aria-hidden="true" />
+              </button>
             </div>
           </div>
-        </div>
+        </nav>
 
-        {/* 5-Card KPI Strip */}
+        {/* 2. Chamfered 01–05 Cascade Nodes */}
         <CascadeKpiStrip
           kpis={activeKpis}
           screenedLabel={
-            kpiMode === "day"
+            scopeMode === "day"
               ? `Screened (${data.dateDisplay})`
               : `Screened (${data.monthShortLabel})`
           }
-          subMode={kpiMode === "day" ? "day_vs_month" : "default"}
+          subMode={scopeMode === "day" ? "day_vs_month" : "default"}
           monthKpis={data.monthKpis}
+          selectedStage={selectedStage}
+          onSelectStage={handleToggleStage}
         />
 
-        {/* Filter Toolbar + Table */}
-        <section className="bg-white border border-[#E2E8F0] rounded-xl shadow-sm overflow-visible">
-          <div className="p-3.5 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
-              <div className="relative w-full sm:w-72">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search Inmate ID, Name, Prison Facility, Status..."
-                  className="w-full h-9 pl-8 pr-3 rounded-lg border border-[#E2E8F0] bg-slate-50 text-xs focus:bg-white focus:border-[#0F3A68] outline-none"
-                />
-              </div>
-
-              {(
-                [
-                  ["all", `All (${counts.all})`],
-                  ["presumptive", `Presumptive (${counts.presumptive})`],
-                  ["pending_referral", `Pending Referral (${counts.pending_referral})`],
-                  ["pending_diagnosis", `Pending Diagnosis (${counts.pending_diagnosis})`],
-                  ["pending_treatment", `Pending Treatment (${counts.pending_treatment})`],
-                  ["pending_art", `Pending ART (${counts.pending_art})`],
-                  ["completed", `Completed (${counts.completed})`],
-                ] as Array<[StatusFilter, string]>
-              ).map(([key, label]) => (
+        {/* 3. Unified Swiss Architectural Ledger */}
+        <section className="w-full mt-4 bg-white border-[1.5px] border-[#111111] rounded-[2px] overflow-visible">
+          {/* A. Unified Toolbar Row */}
+          <div className="print:hidden border-b-[1.5px] border-[#111111] flex flex-wrap lg:flex-nowrap items-stretch min-h-[48px]">
+            {/* Left — Borderless Search Compartment */}
+            <div className="relative w-full sm:w-[210px] xl:w-[250px] shrink-0 flex items-center border-b lg:border-b-0 sm:border-r border-[#111111] px-3 h-12 lg:h-auto">
+              <Search className="w-3.5 h-3.5 text-neutral-500 shrink-0 mr-2" aria-hidden="true" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search ID, name, facility..."
+                aria-label="Search inmates by ID, name, or facility"
+                className="w-full h-full bg-transparent text-[12px] font-medium text-[#0A0A0A] placeholder:text-neutral-400 outline-none"
+              />
+              {search && (
                 <button
-                  key={key}
                   type="button"
-                  onClick={() => setStatusFilter(key)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition ${
-                    statusFilter === key
-                      ? "bg-[#0F3A68] text-white"
-                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                  }`}
+                  onClick={() => setSearch("")}
+                  aria-label="Clear search"
+                  className="p-0.5 text-neutral-500 hover:text-[#0A0A0A] shrink-0 cursor-pointer"
                 >
-                  {label}
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handleExportCsv}
-                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-50 text-xs font-semibold text-[#15803D] transition"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Export CSV
-              </button>
-              {data.spmTrackerUrl && (
-                <a
-                  href={data.spmTrackerUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold transition"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Add Follow-Up
-                </a>
               )}
             </div>
+
+            {/* Center — Underline Filter Tab Rail (all 7 fit on one line at 1280px) */}
+            <div
+              role="tablist"
+              aria-label="Filter linelist by clinical status"
+              className="flex-1 min-w-0 overflow-x-auto lg:overflow-x-visible flex items-stretch px-2.5 xl:px-3 gap-2.5 xl:gap-4 min-h-[44px] lg:min-h-0"
+            >
+              {filterTabs.map(([key, label, count]) => {
+                const isActive = statusFilter === key && selectedStage !== "diagnosed";
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => {
+                      setSelectedStage(null);
+                      setStatusFilter(key);
+                    }}
+                    className={`relative shrink-0 px-0.5 flex items-center text-[10.5px] xl:text-[11.5px] tracking-[0.04em] uppercase whitespace-nowrap tabular-nums transition-colors cursor-pointer ${
+                      isActive
+                        ? "font-extrabold text-[#0A0A0A]"
+                        : count > 0
+                        ? "font-bold text-[#111111] hover:text-[#0A0A0A]"
+                        : "font-semibold text-[#94A3B8] hover:text-[#64748B]"
+                    }`}
+                  >
+                    {label} ({count.toLocaleString("en-IN")})
+                    {isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 right-0 bottom-0 h-[3px] bg-[#0A0A0A]"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+
+              {selectedStage === "diagnosed" && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedStage(null)}
+                  className="my-auto shrink-0 inline-flex items-center gap-1 border border-[#0A0A0A] rounded-[2px] px-2 py-0.5 text-[10.5px] font-bold text-[#0A0A0A] whitespace-nowrap cursor-pointer"
+                >
+                  Filtered: Diagnosed
+                  <X className="w-3 h-3" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            {/* Right — Export CSV */}
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="shrink-0 px-3 xl:px-4 h-11 lg:h-auto border-t lg:border-t-0 lg:border-l border-[#111111] inline-flex items-center gap-1.5 text-[11px] xl:text-[11.5px] font-extrabold tracking-[0.05em] uppercase text-[#15803D] hover:bg-[#F0FDF4] whitespace-nowrap transition-colors cursor-pointer w-full sm:w-auto justify-center"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" strokeWidth={2.4} aria-hidden="true" />
+              Export CSV
+            </button>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse table-auto">
+          {/* Active Column Filters Reset Strip */}
+          {activeColumnFilterCount > 0 && (
+            <div className="print:hidden px-3.5 py-2 border-b border-[#111111] bg-neutral-50 flex items-center justify-between gap-3 text-[11.5px]">
+              <span className="font-semibold text-[#0A0A0A] tabular-nums">
+                {activeColumnFilterCount} column{" "}
+                {activeColumnFilterCount === 1 ? "filter" : "filters"} active
+                <span className="text-neutral-500 font-medium">
+                  {" "}
+                  · Showing {filteredRecords.length.toLocaleString("en-IN")} of{" "}
+                  {baseFilteredRecords.length.toLocaleString("en-IN")} rows
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setColumnFilters({})}
+                className="font-bold text-[#0A0A0A] underline underline-offset-2 hover:opacity-75 cursor-pointer"
+              >
+                Clear all
+              </button>
+            </div>
+          )}
+
+          {/* B. Razor-Sharp Table Header & Rows (table-fixed 100% budget, zero scroll at 1280px+) */}
+          <div className="overflow-x-auto lg:overflow-x-visible" ref={menuContainerRef}>
+            <table className="w-full min-w-[1040px] lg:min-w-0 lg:table-fixed text-left border-collapse">
+              <colgroup>
+                <col className="w-[11.5%]" />
+                <col className="w-[12%]" />
+                <col className="w-[11%]" />
+                <col className="w-[8.5%]" />
+                <col className="w-[12%]" />
+                <col className="w-[8.5%]" />
+                <col className="w-[10.5%]" />
+                <col className="w-[8.5%]" />
+                <col className="w-[8.5%]" />
+                <col className="w-[9%]" />
+              </colgroup>
               <thead>
-                <tr className="bg-slate-50 border-b border-[#E2E8F0] text-[10.5px] font-bold uppercase tracking-wide text-slate-500">
-                  <th className="py-2.5 px-3 whitespace-nowrap">Inmate ID</th>
-                  <th className="py-2.5 px-2.5">Patient Name / Age / Sex</th>
-                  <th className="py-2.5 px-2.5">Facility</th>
-                  <th className="py-2.5 px-2.5 whitespace-nowrap">CXR Screening</th>
-                  <th className="py-2.5 px-2.5">Referral</th>
-                  <th className="py-2.5 px-2.5">Diagnosis</th>
-                  <th className="py-2.5 px-2.5">TB Tx</th>
-                  <th className="py-2.5 px-2.5">ART</th>
-                  <th className="py-2.5 px-2.5 whitespace-nowrap">Status</th>
-                  <th className="py-2.5 px-3 text-right sticky right-0 bg-slate-50 shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.08)]">
+                <tr className="border-b-[1.5px] border-[#111111]">
+                  {(
+                    [
+                      ["inmateId", "Inmate ID"],
+                      ["patient", "Patient / Age · Sex"],
+                      ["facility", "Facility"],
+                      ["stage", "Stage"],
+                      ["screening", "Screening"],
+                      ["referral", "Referral"],
+                      ["diagnosis", "Diagnosis"],
+                      ["tbTx", "TB Tx"],
+                      ["art", "ART"],
+                    ] as Array<[FilterableColumnKey, string]>
+                  ).map(([colKey, colLabel]) => (
+                    <ColumnFilterHeader
+                      key={colKey}
+                      label={colLabel}
+                      options={getFacetedOptions(baseFilteredRecords, colKey, columnFilters)}
+                      selectedValues={columnFilters[colKey] || []}
+                      onApply={(vals) => setColFilter(colKey, vals)}
+                    />
+                  ))}
+                  <th className="py-3 px-1.5 text-center bg-white text-[10px] xl:text-[11px] font-extrabold uppercase tracking-[0.06em] text-[#0A0A0A] print:hidden">
                     Actions
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {filteredRecords.map((r) => (
-                  <tr key={r.inmateId} className="group hover:bg-slate-50/70 transition-colors">
-                    <td className="py-2.5 px-3 font-mono font-semibold text-[#0F3A68] whitespace-nowrap text-[11px]">
-                      {r.inmateId}
-                    </td>
-                    <td className="py-2.5 px-2.5 font-semibold text-slate-900">
-                      {r.patientName}
-                      {(r.age || r.sex) && (
-                        <span className="font-normal text-slate-500 whitespace-nowrap">
-                          , {r.age} {r.sex}
+              <tbody>
+                {filteredRecords.map((r, rowIdx) => {
+                  const isLast = rowIdx === filteredRecords.length - 1;
+                  const segments = buildInmateStageSegments(r);
+                  const stageSummary = segments
+                    .map((s) => `${s.label}: ${s.status}`)
+                    .join(", ");
+
+                  const isRefPending = r.isPresumptive && !r.isReferred;
+                  const hasDx = r.isTbDiagnosed || r.isHivPositive;
+                  const dxLabel =
+                    r.isTbDiagnosed && r.isHivPositive
+                      ? "TB+ & HIV+"
+                      : r.isTbDiagnosed
+                      ? "TB+"
+                      : r.isHivPositive
+                      ? "HIV+"
+                      : r.diagnosisResult || "";
+                  const isCoInf = r.isTbDiagnosed && r.isHivPositive;
+                  const isDxPending =
+                    r.isPresumptive &&
+                    r.isReferred &&
+                    !hasDx &&
+                    (!r.testResult ||
+                      /pending|awaited/i.test(r.testResult) ||
+                      r.derivedStatus === "pending_diagnosis");
+                  const isTbTxPending = r.isTbDiagnosed && !r.isTbTreatmentInitiated;
+                  const isArtPending = r.isHivPositive && !r.isArtInitiated;
+                  const rowHighlight = getRowHighlightTier(r);
+                  const tdWash = `${rowHighlight.rowBgClass} ${rowHighlight.rowHoverClass} transition-colors`;
+
+                  return (
+                    <tr
+                      key={`${r.inmateId}-${r.cxrDate}`}
+                      className={`group ${isLast ? "" : "border-b border-[#1A1A1A]"}`}
+                    >
+                      {/* INMATE ID (with inset 3px left accent stripe — zero shift to table-fixed grid) */}
+                      <td
+                        style={{
+                          boxShadow: `inset ${rowHighlight.stripeWidthPx}px 0 0 0 ${rowHighlight.stripeColor}`,
+                        }}
+                        className={`py-3.5 px-2 xl:px-3 border-r border-[#1A1A1A] font-mono text-[11px] xl:text-[11.5px] font-bold text-[#1E3A8A] whitespace-nowrap tabular-nums ${tdWash}`}
+                      >
+                        {r.inmateId}
+                      </td>
+
+                      {/* PATIENT / AGE · SEX */}
+                      <td className={`py-3.5 px-2 xl:px-3 border-r border-[#1A1A1A] align-middle ${tdWash}`}>
+                        <div className="text-[12.5px] font-semibold text-[#0A0A0A] leading-snug truncate">
+                          {r.patientName}
+                        </div>
+                        {(r.age || r.sex) && (
+                          <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                            {[r.age, r.sex].filter(Boolean).join(" ")}
+                          </div>
+                        )}
+                      </td>
+
+                      {/* FACILITY */}
+                      <td className={`py-3.5 px-2 xl:px-3 border-r border-[#1A1A1A] text-[12px] text-[#111111] leading-snug break-words ${tdWash}`}>
+                        {r.prisonFacility || <EmDash />}
+                      </td>
+
+                      {/* STAGE — 5-Segment Micro Cascade Bar */}
+                      <td className={`py-3.5 px-2 xl:px-3 border-r border-[#1A1A1A] whitespace-nowrap ${tdWash}`}>
+                        <div
+                          className="flex items-center gap-[3px]"
+                          title={stageSummary}
+                          aria-label={stageSummary}
+                        >
+                          {segments.map((seg) => {
+                            if (seg.status === "filled") {
+                              return (
+                                <span
+                                  key={seg.key}
+                                  className="w-2.5 h-1.5 rounded-[1px] shrink-0"
+                                  style={{ backgroundColor: seg.color }}
+                                />
+                              );
+                            }
+                            if (seg.status === "pending") {
+                              return (
+                                <span
+                                  key={seg.key}
+                                  className="w-2.5 h-1.5 rounded-[1px] bg-white border-[1.5px] shrink-0"
+                                  style={{ borderColor: seg.color }}
+                                />
+                              );
+                            }
+                            return (
+                              <span
+                                key={seg.key}
+                                className="w-2.5 h-1.5 rounded-[1px] border border-slate-200 bg-transparent shrink-0"
+                              />
+                            );
+                          })}
+                        </div>
+                      </td>
+
+                      {/* SCREENING */}
+                      <td className={`py-3.5 px-2 xl:px-3 border-r border-[#1A1A1A] text-[12px] leading-snug tabular-nums ${tdWash}`}>
+                        <span className="text-slate-600">
+                          {formatShortDayMon(r.cxrDateDisplay, r.cxrDate)} •{" "}
                         </span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-slate-700">
-                      {r.prisonFacility || "—"}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-slate-700 whitespace-nowrap">
-                      {r.cxrDateDisplay.replace(/'\d{2}$/, "")} •{" "}
-                      <span
-                        className={
-                          r.cxrResult === "Presumptive"
-                            ? "font-semibold text-[#B45309]"
-                            : "text-slate-600"
-                        }
-                      >
-                        {r.cxrResult}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-2.5 text-slate-700">
-                      {r.referralFacility || r.referralStatus || "N/A"}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-slate-700 font-medium">
-                      {r.diagnosisResult || "N/A"}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-slate-700 whitespace-nowrap">
-                      {r.isTbTreatmentInitiated
-                        ? `Initiated${r.tbTreatmentDate ? `: ${r.tbTreatmentDate}` : ""}`
-                        : r.isTbDiagnosed
-                        ? "Pending"
-                        : "N/A"}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-slate-700 whitespace-nowrap">
-                      {r.isArtInitiated
-                        ? `Initiated${r.artDate ? `: ${r.artDate}` : ""}`
-                        : r.isHivPositive
-                        ? "Pending"
-                        : "N/A"}
-                    </td>
-                    <td className="py-2.5 px-2.5 whitespace-nowrap">
-                      <span
-                        className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeForStatus(r)}`}
-                      >
-                        {r.derivedStatusLabel}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 text-right whitespace-nowrap sticky right-0 bg-white group-hover:bg-slate-50 shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.08)]">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setOpenMenuId(openMenuId === r.inmateId ? null : r.inmateId)
-                        }
-                        className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border text-xs font-semibold transition ${
-                          openMenuId === r.inmateId
-                            ? "border-[#2563EB] bg-blue-50 text-[#0F3A68]"
-                            : "border-[#E2E8F0] bg-white hover:bg-slate-50 text-slate-700"
+                        {r.cxrResult === "Presumptive" ? (
+                          <span className="font-bold text-[#B45309]">
+                            Suspected TB
+                          </span>
+                        ) : (
+                          <span className="text-[#64748B]">
+                            {r.cxrResult || "Normal"}
+                          </span>
+                        )}
+                      </td>
+
+                      {/* REFERRAL */}
+                      <td
+                        className={`py-3.5 px-2 xl:px-3 border-r border-[#1A1A1A] text-[12px] leading-snug ${
+                          isRefPending ? "bg-[#FDE68A]/75 transition-colors" : tdWash
                         }`}
                       >
-                        Actions
-                        <ChevronDown className="w-3.5 h-3.5" />
-                      </button>
-                      {openMenuId === r.inmateId && renderTimelineDropdown(r)}
-                    </td>
-                  </tr>
-                ))}
+                        {r.isReferred && r.referralFacility ? (
+                          <span className="text-[#111111]">{r.referralFacility}</span>
+                        ) : isRefPending ? (
+                          <span className="inline-flex items-center gap-1.5 font-bold text-[#B45309] whitespace-nowrap">
+                            <span
+                              aria-hidden="true"
+                              className="w-2 h-2 rounded-full border-[1.5px] border-[#B45309] bg-transparent shrink-0"
+                            />
+                            Pending
+                          </span>
+                        ) : (
+                          <EmDash />
+                        )}
+                      </td>
+
+                      {/* DIAGNOSIS */}
+                      <td className={`py-3.5 px-2 xl:px-3 border-r border-[#1A1A1A] ${tdWash}`}>
+                        {hasDx ? (
+                          <div className="flex flex-col items-start gap-1">
+                            <span className="rounded-[1px] bg-[#FEF2F2] border-l-[2.5px] border-l-[#DC2626] px-1.5 py-0.5 text-[11px] font-bold text-[#B91C1C] whitespace-nowrap">
+                              {dxLabel}
+                            </span>
+                            {isCoInf && (
+                              <span className="text-[9.5px] font-bold tracking-[0.05em] text-[#64748B] uppercase leading-none">
+                                CO-INF.
+                              </span>
+                            )}
+                          </div>
+                        ) : isDxPending ? (
+                          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-bold text-[#B91C1C] whitespace-nowrap">
+                            <span
+                              aria-hidden="true"
+                              className="w-2 h-2 rounded-full border-[1.5px] border-[#DC2626] bg-transparent shrink-0"
+                            />
+                            Pending
+                          </span>
+                        ) : (
+                          <EmDash />
+                        )}
+                      </td>
+
+                      {/* TB TX */}
+                      <td
+                        title={r.tbTreatmentDate || undefined}
+                        className={`py-3.5 px-2 xl:px-3 border-r border-[#1A1A1A] text-[12px] whitespace-nowrap tabular-nums ${
+                          isTbTxPending ? "bg-[#BAE6FD]/75 transition-colors" : tdWash
+                        }`}
+                      >
+                        {r.isTbTreatmentInitiated ? (
+                          <span className="inline-flex items-center gap-1.5 font-bold text-[#0284C7]">
+                            <span
+                              aria-hidden="true"
+                              className="w-2.5 h-1 rounded-full bg-[#0EA5E9] shrink-0"
+                            />
+                            {r.tbTreatmentDate
+                              ? formatShortDayMon("", r.tbTreatmentDate)
+                              : "Initiated"}
+                          </span>
+                        ) : isTbTxPending ? (
+                          <span className="inline-flex items-center gap-1.5 font-bold text-[#0369A1]">
+                            <span
+                              aria-hidden="true"
+                              className="w-2 h-2 rounded-full border-[1.5px] border-[#0369A1] bg-transparent shrink-0"
+                            />
+                            Pending
+                          </span>
+                        ) : (
+                          <EmDash />
+                        )}
+                      </td>
+
+                      {/* ART */}
+                      <td
+                        title={r.artDate || undefined}
+                        className={`py-3.5 px-2 xl:px-3 border-r border-[#1A1A1A] text-[12px] whitespace-nowrap tabular-nums ${
+                          isArtPending ? "bg-[#BBF7D0]/75 transition-colors" : tdWash
+                        }`}
+                      >
+                        {r.isArtInitiated ? (
+                          <span className="inline-flex items-center gap-1.5 font-bold text-[#15803D]">
+                            <span
+                              aria-hidden="true"
+                              className="w-2.5 h-1 rounded-full bg-[#22C55E] shrink-0"
+                            />
+                            {r.artDate ? formatShortDayMon("", r.artDate) : "Initiated"}
+                          </span>
+                        ) : isArtPending ? (
+                          <span className="inline-flex items-center gap-1.5 font-bold text-[#14532D]">
+                            <span
+                              aria-hidden="true"
+                              className="w-2 h-2 rounded-full border-[1.5px] border-[#14532D] bg-transparent shrink-0"
+                            />
+                            Pending
+                          </span>
+                        ) : (
+                          <EmDash />
+                        )}
+                      </td>
+
+                      {/* ACTIONS */}
+                      <td className={`py-3.5 px-1.5 text-center whitespace-nowrap relative print:hidden ${tdWash}`}>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            if (openMenuId === r.inmateId) {
+                              setOpenMenuId(null);
+                              return;
+                            }
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const spaceBelow = window.innerHeight - rect.bottom;
+                            setOpenMenuUp(spaceBelow < 340);
+                            setOpenMenuId(r.inmateId);
+                          }}
+                          aria-haspopup="menu"
+                          aria-expanded={openMenuId === r.inmateId}
+                          className={`inline-flex items-center gap-1 rounded-[2px] border px-2 py-1 text-[10px] font-extrabold tracking-[0.04em] uppercase transition-colors cursor-pointer ${
+                            openMenuId === r.inmateId
+                              ? "border-[#0A0A0A] bg-[#0A0A0A] text-white"
+                              : "border-[#0A0A0A] bg-white text-[#0A0A0A] hover:bg-[#0A0A0A] hover:text-white"
+                          }`}
+                        >
+                          Actions
+                          <ChevronDown className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        </button>
+                        {openMenuId === r.inmateId &&
+                          renderTimelineDropdown(r, openMenuUp)}
+                      </td>
+                    </tr>
+                  );
+                })}
 
                 {filteredRecords.length === 0 && (
                   <tr>
-                    <td colSpan={10} className="py-12 text-center text-sm text-slate-500">
-                      No inmates match the selected filters on {data.dateDisplay}.
+                    <td
+                      colSpan={10}
+                      className="py-14 px-4 text-center bg-white text-sm text-neutral-600"
+                    >
+                      <div className="font-medium">
+                        No inmates match the current filter.
+                      </div>
+                      {isFiltered && (
+                        <button
+                          type="button"
+                          onClick={handleResetFilters}
+                          className="mt-2 text-xs font-bold text-[#0A0A0A] underline underline-offset-4 hover:opacity-75 cursor-pointer"
+                        >
+                          Reset filters
+                        </button>
+                      )}
                     </td>
                   </tr>
                 )}

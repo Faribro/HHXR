@@ -136,7 +136,7 @@ export function PmConsolidatedClient({
               <thead>
                 <tr className="bg-slate-50 border-b border-[#E2E8F0] text-[11px] font-bold uppercase tracking-wider text-slate-500">
                   <th className="py-2.5 px-4">State</th>
-                  <th className="py-2.5 px-3 text-right">Screened (CXR)</th>
+                  <th className="py-2.5 px-3 text-right">Total Screened</th>
                   <th className="py-2.5 px-3 text-right">Referred</th>
                   <th className="py-2.5 px-3 text-right">Diagnosed</th>
                   <th className="py-2.5 px-3 text-right">TB Linkage</th>

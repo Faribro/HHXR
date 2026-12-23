@@ -17,8 +17,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
-      <body className={`${inter.className} min-h-screen bg-[#F8FAFC] text-slate-900 antialiased`}>
+    <html lang="en" suppressHydrationWarning>
+      <body
+        suppressHydrationWarning
+        className={`${inter.className} min-h-screen bg-[#F8FAFC] text-slate-900 antialiased`}
+      >
         <Providers>{children}</Providers>
       </body>
     </html>

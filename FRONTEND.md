@@ -20,17 +20,20 @@
 
 ---
 
-## 2. Global Header & Breadcrumb Bar
-- **Left**: MoHFW / Alliance India emblem + full unclipped **`SAMADHAAN OS • HHXR`** + subtitle (`National TB Elimination Programme • Multi-State Follow-Up & ART Linkage System`).
-- **Right (Minimal Controls Only)**: Notification Bell icon button + consolidated **Profile** dropdown menu (`w-80`) containing:
-  1. **Identity & Role Header**: Logged-in name/email + dark navy role pill (`SPM & M&E (<STATE>)` or `PROJECT MANAGER (PM)`).
-  2. **`GOOGLE SHEETS & SYNC`**: `Open <State> PC Tracker (Sheets)`, `Open <State> SPM & M&E Tracker (Sheets)` (or `Open HHXR Archive (Drive)` on PM view), and `Sync Live Sheets` with timestamp pill.
-  3. **Account Footer**: `Sign Out` button (`signOut({ callbackUrl: "/login" })`).
-- **Breadcrumb Strip** (Levels 1–4): `← Back` + clickable hierarchy (`MADHYA PRADESH (MP) > MONTH-WISE SUMMARY > FEB' 26 CALENDAR > 18TH FEB'26 LINELIST`).
+## 2. Global Scroll-Compacting Swiss Header (`TopHeader.tsx` + `lib/useScrollHeader.ts`)
+- **Two-State Sticky Shell**: `border-b-[1.5px] border-[#0A0A0A]`, zero drop shadow, `56px` (`h-14` pure `#FFFFFF`) at rest → `44px` (`h-11 bg-white/95 backdrop-blur-md`) when scrolled (`scrollY > 48` & overflow `>= 100px`; expands below `16px`). Includes a GPU-only `2px` `#1E3A8A` `scaleX` scroll progress hairline on the bottom edge (`print:hidden`, `print:static`).
+- **Left Compartment**: Borderless Alliance India emblem (`h-7 → h-6`), hairline vertical rule, bold `#0F2942` **`SAMADHAAN OS`**, and sharp matte-black **`HHXR`** chip.
+- **Center Compartment (`md+`)**: Scroll-revealed uppercase mono route context (`MADHYA PRADESH (MP) · OVERVIEW`, `FEB 2026`, `18 FEB 2026`, `UPDATE FOLLOW-UP`, `ALL STATES · PM CONSOLIDATED`).
+- **Right Compartment (Unified Segmented Utility Bar)**: One continuous `border-[1.5px] border-[#0A0A0A] rounded-[2px]` control (`h-9 → h-7`, `divide-x divide-[#111111]`) combining the **Notification Bell** (with inline sharp crimson square badge when `> 0`) and **Profile & Role** (`MP · SPM` / `PM · NATIONAL`), opening flat Swiss dropdowns anchored cleanly below.
 
 ---
 
 ## 3. Screen-by-Screen UI Specifications
+
+### 3.0 Entry Lockup Gate (`/login` — Pass 21)
+- **7.2s Full-Bleed Lockup Intro (`LockupGateExperience.tsx` + `public/media/`)**: Compressed `lockup-intro.webm` (`1.13 MB`) + `lockup-intro.mp4` (`1.34 MB`) with `lockup-poster.webp` and `lockup-lock-still.webp`, automatic Ken Burns fallback if video stalls/blocks, `Skip Intro` (`Escape`), `Replay Intro`, `Volume2`/`VolumeX` audio toggle, and `sessionStorage`/`prefers-reduced-motion` instant skip.
+- **Embedded Weathered Steel Door-Lock Keypad (`DiegeticLockTerminal.tsx` + `DiegeticLockTerminal.module.css` — Pass 21B)**: Recessed oxidized gunmetal-and-rust plate pinned mathematically inside the 4 corner hex bolts (`16:9` cover-locked stage wrapper), SVG metal grain patina, 4 corner rivets, no floating card shadows or top status text (`SAMADHAAN OS` / `LOCKED` removed; LED dot glow + `sr-only` `aria-live`), anti-glare olive-charcoal LCD with custom dark ARIA listboxes (`DESIGNATION` on top pruned strictly to `PM / SPM / ME` with smart pairing, `STATE / SCOPE` below, 6 compact PIN dots), and rugged 3×4 stamped-steel keypad (`1–9`, rust-crimson `×`, `0`, tarnished-bronze `↵`) with watermark-free 86%-cropped media assets.
+- **Procedural + Local Hybrid Audio (`lib/lockAudioEngine.ts`)**: Zero-CDN Web Audio mechanical key clicks, damped denied thud, and 3-stage heavy iron gate unlock synthesis (with optional `/audio/prison-gate-unlock.mp3` override), synced to the sliding vertical iron-bar gate reveal (`0.85s` cubic-bezier `[0.22, 1, 0.36, 1]`).
 
 ### 3.1 Level 0 — Project Manager (PM) Consolidated View (`/dashboard/pm`)
 - **No side drawer** on this screen.
@@ -42,47 +45,52 @@
 - **Full-Width Multi-State Heatmap**: Positioned below the table; GitHub-style 7-row contribution matrix (`Mon`, `Wed`, `Fri` labels, month headers, `Less` → `More` legend, right-aligned year switcher `2026 | 2025`).
 
 ### 3.2 Level 1 — State Month-Wise Summary Breakdown (`/dashboard/[state]`)
-- **5-Card State Cascade KPI Strip** with sparklines/progress bars.
-- **Month-Wise Breakdown Grid**: 5-column desktop grid (`Jan' 26` – `Dec' 26`) with year toggle (`2026 | 2027`).
-  - Each entire month card is a clickable `<Link>` with no bottom buttons and no green active dot; subtle right chevron (`>`) cues clickability.
-  - Clean text-only metric rows: `Screened`, `Diagnosed`, `TB Treatment`, `ART Initiated`, and amber `Pending Follow-Up` pill.
-- **Full-Width State Heatmap**: GitHub-style daily follow-up & treatment initiation calendar below the month cards.
+- **Pass 9 Chamfered SmartArt Cascade Nodes (`01`–`05`)** (`CascadeKpiStrip.tsx`).
+- **Editorial Section Header & Borderless Underline Year Switcher**:
+  - Left: bold `Month-wise Breakdown`, thin vertical divider, uppercase `<YEAR> ARCHIVE • <N> ACTIVE MONTH(S)`.
+  - Right: borderless `2026 | 2027` underline rail (bold `#1E3A8A` + `2.5px` underline bar on active year).
+- **Framed `4 × 3` Swiss Architectural Grid (`border-[1.5px] border-[#111111]`, `gap-px bg-[#1A1A1A]`)**:
+  - Unified pure-white header strip across all 12 boxes: month label left; hollow `6px` matte-black circle `<N> Pending` pill + `↗` on active months with pending follow-ups; `↗` only when pending is `0`; hover-fade `↗` on dry months.
+  - Active months mount reusable dot-free `LiquidCellCanvas` (`reserveHeaderPx={0}`, `weightMaxCap={maxMonthScreened}`) with single-line stage labels (`<N> Screened`, `<N> Referred`, `<N> Diagnosed · <TB> TB[ · <HIV> HIV]`, `<tx>/<tbPos> TB Tx · <pct>%`, `<tx>/<hivPos> ART · <pct>%`).
+  - Outlined dashed bottom ribbon for zero-initiated pending positives (`0/<tbPos> TB Tx · Pending` or `0/<hivPos> ART · Pending`).
+  - Zero-activity months stay pure white with no canvas or `0` clutter, revealing `No activity • Open calendar` on hover.
+- **Full-Width State Heatmap (`ConsistencyHeatmap.tsx`)**: Swiss architectural `1.5px solid #0A0A0A` frame (`rounded-[2px]`, zero shadow), bold uppercase header, flush segmented `2026 | 2027` toggle (`AVAILABLE_YEARS`), bold `11px` `JAN`–`DEC` & `MON`/`WED`/`FRI` labels, `rounded-[1px]` square tiles with crisp `#F0FDF4 → #86EFAC → #22C55E → #15803D → #14532D` ramp, flat Swiss hover/focus tooltip, `aria-label` per day, and active-date click-through to `/dashboard/[state]/[YYYY-MM]/[YYYY-MM-DD]`.
 
-### 3.3 Level 2 — Expanded Vertex Milestone Calendar (`/dashboard/[state]/[month]`)
-- **Tight Vertical Spacing**: Month heading (`February 2026`) sits directly above the 5-card Cascade KPI strip with minimal whitespace.
-- **No Linelist Table Below**: The calendar expands to occupy the primary viewport.
-- **Refactored `vertex.tsx` Calendar Grid**:
-  - Header bar: `VERTEX (vertex.tsx) — <Month Year> Daily Follow-Up & Milestone Calendar`, color legend (`Referred`, `Diagnosed`, `TB Initiated`, `ART Initiated`, `Pending Action`), and hint `(Click date to view full linelist on next page →)`.
-  - 7-column Mon–Sun grid showing daily counts per cell (e.g., `14 CXR • 3 Referred`, `1 Diagnosed`, `1 TB Tx Initiated`). Active/selected day highlighted in primary navy `#0F3A68`.
-  - Clicking any day cell routes directly to `/dashboard/[state]/[month]/[day]`.
-- **Right-Hand `Trends` Sidebar (`Trends ([MMM' YY])` / `Milestone Summary & Performance`)**:
-  - **2×2 Cumulative Totals Cards** (neutral slate `Total Screened`, soft amber `Suspected (Referred)`, soft emerald `Diagnosed (TB)`, soft blue `TB Treatment Initiated`).
-  - **Monthly Cascade Conversion Bars** (4 evenly spaced horizontal progress bars with `0–100%` clamped fills, division-by-zero guards, and `min-w-[6px]` sliver when count > 0).
+### 3.3 Level 2 — Full-Width Monthly Milestone Calendar (`/dashboard/[state]/[month]`)
+- **Pass 13 Single-Row Swiss Architectural Navigation Bar & Inline Sparkline (`MonthNavBar.tsx` + `lib/monthNav.ts`)**:
+  - Continuous `1.5px solid #0A0A0A` outer frame (`rounded-[2px]`, zero shadows, desktop `h-[72px]`), flush with Cards `01` and `05`, `mb-7` breathing room above the floating `01`–`05` badges.
+  - Full-height `1px solid #111111` dividers separating `← MONTHS` (preserving `?year=<YEAR>`), `<STATE> (<CODE>) • <YEAR> ▾` (flat inline year popover, keyboard navigable, preserves current month slot), `‹`, borderless dot-free `JAN`–`DEC` rail (solid `#0A0A0A` sliding full-height active tab), and `›`.
+  - **Pass 20B Railway-Track Rail & Single-Layer 5-Color Sparkline**: Full-height `1px` `divide-x divide-[#1A1A1A]` vertical sleepers across all 12 columns; pure white active compartment framed by a sliding `3px solid #0A0A0A` inner border (`data-testid="active-month-border"`), bold `#0A0A0A` label, and centered `20px` `2px` underline bar; single uninterrupted 5-color Fritsch–Carlson monotone spline SVG (`#1E3A8A` + 12% navy wash, `#D97706`, `#DC2626`, `#0EA5E9`, `#16A34A`) with `r=3.5`/`r=2.5` white-halo vertex dots on non-zero months only, shared honest Y-axis, `selectedStage` spotlighting (`0.18` dim), and flat 5-indicator Swiss hover tooltip.
+  - True chronological year rollover via shared `AVAILABLE_YEARS = [2026, 2027]` (`DEC 2026` + `›` → `JAN 2027`, no same-year wrap-around, disabled `#94A3B8` at `2026-01` and `2027-12`).
+  - Responsive: single row `h-12` at `>= 1280px`; scrollable `JAN`–`DEC` rail at `1024px–1279px`; 2-row compact stack inside the same frame on `< 768px`.
+- **Pass 18D Infinite Rightward Parallax & Dynamic IST Time-of-Day Theme (`istDayPhase.ts` + `ClosedSettingsBackdrop.tsx` + `CascadeKpiStrip.tsx` + `CascadeKpiStrip.module.css`)**:
+  - Seamless two-layer rightward-scrolling `w-[200%]` parallax tracks (`parallax-far` `120s`, `parallax-mid` `60s`, constant during `DISPATCH` to prevent horizontal teleporting, frozen on pause/`prefers-reduced-motion`) using dual `1320×180` tiles (`tileSuffix: "a" | "b"`), evenly spaced pickets (`66 × 20px = 1320px`) & wall lamps (`6 × 220px = 1320px`), and stationary masonry gatehouse piers.
+  - Hydration-safe IST (`Asia/Kolkata`) time-of-day theming (`morning` `05:00–10:59`, `day` `11:00–16:59`, `evening` `17:00–19:59`, `night` `20:00–04:59`) refreshing every 60s via `useEffect`, conditionally hiding wall lamps and locomotive headlamp in bright `day`, showing clouds/sun/stars/moon per phase, and surfacing `PRISONS & OCS · CARE CASCADE · <Phase> IST` in crisp white ink with soft drop shadow.
+  - Asymmetric `grid-cols-[1.34fr_1fr_1fr_1fr_1fr]` keeps all 5 illuminated white KPI window bays equal width while housing Carriage `01`'s `74px` dark-steel front boiler, headlamp beam, crimson smokestack, bobbing amber crown, 4-puff radial-gradient steam plume, `28px`/`38px` golden-amber spoked wheels, and true 8-point counter-clockwise circular crank-orbit connecting rods (`r = 4.5px`).
+  - Preserves exact props contract, `cascadeTrainModel.ts` state machine (`idle | dispatching | paused | depot | reduced`), `CO-INF.` display, click-to-filter callbacks, and strict `prefers-reduced-motion: reduce` freeze.
+- **Full-Width Swiss Architectural Calendar (`max-w-[1320px]`)**:
+  - Outer frame: `#FFFFFF`, `1.5px solid #111111`, `rounded-[2px]`, zero drop shadow.
+  - Editorial operational header bar: `<Month Year>` + vertical divider + live pending status (`<N> ACTIVE DAYS • <M> PENDING TB TX • ...`) + flat reset chip when filtered + single-line miniature water-band swatch legend + `Click date for linelist →`.
+  - Collapsed `1px` matte-black grid (`grid-cols-7 gap-px bg-[#1A1A1A]`, `min-w-[980px]` scroll floor on `< 1024px`) with slim `py-2.5` `MON`–`SUN` header.
+  - **Strict `1:1` `aspect-square` calendar cells** across every date cell (in-month active, in-month dry, and leading/trailing `-45deg` hatched cells), with `overflow-hidden` and border-neutral inset highlight rings.
+  - Tight-square safeguard in `liquidMath.ts` scales `headerSpacePx=24` / `minBandPx=19` when cell height `< 155px` so 5-stage liquid tanks fit cleanly at `139px × 139px`.
+  - **Click-to-Highlight Cascade Filter (`01`–`05` → Calendar Grid)**: clicking any node highlights matching active days with an inset accent ring and dims non-matching active days (`opacity-35`); second click, `×`, or `Escape` clears.
+  - **Actionable Notification Bell (`TopHeader.tsx`)**: urgency-ordered pending-action popover (`TB Tx` → `ART` → `Referral`, oldest date first) with compact red count badge only when `> 0`.
+  - **Real-Time Liquid Glass Cells (`components/hhxr/liquid/`)**: Active day cells mount a DPR-scaled Canvas 2D shallow-water spring-mass tank (`framer-motion` + `simplex-noise`, single shared `rAF` clock in `liquidClock.ts`, `IntersectionObserver` + `visibilitychange` pausing, `prefers-reduced-motion` static fallback). Zero colored bullet dots inside cells — each translucent water stratum represents its stage with square-root water-filling heights (`~96%` fill + `~4%` air gap), `log10` optical density scaling, double-stroke specular meniscus rims, capillary wall curve-ups, caustics, rising micro-bubbles, interactive cursor-wake ripples, and GPU-composited buoyant wave-synced text.
+  - **Miniature Water-Band Swatch Legend**: Mini gradient chips replacing circular dots (`Screened`, `Referred`, `Diagnosed`, `TB Tx Initiated`, `ART Initiated`) plus hollow black circle for `Pending Action`.
 
-### 3.4 Level 3 — Daily Linelist & Action Timeline (`/dashboard/[state]/[month]/[day]`)
-- **Header**: Clean ordinal date title (e.g., **`18th Feb'26`** — no "- Daily Detailed Linelist" suffix) + subtitle (`<State> State Workspace • N Inmates Screened on 18th Feb'26`).
-- **Right Controls**: Segmented toggle **`18th Feb'26 (Day)` | `Feb' 26 (Month)`** (switches the 5 KPI cards between day-level and month-level totals) + `< 17th Feb | 19th Feb >` day stepper.
-- **Filter Toolbar**: Search input (`Search Inmate ID, Name, Prison Facility, Status...`), status filter chips (`All`, `Presumptive`, `Pending Referral`, `Pending Diagnosis`, `Pending Treatment`, `Pending ART`, `Completed`), `Export to Sheets`, and `+ Add Follow-Up`.
-- **Linelist Table**:
-  - Columns: `Inmate ID`, `Patient Name / Age / Sex`, `Prison Facility`, `CXR Screening`, `Referral Status`, `Diagnosis (TB/HIV)`, `TB Treatment`, `ART Initiation`, `Status`, `Actions`.
-- **Actions Dropdown Menu (Vertical Clinical Progress Timeline)**:
-  - Header: `FOLLOW-UP TIMELINE — <PATIENT NAME>`
-  - Connected vertical stepper:
-    1. `Update Referral Status` — Green checkmark + `Done` pill (if completed)
-    2. `Update Diagnosis Result` — Green checkmark + `Done` pill (if completed)
-    3. `Initiate TB Treatment` — Blue active radio dot + highlighted row + `Next Step` pill
-    4. `Initiate ART Linkage` — Muted circle (if pending/conditional)
-  - Divider → `SAMADHAAN OS ARCHIVE`:
-    - `View CXR Scan (.dcm)` (`SAMADHAAN` green badge)
-    - `View Medical Report (.pdf)` (`SAMADHAAN` red badge)
-  - Divider → `Add Follow-Up Note / Audit Log`
-  - *(Note: "Mark Linkage Completed" is intentionally omitted.)*
+### 3.4 Level 3 — Daily & Month Linelist (`DailyLinelistClient.tsx`, `/dashboard/[state]/[month]/[day]`)
+- **Single-Row Swiss Command Bar (`max-w-[1320px]`, `border-[1.5px] border-[#0A0A0A]`, `h-12`)**:
+  - `← CALENDAR` link (exact `[state]` casing) | `<STATE> (<CODE>) • <N> INMATES SCREENED` | flush `DAY | MONTH` scope toggle | chronological `‹ | 18 FEB 2026 | ›` stepper (cross-month/year rollover via `resolveAdjacentDay` / `resolveAdjacentMonth`).
+- **Unified Swiss Architectural Ledger (`border-[1.5px] border-[#111111]`, zero drop shadows)**:
+  - **Toolbar Row**: borderless Search compartment (`×` clear) | underline filter tab rail (`ALL`, `SUSPECTED`, `PENDING REF`, `PENDING TX`, `COMPLETED`, `PENDING DX`, `PENDING ART` — `3px` solid `#0A0A0A` underline on active, muted `#94A3B8` on `0`-count) | `↓ EXPORT CSV`.
+  - **Columns**: `INMATE ID` · `PATIENT / AGE · SEX` · `FACILITY` · `STAGE` (5-segment Pass 9 micro-bar via `buildInmateStageSegments`) · `SCREENING` · `REFERRAL` · `DIAGNOSIS` (flat `#FEF2F2` + `#DC2626` left-stripe chip + `CO-INF.` cue) · `TB TX` · `ART` · `ACTIONS` (sharp `ACTIONS ⌄` button with auto-flipping flat Swiss timeline popover preserving all live mutation routes and `SAMADHAAN OS` `.dcm`/`.pdf` links).
+  - **Searchable Multi-Select Column Header Filters (`ColumnFilterHeader.tsx` + `lib/linelistFilters.ts`)**: Excel-style faceted filtering across all 9 data columns (`ACTIONS` excluded) rendered via React Portal (`createPortal`, auto-flipping right-aligned on right-hand columns), inverted solid `#0A0A0A` active header with white count badge, auto-focused search, visible-subset `Select all`, OR-within / AND-across logic, `(Blank / —)` option, flat `Reset`/`Apply` footer, and active-filter reset strip synced with `↓ EXPORT CSV`.
 
-### 3.5 Level 4 — Prefilled Contextual Clinical Form (`/dashboard/[state]/[month]/[day]/[inmateId]/update`)
-- **Inmate Context Banner**: Soft blue-tinted summary box showing Patient Name, Age/Sex, Inmate ID, Prison Facility, CXR Date, Referral Facility, and inline `View SAMADHAAN CXR Scan (.dcm)` + `View Diagnostic Report (.pdf)` buttons.
-- **4-Step Horizontal Stepper**: `Screening (Complete)` → `Referral (Complete)` → `Diagnosis (Complete)` → `TB Treatment (IN PROGRESS)`.
-- **Two-Column Structured Form**:
-  - Left (`Diagnosis Confirmation`): Test Method, Test Result, HIV Status, Diagnosis Date, Lab / Notification Number.
-  - Right (`TB Treatment Initiation` / `ART Linkage`): Initiation Date, Treatment Facility, Regimen / Drug Category, Patient Weight Band, DOTS Provider / In-Charge, Nikshay ID / National TB Reg No., Current Treatment Status radio (`Initiated / On Treatment`, `Pending`, `Refusal/LAMA`).
-  - Full-width `Clinical Notes / Remarks` textarea.
-- **Action Footer**: Live target indicator (`Auto-saving to <State> SPM & M&E Google Sheets Tracker (Row N) • Logged by <User>`) + `Cancel` + green **`Save & Write-Back to Google Sheets`** CTA.
+### 3.5 Level 4 — 32-Column Swiss Clinical Dossier (`FollowUpFormClient.tsx` + `lib/spmLinelistSchema.ts`)
+- **Single-Row Swiss Command Bar (`border-[1.5px] border-[#0A0A0A]`)**: `← LINELIST` | `[STATE] • UPDATE FOLLOW-UP` | mono Patient ID chip.
+- **Unified Dossier Frame (`border-[1.5px] border-[#111111]`)**:
+  - 4-column Metadata Strip (`INMATE NAME` · `AGE / SEX` · `UNIQUE ID` · `FACILITY`) + rectangular `.dcm`/`.pdf` evidence buttons.
+  - Compact 6-section jump strip (`Staff & Facility` · `Inmate Profile` · `01 Screening` · `02 Referral & Dx` · `03 ATT` · `04 HIV/ART & Notes`) with live `filled/total` counts.
+  - **All 32 canonical columns** with exact live Sheet choices, searchable multi-select checklist for `10s Symptoms Present?`, and flush `rounded-[2px]` segmented controls.
+  - **Light-Red Unupdated Highlighting**: sections with `0` filled fields render in `bg-[#FEF2F2]` with `shadow-[inset_3px_0_0_0_#DC2626]`, `UNUPDATED` tag, and `bg-[#FEE2E2]/45` field surfaces; non-blocking summary banner above the solid `#0A0A0A` `Save Follow-Up` footer lists unupdated sections.

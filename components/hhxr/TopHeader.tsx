@@ -3,8 +3,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
+import { usePathname } from "next/navigation";
 import { signOut, useSession } from "next-auth/react";
 import {
+  ArrowRight,
   Bell,
   ChevronDown,
   ExternalLink,
@@ -14,6 +16,12 @@ import {
   RefreshCw,
   UserCircle2,
 } from "lucide-react";
+import type { ScopedNotificationItem } from "@/lib/monthNav";
+import {
+  formatHeaderRouteContext,
+  formatUtilityRoleLabel,
+  useScrollHeader,
+} from "@/lib/useScrollHeader";
 
 interface TopHeaderProps {
   mode: "pm" | "state";
@@ -26,6 +34,7 @@ interface TopHeaderProps {
   isSyncing?: boolean;
   onSync?: () => void;
   roleBadge?: string;
+  notifications?: readonly ScopedNotificationItem[];
 }
 
 export function TopHeader({
@@ -39,10 +48,15 @@ export function TopHeader({
   isSyncing = false,
   onSync,
   roleBadge,
+  notifications = [],
 }: TopHeaderProps) {
+  const pathname = usePathname();
   const { data: session } = useSession();
   const [open, setOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const [bellOpen, setBellOpen] = useState(false);
+  const utilityRef = useRef<HTMLDivElement>(null);
+
+  const { isCompact, progress } = useScrollHeader(open || bellOpen);
 
   const effectiveBadge =
     roleBadge ||
@@ -50,20 +64,26 @@ export function TopHeader({
       ? "PROJECT MANAGER (PM)"
       : `SPM & M&E (${(stateName || stateCode || "STATE").toUpperCase()})`);
 
-  const displayName = session?.user?.name || (mode === "pm" ? "Project Manager" : "SPM / M&E Officer");
+  const utilityRoleLabel = formatUtilityRoleLabel(mode, session?.user?.role, stateCode);
+  const routeContext = formatHeaderRouteContext(pathname, { stateName, stateCode });
+
+  const displayName =
+    session?.user?.name || (mode === "pm" ? "Project Manager" : "SPM / M&E Officer");
   const displayEmail = session?.user?.email || "";
 
   useEffect(() => {
-    if (!open) return;
+    if (!open && !bellOpen) return;
 
     const handleMouseDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+      if (utilityRef.current && !utilityRef.current.contains(e.target as Node)) {
         setOpen(false);
+        setBellOpen(false);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setOpen(false);
+        setBellOpen(false);
       }
     };
 
@@ -73,190 +93,300 @@ export function TopHeader({
       document.removeEventListener("mousedown", handleMouseDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [open]);
+  }, [open, bellOpen]);
 
   return (
-    <header className="sticky top-0 z-30 bg-white border-b border-[#E2E8F0] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-        {/* Left: Full Unclipped MoHFW / Alliance India Brand Title */}
+    <header
+      data-compact={isCompact ? "true" : "false"}
+      className={`sticky top-0 z-40 w-full border-b-[1.5px] border-[#0A0A0A] transition-[height,background-color,backdrop-filter] duration-200 ease-out motion-reduce:transition-none print:static print:h-14 print:bg-white ${
+        isCompact ? "h-11 bg-white/95 backdrop-blur-md" : "h-14 bg-white"
+      }`}
+    >
+      <div className="max-w-[1280px] xl:max-w-[1320px] mx-auto px-4 sm:px-6 h-full flex items-center justify-between gap-4">
+        {/* Left Compartment: Brand Lockup */}
         <Link
           href={mode === "pm" ? "/dashboard/pm" : `/dashboard/${stateCode || "MP"}`}
-          className="flex items-center gap-3 shrink-0"
+          className="flex items-center gap-2.5 shrink-0"
         >
-          <div className="w-10 h-10 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center overflow-hidden shrink-0">
+          <div className="flex items-center justify-center shrink-0">
             <Image
               src="/logo.png"
               alt="MoHFW & India HIV/AIDS Alliance"
-              width={34}
-              height={34}
-              className="object-contain"
+              width={28}
+              height={28}
+              className={`object-contain w-auto transition-transform duration-200 motion-reduce:transition-none ${
+                isCompact ? "h-6 scale-95" : "h-7 scale-100"
+              }`}
             />
           </div>
-          <div>
-            <div className="text-[15px] font-bold tracking-tight text-[#0F3A68] leading-tight whitespace-nowrap">
-              SAMADHAAN OS • HHXR
-            </div>
-            <div className="text-[11px] text-slate-500 leading-tight whitespace-nowrap hidden sm:block">
-              National TB Elimination Programme • Multi-State Follow-Up &amp; ART Linkage System
-            </div>
+          <span className="h-5 w-px bg-[#CBD5E1] shrink-0" aria-hidden="true" />
+          <div className="flex items-center gap-2">
+            <span
+              className={`font-extrabold tracking-[0.02em] text-[#0F2942] leading-none whitespace-nowrap transition-[font-size] duration-200 motion-reduce:transition-none ${
+                isCompact ? "text-[13.5px]" : "text-[15px]"
+              }`}
+            >
+              SAMADHAAN OS
+            </span>
+            <span className="bg-[#0A0A0A] text-white rounded-[2px] px-1.5 py-0.5 text-[10.5px] font-extrabold tracking-[0.08em] leading-none whitespace-nowrap">
+              HHXR
+            </span>
           </div>
         </Link>
 
-        {/* Right: Minimal Controls Only (Bell + Consolidated Profile Dropdown) */}
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            aria-label="Notifications"
-            className="h-9 w-9 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 flex items-center justify-center text-slate-500 transition"
-          >
-            <Bell className="w-4 h-4" />
-          </button>
+        {/* Center Compartment: Scroll-Revealed Route Context (Desktop md+) */}
+        <div
+          aria-hidden={!isCompact}
+          className={`hidden md:flex min-w-0 flex-1 justify-center transition-all duration-200 ease-out motion-reduce:transition-none ${
+            isCompact
+              ? "opacity-100 translate-y-0"
+              : "opacity-0 translate-y-1 pointer-events-none"
+          }`}
+        >
+          <span className="font-mono text-[11px] font-bold tracking-[0.08em] text-[#0F172A]/85 uppercase truncate">
+            {routeContext}
+          </span>
+        </div>
 
-          <div className="relative" ref={menuRef}>
+        {/* Right Compartment: Unified Swiss Segmented Utility Bar */}
+        <div ref={utilityRef} className="relative flex items-center shrink-0 print:hidden">
+          <div
+            className={`inline-flex items-stretch border-[1.5px] border-[#0A0A0A] rounded-[2px] bg-white divide-x divide-[#111111] overflow-hidden transition-[height] duration-200 ease-out motion-reduce:transition-none ${
+              isCompact ? "h-7" : "h-9"
+            }`}
+          >
+            {/* Segment 1: Notification Bell + Inline Crimson Square Count */}
             <button
               type="button"
-              onClick={() => setOpen((prev) => !prev)}
+              onClick={() => {
+                setBellOpen((prev) => !prev);
+                setOpen(false);
+              }}
+              aria-haspopup="menu"
+              aria-expanded={bellOpen}
+              aria-label={
+                notifications.length > 0
+                  ? `Notifications, ${notifications.length} pending actions`
+                  : "Notifications, all linkages up to date"
+              }
+              className={`px-2.5 inline-flex items-center gap-1.5 transition-colors motion-reduce:transition-none cursor-pointer ${
+                bellOpen
+                  ? "bg-[#0A0A0A] text-white"
+                  : "bg-white text-[#0A0A0A] hover:bg-neutral-100"
+              }`}
+            >
+              <Bell className={isCompact ? "w-3.5 h-3.5" : "w-4 h-4"} />
+              {notifications.length > 0 && (
+                <span className="bg-[#DC2626] text-white rounded-[2px] px-1.5 py-0.5 text-[10.5px] font-extrabold tabular-nums leading-none">
+                  {notifications.length > 99 ? "99+" : notifications.length}
+                </span>
+              )}
+            </button>
+
+            {/* Segment 2: Profile & Role */}
+            <button
+              type="button"
+              onClick={() => {
+                setOpen((prev) => !prev);
+                setBellOpen(false);
+              }}
               aria-haspopup="menu"
               aria-expanded={open}
               aria-label="Account and Sheets menu"
-              className={`h-9 px-2.5 rounded-lg border flex items-center gap-1.5 text-slate-700 transition ${
+              className={`px-2.5 inline-flex items-center gap-1.5 transition-colors motion-reduce:transition-none cursor-pointer ${
                 open
-                  ? "border-[#0F3A68] bg-slate-50"
-                  : "border-slate-200 bg-white hover:bg-slate-50"
+                  ? "bg-[#0A0A0A] text-white"
+                  : "bg-white text-[#0A0A0A] hover:bg-neutral-100"
               }`}
             >
-              <UserCircle2 className="w-4 h-4 text-[#0F3A68]" />
+              <UserCircle2 className={isCompact ? "w-3.5 h-3.5" : "w-4 h-4"} />
+              <span className="hidden sm:inline text-[11.5px] font-extrabold tracking-[0.04em] whitespace-nowrap leading-none">
+                {utilityRoleLabel}
+              </span>
               <ChevronDown
-                className={`w-3.5 h-3.5 text-slate-500 transition-transform ${
+                className={`w-3.5 h-3.5 transition-transform duration-200 motion-reduce:transition-none ${
                   open ? "rotate-180" : ""
                 }`}
               />
             </button>
+          </div>
 
-            {open && (
-              <div
-                role="menu"
-                className="absolute right-0 mt-2 w-80 bg-white border border-slate-200 rounded-xl shadow-lg p-2 z-50"
-              >
-                {/* 1. Identity & Role Header */}
-                <div className="px-3 py-2.5 bg-slate-50 rounded-lg">
-                  <div className="text-sm font-semibold text-slate-900 truncate">
-                    {displayName}
+          {/* Flat Swiss Notification Popover */}
+          {bellOpen && (
+            <div
+              role="menu"
+              aria-label="Pending clinical actions"
+              className="absolute right-0 top-full mt-1.5 w-[340px] max-w-[calc(100vw-2rem)] max-h-[380px] overflow-y-auto bg-white border-[1.5px] border-[#0A0A0A] rounded-[2px] z-50"
+            >
+              <div className="px-3.5 py-2.5 border-b border-[#111111] flex items-center justify-between gap-2 bg-white sticky top-0">
+                <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-[#0A0A0A]">
+                  Pending Clinical Actions
+                </span>
+                <span className="text-[11px] font-bold tabular-nums text-neutral-500">
+                  {notifications.length}
+                </span>
+              </div>
+
+              {notifications.length === 0 ? (
+                <div className="px-3.5 py-6 text-center text-xs font-medium text-neutral-600">
+                  All clinical linkages up to date.
+                </div>
+              ) : (
+                <div className="divide-y divide-neutral-200">
+                  {notifications.map((item) => (
+                    <Link
+                      key={item.id}
+                      href={item.href}
+                      role="menuitem"
+                      onClick={() => setBellOpen(false)}
+                      className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-semibold text-[#0A0A0A] hover:bg-neutral-100 transition-colors"
+                    >
+                      <span className="leading-snug tabular-nums">{item.label}</span>
+                      <ArrowRight
+                        className="w-3.5 h-3.5 shrink-0 text-[#0A0A0A]"
+                        aria-hidden="true"
+                      />
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Flat Swiss Profile Dropdown Popover */}
+          {open && (
+            <div
+              role="menu"
+              className="absolute right-0 top-full mt-1.5 w-80 max-w-[calc(100vw-2rem)] bg-white border-[1.5px] border-[#0A0A0A] rounded-[2px] p-2 z-50"
+            >
+              {/* 1. Identity & Role Header */}
+              <div className="px-3 py-2.5 bg-neutral-50 border border-neutral-200 rounded-[2px]">
+                <div className="text-sm font-bold text-[#0A0A0A] truncate">
+                  {displayName}
+                </div>
+                {displayEmail && (
+                  <div className="text-xs text-neutral-600 truncate mt-0.5">
+                    {displayEmail}
                   </div>
-                  {displayEmail && (
-                    <div className="text-xs text-slate-500 truncate mt-0.5">
-                      {displayEmail}
-                    </div>
-                  )}
-                  <span className="bg-[#1E3A8A] text-white text-[11px] font-semibold px-2.5 py-1 rounded-full inline-block mt-1.5 tracking-wide uppercase">
-                    {effectiveBadge}
-                  </span>
+                )}
+                <span className="bg-[#0A0A0A] text-white text-[10.5px] font-bold px-2 py-0.5 rounded-[2px] inline-block mt-1.5 tracking-[0.06em] uppercase">
+                  {effectiveBadge}
+                </span>
+              </div>
+
+              {/* 2. Google Sheets & Live Sync */}
+              <div className="border-t border-neutral-200 mt-2 pt-2 space-y-1">
+                <div className="text-[10.5px] font-bold text-neutral-500 px-3 py-1 uppercase tracking-[0.08em]">
+                  Google Sheets &amp; Sync
                 </div>
 
-                {/* 2. Google Sheets & Live Sync */}
-                <div className="border-t border-slate-100 mt-2 pt-2 space-y-1">
-                  <div className="text-[11px] font-semibold text-slate-400 px-3 py-1 uppercase tracking-wider">
-                    Google Sheets &amp; Sync
-                  </div>
-
-                  {mode === "pm" ? (
-                    <a
-                      href={hhxrArchiveUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      role="menuitem"
-                      onClick={() => setOpen(false)}
-                      className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 transition"
-                    >
-                      <span className="inline-flex items-center gap-2 min-w-0">
-                        <FolderOpen className="w-4 h-4 text-[#0F3A68] shrink-0" />
-                        <span className="truncate">Open HHXR Archive (Drive)</span>
-                      </span>
-                      <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    </a>
-                  ) : (
-                    <>
-                      {pcTrackerUrl && (
-                        <a
-                          href={pcTrackerUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          role="menuitem"
-                          onClick={() => setOpen(false)}
-                          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 transition"
-                        >
-                          <span className="inline-flex items-center gap-2 min-w-0">
-                            <FileSpreadsheet className="w-4 h-4 text-[#15803D] shrink-0" />
-                            <span className="truncate">
-                              Open {stateCode || ""} PC Tracker (Sheets)
-                            </span>
+                {mode === "pm" ? (
+                  <a
+                    href={hhxrArchiveUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    role="menuitem"
+                    onClick={() => setOpen(false)}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-[2px] text-xs font-semibold text-[#0A0A0A] hover:bg-neutral-100 transition-colors"
+                  >
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      <FolderOpen className="w-4 h-4 text-[#0F2942] shrink-0" />
+                      <span className="truncate">Open HHXR Archive (Drive)</span>
+                    </span>
+                    <ExternalLink className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+                  </a>
+                ) : (
+                  <>
+                    {pcTrackerUrl && (
+                      <a
+                        href={pcTrackerUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        role="menuitem"
+                        onClick={() => setOpen(false)}
+                        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-[2px] text-xs font-semibold text-[#0A0A0A] hover:bg-neutral-100 transition-colors"
+                      >
+                        <span className="inline-flex items-center gap-2 min-w-0">
+                          <FileSpreadsheet className="w-4 h-4 text-[#15803D] shrink-0" />
+                          <span className="truncate">
+                            Open {stateCode || ""} PC Tracker (Sheets)
                           </span>
-                          <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        </a>
-                      )}
-                      {spmTrackerUrl && (
-                        <a
-                          href={spmTrackerUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          role="menuitem"
-                          onClick={() => setOpen(false)}
-                          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 transition"
-                        >
-                          <span className="inline-flex items-center gap-2 min-w-0">
-                            <FileSpreadsheet className="w-4 h-4 text-[#15803D] shrink-0" />
-                            <span className="truncate">
-                              Open {stateCode || ""} SPM &amp; M&amp;E Tracker (Sheets)
-                            </span>
-                          </span>
-                          <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        </a>
-                      )}
-                    </>
-                  )}
-
-                  {onSync && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={isSyncing}
-                      onClick={() => onSync()}
-                      className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition"
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        <RefreshCw
-                          className={`w-4 h-4 text-slate-600 shrink-0 ${
-                            isSyncing ? "animate-spin" : ""
-                          }`}
-                        />
-                        <span>
-                          {isSyncing ? "Syncing live sheets…" : "Sync Live Sheets"}
                         </span>
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-slate-100 text-[10px] font-semibold text-slate-500 whitespace-nowrap">
-                        {lastSyncLabel}
-                      </span>
-                    </button>
-                  )}
-                </div>
+                        <ExternalLink className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+                      </a>
+                    )}
+                    {spmTrackerUrl && (
+                      <a
+                        href={spmTrackerUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        role="menuitem"
+                        onClick={() => setOpen(false)}
+                        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-[2px] text-xs font-semibold text-[#0A0A0A] hover:bg-neutral-100 transition-colors"
+                      >
+                        <span className="inline-flex items-center gap-2 min-w-0">
+                          <FileSpreadsheet className="w-4 h-4 text-[#15803D] shrink-0" />
+                          <span className="truncate">
+                            Open {stateCode || ""} SPM &amp; M&amp;E Tracker (Sheets)
+                          </span>
+                        </span>
+                        <ExternalLink className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+                      </a>
+                    )}
+                  </>
+                )}
 
-                {/* 3. Account Footer */}
-                <div className="border-t border-slate-100 mt-2 pt-2">
+                {onSync && (
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => signOut({ callbackUrl: "/login" })}
-                    className="w-full flex items-center gap-2 text-rose-600 hover:bg-rose-50 rounded-lg px-3 py-2 text-sm font-medium transition"
+                    disabled={isSyncing}
+                    onClick={() => onSync()}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-[2px] text-xs font-semibold text-[#0A0A0A] hover:bg-neutral-100 disabled:opacity-60 transition-colors cursor-pointer"
                   >
-                    <LogOut className="w-4 h-4 shrink-0" />
-                    <span>Sign Out</span>
+                    <span className="inline-flex items-center gap-2">
+                      <RefreshCw
+                        className={`w-4 h-4 text-[#0A0A0A] shrink-0 ${
+                          isSyncing ? "animate-spin" : ""
+                        }`}
+                      />
+                      <span>
+                        {isSyncing ? "Syncing live sheets…" : "Sync Live Sheets"}
+                      </span>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-[2px] border border-neutral-300 bg-neutral-100 text-[10px] font-bold text-neutral-600 whitespace-nowrap tabular-nums">
+                      {lastSyncLabel}
+                    </span>
                   </button>
-                </div>
+                )}
               </div>
-            )}
-          </div>
+
+              {/* 3. Account Footer */}
+              <div className="border-t border-neutral-200 mt-2 pt-2">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => signOut({ callbackUrl: "/login" })}
+                  className="w-full flex items-center gap-2 text-rose-700 hover:bg-rose-50 rounded-[2px] px-3 py-2 text-xs font-bold transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4 shrink-0" />
+                  <span>Sign Out</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
+
+      {/* Bottom Scroll Progress Hairline (GPU-only scaleX) */}
+      <div
+        aria-hidden="true"
+        style={{
+          transform: `scaleX(${progress})`,
+          opacity: isCompact && progress > 0.01 ? 1 : 0,
+        }}
+        className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#1E3A8A] origin-left pointer-events-none transition-opacity duration-150 motion-reduce:transition-none print:hidden"
+      />
     </header>
   );
 }

@@ -1,4 +1,5 @@
 import { gzipSync, gunzipSync } from "node:zlib";
+import { AVAILABLE_YEARS, resolveAdjacentDay } from "./monthNav";
 import type {
   DailyLinelistPayload,
   DayMilestoneBucket,
@@ -550,7 +551,11 @@ export async function syncLiveSheets(force = false): Promise<EngineCache> {
       return next;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.error("[HHXR_ENGINE] Live Drive/Sheets sync failed:", msg);
+      if (process.env.NODE_ENV === "production") {
+        console.error("[HHXR_ENGINE] Live Drive/Sheets sync failed:", msg);
+      } else {
+        console.warn("[HHXR_ENGINE] Local dev fallback (no GCP ADC configured):", msg);
+      }
       if (memoryCache) return { ...memoryCache, lastError: msg };
       if (process.env.NODE_ENV === "production" && process.env.HHXR_ALLOW_DEMO_FALLBACK !== "true") {
         throw new Error(`Live Google Drive/Sheets sync failed: ${msg}`);
@@ -602,7 +607,7 @@ export async function getPmSummary(year = 2026): Promise<PmSummaryPayload> {
     states: stateRows,
     heatmap: computeHeatmapBuckets(allRecords, year),
     year,
-    availableYears: [2026, 2027],
+    availableYears: [...AVAILABLE_YEARS],
     dataSource: cache.dataSource,
     lastSyncedAt: cache.lastSyncedAt,
   };
@@ -638,7 +643,7 @@ export async function getStateMonths(
     stateCode: state.manifest.code,
     stateName: state.manifest.name,
     year,
-    availableYears: [2026, 2027],
+    availableYears: [...AVAILABLE_YEARS],
     kpis: computeCascadeKpis(yearRecords),
     months,
     heatmap: computeHeatmapBuckets(yearRecords, year),
@@ -709,6 +714,27 @@ export async function getVertexCalendar(
       };
     });
 
+  const yearPrefix = yearMonth.slice(0, 4);
+  const monthlySeries = Array.from({ length: 12 }, (_, idx) => {
+    const ym = `${yearPrefix}-${String(idx + 1).padStart(2, "0")}`;
+    const ymRecords = state.records.filter((r) => r.cxrDate.startsWith(ym));
+    const mk = computeCascadeKpis(ymRecords);
+    return {
+      ym,
+      screened: mk.screened,
+      referred: mk.referred,
+      diagnosed: mk.diagnosedTotal,
+      tbTx: mk.tbTreatmentInitiated,
+      artTx: mk.artInitiated,
+    };
+  });
+
+  const facilitySet = new Set(
+    mRecords
+      .map((r) => (r.prisonFacility || "").trim())
+      .filter((name) => name.length > 0)
+  );
+
   return {
     stateCode: state.manifest.code,
     stateName: state.manifest.name,
@@ -716,7 +742,9 @@ export async function getVertexCalendar(
     monthLabel: formatMonthFull(yearMonth),
     monthShortLabel: formatMonthShort(yearMonth),
     kpis: computeCascadeKpis(mRecords),
+    facilityCount: facilitySet.size,
     days,
+    monthlySeries,
     pendingActions,
     pcTrackerUrl: state.manifest.pcTracker?.url || null,
     spmTrackerUrl: state.manifest.spmTracker?.url || null,
@@ -736,13 +764,9 @@ export async function getDailyLinelist(
   const monthRecords = state.records.filter((r) => r.cxrDate.startsWith(yearMonth));
   const dayRecords = monthRecords.filter((r) => r.cxrDate === date);
 
-  // Compute prev/next day inside month
-  const dayNum = Number(date.split("-")[2] || "1");
-  const maxDay = getDaysInMonth(yearMonth);
-  const prevDate =
-    dayNum > 1 ? `${yearMonth}-${String(dayNum - 1).padStart(2, "0")}` : null;
-  const nextDate =
-    dayNum < maxDay ? `${yearMonth}-${String(dayNum + 1).padStart(2, "0")}` : null;
+  // Compute prev/next day across month & year boundaries within AVAILABLE_YEARS
+  const prevDate = resolveAdjacentDay(date, -1, AVAILABLE_YEARS);
+  const nextDate = resolveAdjacentDay(date, 1, AVAILABLE_YEARS);
 
   return {
     stateCode: state.manifest.code,
@@ -756,6 +780,7 @@ export async function getDailyLinelist(
     dayKpis: computeCascadeKpis(dayRecords),
     monthKpis: computeCascadeKpis(monthRecords),
     records: dayRecords,
+    monthRecords,
     pcTrackerUrl: state.manifest.pcTracker?.url || null,
     spmTrackerUrl: state.manifest.spmTracker?.url || null,
     lastSyncedAt: cache.lastSyncedAt,

@@ -15,5 +15,5 @@ export default async function StateMonthCalendarPage({
   if (!data) {
     notFound();
   }
-  return <VertexCalendar initialData={data} />;
+  return <VertexCalendar initialData={data} routeStateParam={state} />;
 }

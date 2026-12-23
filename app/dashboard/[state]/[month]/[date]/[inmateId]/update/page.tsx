@@ -27,6 +27,7 @@ export default async function UpdateInmatePage({
       record={found.record}
       yearMonth={month}
       date={date}
+      routeStateParam={state}
       samadhaanOsBaseUrl={env.samadhaanOsBaseUrl}
       activeStep={step}
     />

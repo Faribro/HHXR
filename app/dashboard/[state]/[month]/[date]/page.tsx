@@ -20,6 +20,7 @@ export default async function DailyLinelistPage({
   return (
     <DailyLinelistClient
       initialData={data}
+      routeStateParam={state}
       samadhaanOsBaseUrl={env.samadhaanOsBaseUrl}
     />
   );
