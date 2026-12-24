@@ -94,3 +94,11 @@
   - Compact 6-section jump strip (`Staff & Facility` · `Inmate Profile` · `01 Screening` · `02 Referral & Dx` · `03 ATT` · `04 HIV/ART & Notes`) with live `filled/total` counts.
   - **All 32 canonical columns** with exact live Sheet choices, searchable multi-select checklist for `10s Symptoms Present?`, and flush `rounded-[2px]` segmented controls.
   - **Light-Red Unupdated Highlighting**: sections with `0` filled fields render in `bg-[#FEF2F2]` with `shadow-[inset_3px_0_0_0_#DC2626]`, `UNUPDATED` tag, and `bg-[#FEE2E2]/45` field surfaces; non-blocking summary banner above the solid `#0A0A0A` `Save Follow-Up` footer lists unupdated sections.
+
+
+## Pass 23 — Role-Based Designation Gate, Searchable State Combobox & Weathered Steel Lock Hardware
+- Removed `"Default for State"` everywhere; default designation is `State Programme Manager (SPM)`.
+- Selecting `Project Manager (PM)` smoothly collapses `STATE / SCOPE`, locks `stateCode = "ALL"`, clears partial PIN digits, and keeps the recessed olive-slate LCD cavity at a **fixed physical height** (`132px`) so the machined cast-steel hardware never shrinks or jumps.
+- Selecting `SPM` or `ME` renders a dark-LCD searchable ARIA combobox for `STATE / SCOPE` containing all `STATE_WORKSPACE` rows sorted A→Z (excluding `ALL`), with inline auto-focused search (`name` or 2-letter code), keyboard navigation (`ArrowDown`/`ArrowUp`/`Enter`/`Escape`), empty state (`No matching state`), and complete global keypad listener isolation while open/focused.
+- Upgraded `DiegeticLockTerminal.module.css` with a molded weathered cast-steel bezel (`border-radius: 11px`), 6 recessed micro-screws with rust halos, mid-bar divider flange, SVG fractal-noise micro-grain, fixed-height anti-glare olive-slate LCD glass with diagonal sheen, warm amber LED PIN dots, and sculpted pewter-steel/iron-oxide-crimson/tarnished-brass `3×4` push-buttons with spring press physics.
+- Dynamic `_HHXR_Access_Codes!A1:J100` header-based parsing supports 9+ state rows and shifted `Designation_Options`, with strict server-side role-to-scope verification (`PM` ↔ `ALL`, `SPM`/`ME` ↔ single state).

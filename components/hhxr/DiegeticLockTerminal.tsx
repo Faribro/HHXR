@@ -1,12 +1,18 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { motion } from "framer-motion";
-import { ChevronDown, CornerDownLeft, X } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { ChevronDown, CornerDownLeft, Search, X } from "lucide-react";
 import type {
+  AllowedDesignationCode,
   DesignationOption,
   PublicStateLockOption,
 } from "@/lib/accessCodesService";
+import {
+  filterWorkspaceStates,
+  getRoleDesignations,
+  isPmDesignation,
+} from "@/lib/lockTerminalModel";
 import {
   formatCooldownLabel,
   type LockGatePhase,
@@ -19,22 +25,22 @@ interface DiegeticLockTerminalProps {
   states: PublicStateLockOption[];
   designations: DesignationOption[];
   selectedState: string;
-  selectedDesignation: string;
+  selectedDesignation: AllowedDesignationCode;
   passcode: string;
   errorMessage: string | null;
   remainingAttempts: number | null;
   retryAfterSeconds: number;
   onSelectState: (code: string) => void;
-  onSelectDesignation: (code: string) => void;
+  onSelectDesignation: (code: AllowedDesignationCode) => void;
   onChangePasscode: (value: string) => void;
   onSubmit: () => void;
 }
 
 const KEY_SPRING = {
   type: "spring" as const,
-  stiffness: 680,
-  damping: 30,
-  mass: 0.48,
+  stiffness: 700,
+  damping: 32,
+  mass: 0.45,
 };
 
 interface LcdOption {
@@ -42,9 +48,7 @@ interface LcdOption {
   label: string;
 }
 
-function IndustrialDropdown({
-  id,
-  label,
+function DesignationDropdown({
   value,
   options,
   disabled,
@@ -52,24 +56,23 @@ function IndustrialDropdown({
   setOpenMenuId,
   onChange,
 }: {
-  id: string;
-  label: string;
-  value: string;
-  options: LcdOption[];
+  value: AllowedDesignationCode;
+  options: DesignationOption[];
   disabled: boolean;
   openMenuId: string | null;
   setOpenMenuId: (next: string | null) => void;
-  onChange: (value: string) => void;
+  onChange: (code: AllowedDesignationCode) => void;
 }) {
+  const id = "hhxr-gate-desig";
   const isOpen = openMenuId === id;
   const wrapRef = useRef<HTMLDivElement>(null);
   const [focusedIdx, setFocusedIdx] = useState(0);
 
-  const selectedOption = options.find((o) => o.value === value) || options[0];
+  const selectedOption = options.find((o) => o.code === value) || options[0];
 
   useEffect(() => {
     if (!isOpen) return;
-    const currentIdx = options.findIndex((o) => o.value === value);
+    const currentIdx = options.findIndex((o) => o.code === value);
     setFocusedIdx(currentIdx >= 0 ? currentIdx : 0);
 
     const onMouseDown = (e: MouseEvent) => {
@@ -85,25 +88,19 @@ function IndustrialDropdown({
     if (disabled) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      if (!isOpen) {
-        setOpenMenuId(id);
-      } else {
-        setFocusedIdx((i) => (i + 1) % options.length);
-      }
+      if (!isOpen) setOpenMenuId(id);
+      else setFocusedIdx((i) => (i + 1) % options.length);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      if (!isOpen) {
-        setOpenMenuId(id);
-      } else {
-        setFocusedIdx((i) => (i - 1 + options.length) % options.length);
-      }
+      if (!isOpen) setOpenMenuId(id);
+      else setFocusedIdx((i) => (i - 1 + options.length) % options.length);
     } else if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       if (!isOpen) {
         setOpenMenuId(id);
       } else {
         const picked = options[focusedIdx];
-        if (picked) onChange(picked.value);
+        if (picked) onChange(picked.code);
         setOpenMenuId(null);
       }
     } else if (e.key === "Escape" && isOpen) {
@@ -115,8 +112,8 @@ function IndustrialDropdown({
 
   return (
     <div ref={wrapRef} className="relative">
-      <div className="text-[8.5px] font-bold uppercase tracking-[0.14em] text-[#a69a82] mb-0.5 leading-none">
-        {label}
+      <div className="text-[10px] font-medium uppercase tracking-[0.12em] text-[#9b9074] mb-1 leading-none">
+        Designation
       </div>
       <button
         id={id}
@@ -124,14 +121,14 @@ function IndustrialDropdown({
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={isOpen}
-        aria-label={label}
+        aria-label="Designation"
         onClick={() => setOpenMenuId(isOpen ? null : id)}
         onKeyDown={handleKeyDown}
-        className={`w-full h-7 px-2 rounded-[2px] flex items-center justify-between gap-1.5 text-left text-[10.5px] font-semibold text-[#e2d2a6] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#d4a54a] ${styles.lcdFieldTrigger}`}
+        className={`w-full h-7 px-2 rounded-[3px] flex items-center justify-between gap-1.5 text-left text-[11px] font-medium cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f0b95b] ${styles.lcdFieldTrigger}`}
       >
-        <span className="truncate">{selectedOption?.label || "Select…"}</span>
+        <span className="truncate">{selectedOption?.label || "Select Role…"}</span>
         <ChevronDown
-          className={`w-3 h-3 text-[#b8a782] shrink-0 transition-transform ${
+          className={`w-3 h-3 text-[#b8ab87] shrink-0 transition-transform ${
             isOpen ? "rotate-180" : ""
           }`}
           aria-hidden="true"
@@ -141,31 +138,27 @@ function IndustrialDropdown({
       {isOpen && (
         <ul
           role="listbox"
-          aria-label={label}
-          className={`absolute left-0 right-0 top-full mt-1 z-50 max-h-40 overflow-y-auto rounded-[2px] py-0.5 ${styles.lcdListbox}`}
+          aria-label="Designation options"
+          className={`absolute left-0 right-0 top-full mt-1 z-50 rounded-[4px] py-1 ${styles.lcdPopover}`}
         >
           {options.map((opt, idx) => {
-            const isSelected = opt.value === value;
+            const isSelected = opt.code === value;
             const isFocused = idx === focusedIdx;
             return (
-              <li
-                key={opt.value || "__default"}
-                role="option"
-                aria-selected={isSelected}
-              >
+              <li key={opt.code} role="option" aria-selected={isSelected}>
                 <button
                   type="button"
                   onMouseEnter={() => setFocusedIdx(idx)}
                   onClick={() => {
-                    onChange(opt.value);
+                    onChange(opt.code);
                     setOpenMenuId(null);
                   }}
-                  className={`w-full text-left px-2 py-1.5 text-[10.5px] font-medium cursor-pointer transition-colors ${
+                  className={`w-full text-left px-2.5 py-1.5 text-[11px] cursor-pointer transition-colors ${
                     isSelected
-                      ? "bg-[#3d3120] text-[#f5e1a4] font-semibold"
+                      ? "bg-[#352c1b] text-[#f0b95b] font-semibold"
                       : isFocused
-                      ? "bg-[#24211b] text-[#e2d2a6]"
-                      : "text-[#cfc3a4] hover:bg-[#24211b]"
+                      ? "bg-[#22241a] text-[#e5d7ae]"
+                      : "text-[#cfc3a0] hover:bg-[#22241a]"
                   }`}
                 >
                   {opt.label}
@@ -179,13 +172,232 @@ function IndustrialDropdown({
   );
 }
 
-function sanitizePaste(raw: string, stateCode: string): string {
-  const cleaned = raw.trim().toUpperCase().replace(/\s+/g, "");
-  const prefix = `HHXR-${stateCode.toUpperCase()}-`;
-  if (stateCode && cleaned.startsWith(prefix)) {
-    return cleaned.slice(prefix.length);
-  }
-  return cleaned;
+function SearchableStateCombobox({
+  value,
+  states,
+  disabled,
+  openMenuId,
+  setOpenMenuId,
+  onChange,
+}: {
+  value: string;
+  states: PublicStateLockOption[];
+  disabled: boolean;
+  openMenuId: string | null;
+  setOpenMenuId: (next: string | null) => void;
+  onChange: (stateCode: string) => void;
+}) {
+  const id = "hhxr-gate-state";
+  const isOpen = openMenuId === id;
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const [query, setQuery] = useState("");
+  const [focusedIdx, setFocusedIdx] = useState(0);
+
+  const filteredStates = useMemo(
+    () => filterWorkspaceStates(states, query),
+    [states, query]
+  );
+
+  const selectedOption = useMemo(
+    () => states.find((s) => s.stateCode === value && s.stateCode !== "ALL"),
+    [states, value]
+  );
+
+  const options: LcdOption[] = useMemo(
+    () =>
+      filteredStates.map((s) => ({
+        value: s.stateCode,
+        label: `${s.stateName} (${s.stateCode})`,
+      })),
+    [filteredStates]
+  );
+
+  useEffect(() => {
+    if (!isOpen) {
+      setQuery("");
+      return;
+    }
+
+    const currentIdx = filteredStates.findIndex((s) => s.stateCode === value);
+    setFocusedIdx(currentIdx >= 0 ? currentIdx : 0);
+
+    // Auto-focus inline search input cleanly
+    const raf = requestAnimationFrame(() => {
+      inputRef.current?.focus();
+    });
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpenMenuId(null);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener("mousedown", onMouseDown);
+    };
+  }, [isOpen, setOpenMenuId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    setFocusedIdx(0);
+  }, [query]);
+
+  useEffect(() => {
+    if (!isOpen || !listRef.current) return;
+    const activeEl = listRef.current.querySelector<HTMLElement>(
+      `[data-option-idx="${focusedIdx}"]`
+    );
+    activeEl?.scrollIntoView({ block: "nearest" });
+  }, [focusedIdx, isOpen]);
+
+  const selectOption = (code: string) => {
+    onChange(code);
+    setOpenMenuId(null);
+    setQuery("");
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    e.stopPropagation();
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (options.length > 0) {
+        setFocusedIdx((i) => (i + 1) % options.length);
+      }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (options.length > 0) {
+        setFocusedIdx((i) => (i - 1 + options.length) % options.length);
+      }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const picked = options[focusedIdx];
+      if (picked) selectOption(picked.value);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      setOpenMenuId(null);
+    }
+  };
+
+  const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (disabled) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      setOpenMenuId(id);
+    } else if (e.key === "Escape" && isOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpenMenuId(null);
+    }
+  };
+
+  return (
+    <div ref={wrapRef} className="relative">
+      <div className="text-[10px] font-medium uppercase tracking-[0.12em] text-[#9b9074] mb-1 leading-none">
+        State / Scope
+      </div>
+      <button
+        id={id}
+        type="button"
+        role="combobox"
+        disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        aria-controls="hhxr-gate-state-listbox"
+        aria-label="State / Scope"
+        onClick={() => setOpenMenuId(isOpen ? null : id)}
+        onKeyDown={handleTriggerKeyDown}
+        className={`w-full h-7 px-2 rounded-[3px] flex items-center justify-between gap-1.5 text-left text-[11px] font-medium cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f0b95b] ${styles.lcdFieldTrigger}`}
+      >
+        <span className={`truncate ${selectedOption ? "" : "text-[#9b9074]"}`}>
+          {selectedOption
+            ? `${selectedOption.stateName} (${selectedOption.stateCode})`
+            : "Select State…"}
+        </span>
+        <ChevronDown
+          className={`w-3 h-3 text-[#b8ab87] shrink-0 transition-transform ${
+            isOpen ? "rotate-180" : ""
+          }`}
+          aria-hidden="true"
+        />
+      </button>
+
+      {isOpen && (
+        <div
+          className={`absolute left-0 right-0 top-full mt-1 z-50 rounded-[4px] overflow-hidden ${styles.lcdPopover}`}
+        >
+          {/* Pinned Inline Search Field */}
+          <div className="p-1.5 border-b border-[#2e291e] bg-[#10120d]">
+            <div className="relative flex items-center">
+              <Search
+                className="w-3 h-3 text-[#8a7f63] absolute left-2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                ref={inputRef}
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={handleSearchKeyDown}
+                placeholder="Search state or code..."
+                aria-label="Search state or code"
+                autoComplete="off"
+                spellCheck={false}
+                className={`w-full h-7 pl-6 pr-2 rounded-[3px] text-[10.5px] font-mono ${styles.lcdSearchInput}`}
+              />
+            </div>
+          </div>
+
+          <ul
+            id="hhxr-gate-state-listbox"
+            ref={listRef}
+            role="listbox"
+            aria-label="State options"
+            className={`max-h-[190px] overflow-y-auto py-1 ${styles.lcdScroll}`}
+          >
+            {options.length === 0 ? (
+              <li className="px-2.5 py-2 text-[10.5px] text-[#8a7f63] text-center">
+                No matching state
+              </li>
+            ) : (
+              options.map((opt, idx) => {
+                const isSelected = opt.value === value;
+                const isFocused = idx === focusedIdx;
+                return (
+                  <li
+                    key={opt.value}
+                    data-option-idx={idx}
+                    role="option"
+                    aria-selected={isSelected}
+                  >
+                    <button
+                      type="button"
+                      onMouseEnter={() => setFocusedIdx(idx)}
+                      onClick={() => selectOption(opt.value)}
+                      className={`w-full text-left px-2.5 py-1.5 text-[10.5px] cursor-pointer transition-colors ${
+                        isSelected
+                          ? "bg-[#352c1b] text-[#f0b95b] font-semibold"
+                          : isFocused
+                          ? "bg-[#22241a] text-[#e5d7ae]"
+                          : "text-[#cfc3a0] hover:bg-[#22241a]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  </li>
+                );
+              })
+            )}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function sanitizeNumericPaste(raw: string): string {
+  return raw.replace(/\D+/g, "").slice(0, 6);
 }
 
 export function DiegeticLockTerminal({
@@ -206,6 +418,7 @@ export function DiegeticLockTerminal({
   const [pressedKey, setPressedKey] = useState<string | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const backspaceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const enterBtnRef = useRef<HTMLButtonElement>(null);
 
   const isLockedOut = retryAfterSeconds > 0;
   const isBusy =
@@ -214,8 +427,20 @@ export function DiegeticLockTerminal({
     phase === "NAVIGATING" ||
     isLockedOut;
 
-  const activeStateObj = states.find((s) => s.stateCode === selectedState);
-  const slotCount = Math.min(6, Math.max(4, activeStateObj?.expectedLength || 6));
+  const isPm = isPmDesignation(selectedDesignation);
+  const roleOptions = useMemo(() => getRoleDesignations(designations), [designations]);
+
+  const activeStateObj = useMemo(
+    () =>
+      isPm
+        ? states.find((s) => s.stateCode === "ALL")
+        : states.find((s) => s.stateCode === selectedState),
+    [isPm, selectedState, states]
+  );
+
+  const expectedLength = activeStateObj?.expectedLength || 6;
+  const effectiveStateCode = isPm ? "ALL" : selectedState;
+  const hasValidScope = isPm || (Boolean(selectedState) && selectedState !== "ALL");
 
   const triggerKeyVisual = useCallback((keyId: string) => {
     setPressedKey(keyId);
@@ -224,17 +449,21 @@ export function DiegeticLockTerminal({
     }, 110);
   }, []);
 
-  const appendChar = useCallback(
-    (ch: string, keyIndex: number) => {
-      if (isBusy || passcode.length >= 24) return;
-      playKeyClick(keyIndex);
+  const appendDigit = useCallback(
+    (digit: string) => {
+      if (isBusy || !/^[0-9]$/.test(digit) || passcode.length >= expectedLength) return;
+      playKeyClick(Number.parseInt(digit, 10));
       if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
         navigator.vibrate(10);
       }
-      triggerKeyVisual(ch);
-      onChangePasscode(passcode + ch.toUpperCase());
+      triggerKeyVisual(digit);
+      const next = passcode + digit;
+      onChangePasscode(next);
+      if (next.length === expectedLength) {
+        requestAnimationFrame(() => enterBtnRef.current?.focus({ preventScroll: true }));
+      }
     },
-    [isBusy, onChangePasscode, passcode, triggerKeyVisual]
+    [expectedLength, isBusy, onChangePasscode, passcode, triggerKeyVisual]
   );
 
   const handleBackspace = useCallback(
@@ -251,16 +480,16 @@ export function DiegeticLockTerminal({
   );
 
   const handleEnter = useCallback(() => {
-    if (isBusy || !selectedState || passcode.trim().length === 0) return;
+    if (isBusy || !hasValidScope || passcode.length === 0) return;
     playKeyClick(15);
     if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
       navigator.vibrate(14);
     }
     triggerKeyVisual("ENTER");
     onSubmit();
-  }, [isBusy, onSubmit, passcode, selectedState, triggerKeyVisual]);
+  }, [hasValidScope, isBusy, onSubmit, passcode.length, triggerKeyVisual]);
 
-  // Physical keyboard sync + clipboard paste (skipped when dropdown menu is open)
+  // Global physical keyboard listener — COMPLETELY paused when either dropdown or search input is open/focused
   useEffect(() => {
     if (phase !== "LOCK_READY" && phase !== "DENIED_SHAKE") return;
 
@@ -289,27 +518,24 @@ export function DiegeticLockTerminal({
         return;
       }
 
-      if (/^[0-9]$/.test(e.key)) {
+      if (/^[0-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
-        appendChar(e.key, Number.parseInt(e.key, 10));
-        return;
-      }
-
-      if (/^[a-zA-Z-]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        e.preventDefault();
-        appendChar(e.key.toUpperCase(), e.key.charCodeAt(0));
+        appendDigit(e.key);
       }
     };
 
     const onPaste = (e: ClipboardEvent) => {
-      if (isBusy) return;
+      if (isBusy || openMenuId !== null) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+        return;
+      }
       const text = e.clipboardData?.getData("text") || "";
-      if (!text) return;
-      const sanitized = sanitizePaste(text, selectedState);
+      const sanitized = sanitizeNumericPaste(text).slice(0, expectedLength);
       if (sanitized) {
         e.preventDefault();
         playKeyClick(3);
-        onChangePasscode(sanitized.slice(0, 24));
+        onChangePasscode(sanitized);
       }
     };
 
@@ -320,25 +546,15 @@ export function DiegeticLockTerminal({
       window.removeEventListener("paste", onPaste);
     };
   }, [
-    appendChar,
+    appendDigit,
+    expectedLength,
     handleBackspace,
     handleEnter,
     isBusy,
     onChangePasscode,
     openMenuId,
     phase,
-    selectedState,
   ]);
-
-  const designationOptions: LcdOption[] = [
-    { value: "", label: "Default for State" },
-    ...designations.map((d) => ({ value: d.code, label: d.label })),
-  ];
-
-  const stateOptions: LcdOption[] = states.map((s) => ({
-    value: s.stateCode,
-    label: `${s.stateName} (${s.stateCode})`,
-  }));
 
   const ledDotColor = (() => {
     if (phase === "UNLOCKING_GATE" || phase === "NAVIGATING") {
@@ -350,18 +566,18 @@ export function DiegeticLockTerminal({
     if (phase === "DENIED_SHAKE" || isLockedOut) {
       return "bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.85)]";
     }
-    return "bg-[#f3b64c] shadow-[0_0_7px_rgba(243,182,76,0.75)]";
+    return "bg-[#f5be62] shadow-[0_0_8px_rgba(245,190,98,0.65)]";
   })();
 
-  const lcdBorderTone = (() => {
+  const lcdStatusRing = (() => {
     if (phase === "UNLOCKING_GATE" || phase === "NAVIGATING") {
-      return "ring-1 ring-emerald-500/60";
+      return "ring-1 ring-emerald-500/55";
     }
     if (phase === "DENIED_SHAKE" || isLockedOut) {
-      return "ring-1 ring-rose-500/70";
+      return "ring-1 ring-rose-500/65";
     }
     if (phase === "VERIFYING") {
-      return "ring-1 ring-sky-400/50";
+      return "ring-1 ring-sky-400/45";
     }
     return "";
   })();
@@ -375,9 +591,12 @@ export function DiegeticLockTerminal({
       ? `${errorMessage}${typeof remainingAttempts === "number" ? ` ${remainingAttempts} attempts remaining.` : ""}`
       : phase === "VERIFYING"
       ? "Verifying access code."
+      : !hasValidScope
+      ? "Select a state to unlock."
       : "";
 
-  const canSubmit = !isBusy && Boolean(selectedState) && passcode.trim().length > 0;
+  const isPinComplete = passcode.length >= expectedLength;
+  const canSubmit = !isBusy && hasValidScope && passcode.length > 0;
   const rows = [
     ["1", "2", "3"],
     ["4", "5", "6"],
@@ -387,6 +606,7 @@ export function DiegeticLockTerminal({
   return (
     <motion.div
       data-testid="diegetic-lock-terminal"
+      data-scope-code={effectiveStateCode || "NONE"}
       animate={
         phase === "DENIED_SHAKE"
           ? { x: [-8, 8, -5, 5, -2, 2, 0] }
@@ -397,92 +617,127 @@ export function DiegeticLockTerminal({
           ? { duration: 0.36, ease: "easeInOut" }
           : { duration: 0.14 }
       }
-      className={`relative w-full h-full max-w-[292px] sm:max-w-[300px] md:max-w-none rounded-[6px] p-2.5 sm:p-3 flex flex-col justify-between select-none ${styles.recessedPlate}`}
+      className={`relative w-full h-full max-w-[300px] md:max-w-none flex flex-col justify-between select-none ${styles.chassisBezel}`}
     >
-      {/* Subtle Weathered Metal Grit Grain */}
+      {/* Clipped Weathered Micro-Grain Overlay */}
       <div
         aria-hidden="true"
-        className={`pointer-events-none absolute inset-0 rounded-[6px] ${styles.metalGrain}`}
+        className={`pointer-events-none absolute inset-0 rounded-[11px] overflow-hidden ${styles.metalGrain}`}
       />
 
-      {/* 4 Tiny Corner Rivets */}
-      <span aria-hidden="true" className={`absolute top-1.5 left-1.5 ${styles.rivet}`} />
-      <span aria-hidden="true" className={`absolute top-1.5 right-1.5 ${styles.rivet}`} />
-      <span aria-hidden="true" className={`absolute bottom-1.5 left-1.5 ${styles.rivet}`} />
-      <span aria-hidden="true" className={`absolute bottom-1.5 right-1.5 ${styles.rivet}`} />
+      {/* Top 2 Recessed Fasteners */}
+      <span aria-hidden="true" className={`absolute top-[7px] left-[7px] ${styles.screw}`} />
+      <span aria-hidden="true" className={`absolute top-[7px] right-[7px] ${styles.screw}`} />
+      {/* Bottom 2 Recessed Fasteners */}
+      <span aria-hidden="true" className={`absolute bottom-[7px] left-[7px] ${styles.screw}`} />
+      <span aria-hidden="true" className={`absolute bottom-[7px] right-[7px] ${styles.screw}`} />
 
-      {/* Screen-reader live region (zero visual header clutter) */}
+      {/* Screen-reader live region */}
       <span className="sr-only" aria-live="polite">
         {screenReaderMessage}
       </span>
 
-      {/* TOP: Recessed Anti-Glare Industrial LCD (DESIGNATION on top, STATE/SCOPE below, 6 PIN dots) */}
-      <div className={`relative z-20 rounded-[3px] p-2 font-mono space-y-1.5 ${styles.lcdRecess} ${lcdBorderTone}`}>
-        <IndustrialDropdown
-          id="hhxr-gate-desig"
-          label="Designation"
-          value={selectedDesignation}
-          options={designationOptions}
-          disabled={isBusy}
-          openMenuId={openMenuId}
-          setOpenMenuId={setOpenMenuId}
-          onChange={onSelectDesignation}
-        />
-
-        <IndustrialDropdown
-          id="hhxr-gate-state"
-          label="State / Scope"
-          value={selectedState}
-          options={stateOptions}
-          disabled={isBusy}
-          openMenuId={openMenuId}
-          setOpenMenuId={setOpenMenuId}
-          onChange={onSelectState}
-        />
-
-        {/* Compact PIN Indicator Dots / Dashes */}
+      {/* TOP: Fixed-Height Anti-Glare Olive-Slate LCD Cavity */}
+      <div
+        className={`relative z-20 h-[132px] shrink-0 p-2.5 font-mono flex flex-col justify-between ${styles.lcdCavity} ${lcdStatusRing}`}
+      >
+        {/* Subtle Diagonal Protective Glass Sheen */}
         <div
-          aria-label={`Access code length ${passcode.length}`}
-          className="pt-1 pb-0.5 flex items-center justify-center gap-2"
-        >
-          {Array.from({ length: Math.max(slotCount, Math.min(8, passcode.length)) }).map(
-            (_, idx) => {
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 rounded-[6px] ${styles.lcdGlassSheen}`}
+        />
+
+        <div className="relative z-20 space-y-2">
+          <DesignationDropdown
+            value={selectedDesignation}
+            options={roleOptions}
+            disabled={isBusy}
+            openMenuId={openMenuId}
+            setOpenMenuId={setOpenMenuId}
+            onChange={(code) => {
+              setOpenMenuId(null);
+              onSelectDesignation(code);
+            }}
+          />
+
+          <AnimatePresence initial={false}>
+            {!isPm && (
+              <motion.div
+                key="state-scope-field"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: "auto" }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="overflow-visible"
+              >
+                <SearchableStateCombobox
+                  value={selectedState}
+                  states={states}
+                  disabled={isBusy}
+                  openMenuId={openMenuId}
+                  setOpenMenuId={setOpenMenuId}
+                  onChange={onSelectState}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
+        {/* Bottom-Anchored Illuminated Amber LED PIN Indicators */}
+        <div className="relative z-10 flex flex-col items-center justify-end gap-1 pt-1">
+          {!hasValidScope && !isPm && (
+            <span className="text-[8.5px] uppercase tracking-[0.1em] text-[#b39d6d] leading-none">
+              Select state first
+            </span>
+          )}
+          <div
+            aria-label={`Access code ${passcode.length} of ${expectedLength} digits`}
+            className="flex items-center justify-center gap-2.5 h-3"
+          >
+            {Array.from({ length: expectedLength }).map((_, idx) => {
               const filled = idx < passcode.length;
               return filled ? (
                 <span
                   key={idx}
                   aria-hidden="true"
-                  className={`w-2 h-2 rounded-full transition-all ${ledDotColor}`}
+                  className={`w-2.5 h-2.5 rounded-full transition-all ${ledDotColor}`}
                 />
               ) : (
                 <span
                   key={idx}
                   aria-hidden="true"
-                  className="w-2.5 h-[2px] rounded-full bg-[#5e5442]/75"
+                  className="w-3 h-[2px] rounded-full bg-[#4b4535]"
                 />
               );
-            }
-          )}
+            })}
+          </div>
         </div>
       </div>
 
-      {/* BOTTOM: Rugged Stamped-Steel 3×4 Security Door-Lock Keypad */}
-      <div className="relative z-10 mt-2 grid grid-cols-3 gap-1.5 flex-1">
+      {/* Mid-Bar Steel Divider Flange + 2 Recessed Screws */}
+      <div aria-hidden="true" className={styles.midDivider}>
+        <span className={`relative ${styles.screw}`} />
+        <span className={styles.midDividerRail} />
+        <span className={`relative ${styles.screw}`} />
+      </div>
+
+      {/* BOTTOM: Deep Recessed Gunmetal Bay with Sculpted 3×4 Stamped Push-Buttons */}
+      <div className={`relative z-10 flex-1 grid grid-cols-3 gap-2 ${styles.keypadBay}`}>
         {rows.flat().map((digit) => {
           const isDown = pressedKey === digit;
           return (
-            <div key={digit} className={styles.keyCavity}>
+            <div key={digit} className={styles.keyWell}>
               <motion.button
                 type="button"
                 disabled={isBusy}
                 aria-label={`Digit ${digit}`}
-                onPointerDown={() => appendChar(digit, Number.parseInt(digit, 10))}
-                animate={{ y: isDown ? 2 : 0 }}
+                onPointerDown={() => appendDigit(digit)}
+                animate={{ y: isDown ? 2.5 : 0 }}
                 transition={KEY_SPRING}
-                whileTap={{ y: 2 }}
-                className={`w-full h-full min-h-[38px] rounded-[3px] text-[17px] font-bold tabular-nums cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f3b64c] ${
+                whileTap={{ y: 2.5 }}
+                className={`w-full h-full min-h-[42px] rounded-[6px] text-[21px] sm:text-[23px] font-medium tracking-tight tabular-nums cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f5be62] ${
                   styles.keySteel
-                } ${isDown ? styles.keyPressed : ""}`}
+                } ${styles.keyEngraved} ${isDown ? styles.keyPressed : ""}`}
               >
                 {digit}
               </motion.button>
@@ -490,8 +745,8 @@ export function DiegeticLockTerminal({
           );
         })}
 
-        {/* Row 4: Rust-Crimson Clear/Backspace (×) | 0 | Tarnished-Bronze Enter (↵) */}
-        <div className={styles.keyCavity}>
+        {/* Row 4: Iron-Oxide Crimson × | 0 | Tarnished Antique-Brass ↵ */}
+        <div className={styles.keyWell}>
           <motion.button
             type="button"
             disabled={isBusy || passcode.length === 0}
@@ -507,48 +762,51 @@ export function DiegeticLockTerminal({
             onPointerLeave={() => {
               if (backspaceTimerRef.current) clearTimeout(backspaceTimerRef.current);
             }}
-            animate={{ y: pressedKey === "BACK" ? 2 : 0 }}
+            animate={{ y: pressedKey === "BACK" ? 2.5 : 0 }}
             transition={KEY_SPRING}
-            whileTap={{ y: 2 }}
-            className={`w-full h-full min-h-[38px] rounded-[3px] flex items-center justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-rose-400 ${
+            whileTap={{ y: 2.5 }}
+            className={`w-full h-full min-h-[42px] rounded-[6px] flex items-center justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-rose-400 ${
               styles.keyRustClear
             } ${pressedKey === "BACK" ? styles.keyPressed : ""}`}
           >
-            <X className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+            <X className="w-5 h-5 stroke-[2.25]" aria-hidden="true" />
           </motion.button>
         </div>
 
-        <div className={styles.keyCavity}>
+        <div className={styles.keyWell}>
           <motion.button
             type="button"
             disabled={isBusy}
             aria-label="Digit 0"
-            onPointerDown={() => appendChar("0", 0)}
-            animate={{ y: pressedKey === "0" ? 2 : 0 }}
+            onPointerDown={() => appendDigit("0")}
+            animate={{ y: pressedKey === "0" ? 2.5 : 0 }}
             transition={KEY_SPRING}
-            whileTap={{ y: 2 }}
-            className={`w-full h-full min-h-[38px] rounded-[3px] text-[17px] font-bold tabular-nums cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f3b64c] ${
+            whileTap={{ y: 2.5 }}
+            className={`w-full h-full min-h-[42px] rounded-[6px] text-[21px] sm:text-[23px] font-medium tracking-tight tabular-nums cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f5be62] ${
               styles.keySteel
-            } ${pressedKey === "0" ? styles.keyPressed : ""}`}
+            } ${styles.keyEngraved} ${pressedKey === "0" ? styles.keyPressed : ""}`}
           >
             0
           </motion.button>
         </div>
 
-        <div className={styles.keyCavity}>
+        <div className={styles.keyWell}>
           <motion.button
+            ref={enterBtnRef}
             type="button"
             disabled={!canSubmit}
             aria-label="Unlock gate"
             onPointerDown={handleEnter}
-            animate={{ y: pressedKey === "ENTER" ? 2 : 0 }}
+            animate={{ y: pressedKey === "ENTER" ? 2.5 : 0 }}
             transition={KEY_SPRING}
-            whileTap={{ y: 2 }}
-            className={`w-full h-full min-h-[38px] rounded-[3px] flex items-center justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-300 ${
+            whileTap={{ y: 2.5 }}
+            className={`w-full h-full min-h-[42px] rounded-[6px] flex items-center justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f5be62] ${
               styles.keyBronzeEnter
-            } ${pressedKey === "ENTER" ? styles.keyPressed : ""}`}
+            } ${isPinComplete && canSubmit ? styles.keyEnterReady : ""} ${
+              pressedKey === "ENTER" ? styles.keyPressed : ""
+            }`}
           >
-            <CornerDownLeft className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+            <CornerDownLeft className="w-5 h-5 stroke-[2.25]" aria-hidden="true" />
           </motion.button>
         </div>
       </div>

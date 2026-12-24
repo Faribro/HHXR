@@ -5,10 +5,16 @@ import { useRouter } from "next/navigation";
 import { MotionConfig, motion, useReducedMotion } from "framer-motion";
 import { RotateCcw, SkipForward, Volume2, VolumeX } from "lucide-react";
 import type {
+  AllowedDesignationCode,
   DesignationOption,
   PublicLockOptionsPayload,
   PublicStateLockOption,
 } from "@/lib/accessCodesService";
+import {
+  DEFAULT_DESIGNATION_CODE,
+  getWorkspaceStates,
+  isPmDesignation,
+} from "@/lib/lockTerminalModel";
 import {
   createInitialLockGateState,
   lockGateReducer,
@@ -26,20 +32,21 @@ import styles from "./DiegeticLockTerminal.module.css";
 const INTRO_SEEN_KEY = "hhxr_intro_seen";
 
 const FALLBACK_OPTIONS: PublicStateLockOption[] = [
-  {
-    stateCode: "MP",
-    stateName: "Madhya Pradesh",
-    accessScope: "STATE_WORKSPACE",
-    inputMode: "alphanumeric",
-    expectedLength: 6,
-  },
-  {
-    stateCode: "ALL",
-    stateName: "All States (National PM)",
-    accessScope: "PM_CONSOLIDATED",
-    inputMode: "alphanumeric",
-    expectedLength: 6,
-  },
+  { stateCode: "GA", stateName: "Goa", accessScope: "STATE_WORKSPACE", inputMode: "numeric", expectedLength: 6 },
+  { stateCode: "GJ", stateName: "Gujarat", accessScope: "STATE_WORKSPACE", inputMode: "numeric", expectedLength: 6 },
+  { stateCode: "JK", stateName: "Jammu and Kashmir", accessScope: "STATE_WORKSPACE", inputMode: "numeric", expectedLength: 6 },
+  { stateCode: "MP", stateName: "Madhya Pradesh", accessScope: "STATE_WORKSPACE", inputMode: "numeric", expectedLength: 6 },
+  { stateCode: "MH", stateName: "Maharashtra", accessScope: "STATE_WORKSPACE", inputMode: "numeric", expectedLength: 6 },
+  { stateCode: "MN", stateName: "Manipur", accessScope: "STATE_WORKSPACE", inputMode: "numeric", expectedLength: 6 },
+  { stateCode: "MZ", stateName: "Mizoram", accessScope: "STATE_WORKSPACE", inputMode: "numeric", expectedLength: 6 },
+  { stateCode: "UK", stateName: "Uttarakhand", accessScope: "STATE_WORKSPACE", inputMode: "numeric", expectedLength: 6 },
+  { stateCode: "ALL", stateName: "All States (National PM)", accessScope: "PM_CONSOLIDATED", inputMode: "numeric", expectedLength: 6 },
+];
+
+const FALLBACK_DESIGNATIONS: DesignationOption[] = [
+  { code: "PM", label: "Project Manager (PM)", defaultScope: "PM_CONSOLIDATED" },
+  { code: "SPM", label: "State Programme Manager (SPM)", defaultScope: "STATE_WORKSPACE" },
+  { code: "ME", label: "M&E Officer (ME)", defaultScope: "STATE_WORKSPACE" },
 ];
 
 export function LockupGateExperience() {
@@ -54,9 +61,10 @@ export function LockupGateExperience() {
   );
 
   const [states, setStates] = useState<PublicStateLockOption[]>(FALLBACK_OPTIONS);
-  const [designations, setDesignations] = useState<DesignationOption[]>([]);
-  const [selectedState, setSelectedState] = useState<string>("MP");
-  const [selectedDesignation, setSelectedDesignation] = useState<string>("");
+  const [designations, setDesignations] = useState<DesignationOption[]>(FALLBACK_DESIGNATIONS);
+  const [selectedDesignation, setSelectedDesignation] =
+    useState<AllowedDesignationCode>(DEFAULT_DESIGNATION_CODE);
+  const [selectedState, setSelectedState] = useState<string>("GA");
   const [passcode, setPasscode] = useState<string>("");
   const [muted, setMuted] = useState<boolean>(false);
 
@@ -84,13 +92,14 @@ export function LockupGateExperience() {
         if (!active || !data) return;
         if (Array.isArray(data.states) && data.states.length > 0) {
           setStates(data.states);
-          setSelectedState((prev) =>
-            data.states.some((s) => s.stateCode === prev)
-              ? prev
-              : data.states[0]!.stateCode
-          );
+          const workspace = getWorkspaceStates(data.states);
+          setSelectedState((prev) => {
+            if (prev === "ALL") return "ALL";
+            if (workspace.some((s) => s.stateCode === prev)) return prev;
+            return workspace[0]?.stateCode || "";
+          });
         }
-        if (Array.isArray(data.designations)) {
+        if (Array.isArray(data.designations) && data.designations.length > 0) {
           setDesignations(data.designations);
         }
       })
@@ -196,8 +205,30 @@ export function LockupGateExperience() {
     });
   }, []);
 
+  const handleSelectDesignation = useCallback(
+    (code: AllowedDesignationCode) => {
+      setSelectedDesignation(code);
+      setPasscode("");
+      if (isPmDesignation(code)) {
+        setSelectedState("ALL");
+      } else {
+        setSelectedState((prev) => {
+          if (prev && prev !== "ALL") return prev;
+          const workspace = getWorkspaceStates(states);
+          return workspace[0]?.stateCode || "";
+        });
+      }
+    },
+    [states]
+  );
+
   const handleSubmit = useCallback(async () => {
-    if (!selectedState || !passcode.trim()) return;
+    const isPm = isPmDesignation(selectedDesignation);
+    const submitStateCode = isPm ? "ALL" : selectedState;
+    if (!submitStateCode || (!isPm && submitStateCode === "ALL") || !passcode.trim()) {
+      return;
+    }
+
     dispatch({ type: "SUBMIT" });
 
     try {
@@ -205,8 +236,8 @@ export function LockupGateExperience() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          stateCode: selectedState,
-          designationCode: selectedDesignation || undefined,
+          stateCode: submitStateCode,
+          designationCode: selectedDesignation,
           passcode: passcode.trim(),
         }),
       });
@@ -244,23 +275,6 @@ export function LockupGateExperience() {
     }
   }, [passcode, selectedDesignation, selectedState]);
 
-  const handleSelectDesignation = useCallback(
-    (code: string) => {
-      setSelectedDesignation(code);
-      if (code === "PM") {
-        const allOpt = states.find((s) => s.stateCode === "ALL");
-        if (allOpt) setSelectedState(allOpt.stateCode);
-      } else if (
-        (code === "SPM" || code === "ME") &&
-        selectedState === "ALL"
-      ) {
-        const firstState = states.find((s) => s.accessScope === "STATE_WORKSPACE");
-        if (firstState) setSelectedState(firstState.stateCode);
-      }
-    },
-    [selectedState, states]
-  );
-
   const showTerminal =
     state.phase === "ZOOM_SETTLING" ||
     state.phase === "LOCK_READY" ||
@@ -275,10 +289,7 @@ export function LockupGateExperience() {
     <MotionConfig reducedMotion="user">
       <div className="relative min-h-screen w-full overflow-hidden bg-white">
         {/* Clean Swiss White Reveal Canvas Underneath the Sliding Iron Gate */}
-        <div
-          aria-hidden="true"
-          className="absolute inset-0 bg-white z-0"
-        />
+        <div aria-hidden="true" className="absolute inset-0 bg-white z-0" />
 
         {/* Sliding Iron Gate Container (Slides Cleanly Left on Unlock) */}
         <motion.div
@@ -340,7 +351,7 @@ export function LockupGateExperience() {
               />
             )}
 
-            {/* Desktop Embedded Keypad: Pinned Precisely Between the 4 Hex Bolts */}
+            {/* Desktop Embedded Keypad: Seated Cleanly Between the 4 Corner Hex Bolts */}
             {showTerminal && (
               <motion.div
                 initial={{ opacity: 0, scale: 0.96 }}

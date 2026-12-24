@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   loadAccessCodes,
   resolveSessionRole,
+  validateRoleScope,
   verifyAccessCodeAgainstRecords,
 } from "@/lib/accessCodesService";
 import {
@@ -15,7 +16,7 @@ import {
 
 const unlockBodySchema = z.object({
   stateCode: z.string().trim().min(1).max(16),
-  designationCode: z.string().trim().max(24).optional(),
+  designationCode: z.enum(["PM", "SPM", "ME"]),
   passcode: z.string().trim().min(1).max(64),
 });
 
@@ -39,16 +40,39 @@ export async function POST(req: NextRequest) {
   const parsed = unlockBodySchema.safeParse(json);
   if (!parsed.success) {
     return NextResponse.json(
-      { ok: false, error: "State and access code are required." },
+      {
+        ok: false,
+        error: "Valid designation (PM, SPM, or ME), state scope, and access code are required.",
+      },
       { status: 400 }
     );
   }
 
   const { stateCode, designationCode, passcode } = parsed.data;
   const upperState = stateCode.toUpperCase();
-  const upperDesig = (designationCode || "").toUpperCase();
+  const normalizedPasscode = passcode.replace(/\s+/g, "");
+
+  // Enforce strict role-to-scope binding before checking rate limit / hashes
+  const scopeCheck = validateRoleScope(designationCode, upperState);
+  if (!scopeCheck.ok) {
+    console.info(
+      JSON.stringify({
+        event: "hhxr_unlock_attempt",
+        timestamp: new Date().toISOString(),
+        stateCode: upperState,
+        designationCode,
+        success: false,
+        reason: scopeCheck.reason,
+      })
+    );
+    return NextResponse.json(
+      { ok: false, error: scopeCheck.message },
+      { status: 400 }
+    );
+  }
+
   const clientIp = getClientIp(req);
-  const limitKey = buildRateLimitKey(clientIp, upperState);
+  const limitKey = buildRateLimitKey(clientIp, `${designationCode}:${upperState}`);
 
   const preCheck = checkUnlockRateLimit(limitKey);
   if (!preCheck.allowed) {
@@ -57,7 +81,7 @@ export async function POST(req: NextRequest) {
         event: "hhxr_unlock_attempt",
         timestamp: new Date().toISOString(),
         stateCode: upperState,
-        designationCode: upperDesig || null,
+        designationCode,
         success: false,
         reason: "RATE_LIMITED",
       })
@@ -80,12 +104,22 @@ export async function POST(req: NextRequest) {
 
   try {
     const loaded = await loadAccessCodes();
-    let check = verifyAccessCodeAgainstRecords(loaded.records, upperState, passcode);
+    let check = verifyAccessCodeAgainstRecords(
+      loaded.records,
+      upperState,
+      normalizedPasscode,
+      designationCode
+    );
 
     // Retry once with cache bypass if the sheet code was recently rotated
     if (!check.valid && loaded.source === "sheets" && check.reason === "INVALID_CODE") {
       const fresh = await loadAccessCodes({ forceRefresh: true });
-      check = verifyAccessCodeAgainstRecords(fresh.records, upperState, passcode);
+      check = verifyAccessCodeAgainstRecords(
+        fresh.records,
+        upperState,
+        normalizedPasscode,
+        designationCode
+      );
     }
 
     if (!check.valid) {
@@ -95,7 +129,7 @@ export async function POST(req: NextRequest) {
           event: "hhxr_unlock_attempt",
           timestamp: new Date().toISOString(),
           stateCode: upperState,
-          designationCode: upperDesig || null,
+          designationCode,
           success: false,
           reason: check.reason,
         })
@@ -133,7 +167,7 @@ export async function POST(req: NextRequest) {
 
     resetUnlockRateLimit(limitKey);
 
-    const sessionMeta = resolveSessionRole(check.record, upperDesig);
+    const sessionMeta = resolveSessionRole(check.record, designationCode);
     const secret =
       process.env.NEXTAUTH_SECRET ||
       process.env.AUTH_SECRET ||
@@ -146,17 +180,17 @@ export async function POST(req: NextRequest) {
     }
 
     const tokenPayload = {
-      id: `gate-${check.record.stateCode.toLowerCase()}-${(upperDesig || sessionMeta.role).toLowerCase()}`,
+      id: `gate-${check.record.stateCode.toLowerCase()}-${designationCode.toLowerCase()}`,
       name:
         sessionMeta.role === "PM"
           ? "National Project Manager (PM)"
-          : `${check.record.stateName} (${upperDesig || sessionMeta.role})`,
-      email: `${(upperDesig || sessionMeta.role).toLowerCase()}.${check.record.stateCode.toLowerCase()}@allianceindia.org`,
+          : `${check.record.stateName} (${designationCode})`,
+      email: `${designationCode.toLowerCase()}.${check.record.stateCode.toLowerCase()}@allianceindia.org`,
       role: sessionMeta.role,
       states: sessionMeta.states,
       isApproved: true,
       accessScope: check.record.accessScope,
-      designationCode: upperDesig || sessionMeta.role,
+      designationCode,
       roleLabel: sessionMeta.roleLabel,
     };
 
@@ -180,7 +214,7 @@ export async function POST(req: NextRequest) {
         event: "hhxr_unlock_attempt",
         timestamp: new Date().toISOString(),
         stateCode: upperState,
-        designationCode: upperDesig || sessionMeta.role,
+        designationCode,
         success: true,
         reason: "GRANTED",
       })
@@ -192,7 +226,7 @@ export async function POST(req: NextRequest) {
         stateCode: check.record.stateCode,
         stateName: check.record.stateName,
         accessScope: check.record.accessScope,
-        designationCode: upperDesig || sessionMeta.role,
+        designationCode,
         roleLabel: sessionMeta.roleLabel,
         redirectUrl: sessionMeta.redirectUrl,
       },

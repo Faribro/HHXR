@@ -1,117 +1,228 @@
-/* Strictly scoped weathered forged-iron & oxidized steel door-lock terminal */
+/* Strictly scoped photorealistic weathered cast-steel & oxidized iron door-lock hardware */
 
-.recessedPlate {
+.chassisBezel {
   background:
-    radial-gradient(ellipse 80% 50% at 15% 10%, rgba(124, 58, 28, 0.28) 0%, transparent 65%),
-    radial-gradient(ellipse 70% 45% at 88% 92%, rgba(92, 42, 20, 0.34) 0%, transparent 68%),
-    linear-gradient(168deg, #2a241f 0%, #1c1815 48%, #151210 100%);
+    radial-gradient(ellipse 75% 42% at 14% 8%, rgba(122, 54, 24, 0.24) 0%, transparent 62%),
+    radial-gradient(ellipse 70% 42% at 88% 92%, rgba(122, 54, 24, 0.24) 0%, transparent 66%),
+    linear-gradient(155deg, #3c332d 0%, #27211d 38%, #1a1613 100%);
   border: 1.5px solid #0e0c0a;
+  border-radius: 11px;
+  padding: 12px 13px 14px;
   box-shadow:
-    inset 0 2px 6px rgba(0, 0, 0, 0.85),
-    inset 0 -1px 0 rgba(214, 198, 175, 0.14),
-    0 1px 0 rgba(255, 255, 255, 0.06);
+    inset 1.5px 1.5px 0 rgba(232, 212, 186, 0.16),
+    inset -1.5px -2px 3px rgba(0, 0, 0, 0.82),
+    0 10px 22px rgba(0, 0, 0, 0.78),
+    0 2px 5px rgba(0, 0, 0, 0.9);
 }
 
 .metalGrain {
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.6'/%3E%3C/svg%3E");
   mix-blend-mode: overlay;
-  opacity: 0.24;
+  opacity: 0.18;
 }
 
-.rivet {
-  width: 6px;
-  height: 6px;
+.screw {
+  width: 8px;
+  height: 8px;
   border-radius: 9999px;
-  background: radial-gradient(circle at 35% 32%, #8b7b6b 0%, #3a322c 55%, #161310 100%);
-  border: 0.5px solid #0a0908;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  background: radial-gradient(circle at 32% 30%, #9b8c79 0%, #443b33 52%, #181411 100%);
+  border: 1px solid #0d0b09;
+  box-shadow:
+    0 0 0 1.5px rgba(118, 52, 22, 0.35),
+    inset 0 1px 0 rgba(242, 228, 206, 0.28);
 }
 
-.lcdRecess {
-  background:
-    repeating-linear-gradient(
-      180deg,
-      rgba(226, 210, 166, 0.025) 0 1px,
-      transparent 1px 3px
-    ),
-    linear-gradient(180deg, #121310 0%, #0e0f0c 100%);
-  border: 1.5px solid #0b0a08;
+.screw::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 5px;
+  height: 1px;
+  background: rgba(12, 10, 8, 0.88);
+  transform: translate(-50%, -50%) rotate(-32deg);
+}
+
+.midDivider {
+  position: relative;
+  height: 10px;
+  margin: 0 -2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.midDividerRail {
+  flex: 1;
+  height: 2px;
+  margin: 0 5px;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.8) 0%, rgba(226, 208, 182, 0.15) 100%);
+}
+
+/* Fixed-height recessed anti-glare olive-slate LCD cavity */
+.lcdCavity {
+  position: relative;
+  border-radius: 6px;
+  background: radial-gradient(ellipse at 26% 20%, #26291f 0%, #151711 62%, #0c0d09 100%);
   box-shadow:
-    inset 0 2px 7px rgba(0, 0, 0, 0.9),
-    0 1px 0 rgba(214, 198, 175, 0.12);
+    inset 0 4px 10px rgba(0, 0, 0, 0.92),
+    inset 0 0 0 1.5px #0b0b09,
+    0 1px 0 rgba(225, 208, 184, 0.1);
+}
+
+.lcdGlassSheen {
+  background: linear-gradient(
+    128deg,
+    rgba(255, 248, 232, 0.055) 0%,
+    rgba(255, 248, 232, 0.015) 38%,
+    transparent 42%
+  );
 }
 
 .lcdFieldTrigger {
-  background: linear-gradient(180deg, #1c1b16 0%, #151410 100%);
-  border: 1px solid #3a3328;
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.65);
+  background: linear-gradient(180deg, #1d2017 0%, #171912 100%);
+  border: 1px solid #3e3829;
+  color: #e5d7ae;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.65);
 }
 
 .lcdFieldTrigger:hover:not(:disabled) {
-  border-color: #6b5b43;
+  border-color: #6b5e42;
 }
 
-.lcdListbox {
-  background: #14130f;
-  border: 1px solid #4a4031;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.8);
+.lcdPopover {
+  background: #141610;
+  border: 1px solid #3d3627;
+  box-shadow:
+    0 12px 26px rgba(0, 0, 0, 0.88),
+    inset 0 1px 0 rgba(229, 215, 174, 0.08);
 }
 
-.keyCavity {
-  background:
-    radial-gradient(circle at 50% 90%, rgba(124, 58, 28, 0.2) 0%, transparent 72%),
-    #0b0a08;
-  border-radius: 4px;
-  padding: 2px 2px 4px 2px;
-  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.92);
+.lcdSearchInput {
+  background: #0e100b;
+  border: 1px solid #3d3627;
+  color: #e5d7ae;
+}
+
+.lcdSearchInput::placeholder {
+  color: #7c735c;
+}
+
+.lcdSearchInput:focus {
+  outline: none;
+  border-color: #d7a64d;
+  box-shadow: 0 0 0 1px rgba(215, 166, 77, 0.35);
+}
+
+.lcdScroll {
+  scrollbar-width: thin;
+  scrollbar-color: #4a4230 #10120d;
+}
+
+.lcdScroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.lcdScroll::-webkit-scrollbar-track {
+  background: #10120d;
+}
+
+.lcdScroll::-webkit-scrollbar-thumb {
+  background: #4a4230;
+  border-radius: 9999px;
+}
+
+/* Deep recessed gunmetal keypad bay */
+.keypadBay {
+  background: #0d0c0b;
+  border-radius: 7px;
+  padding: 9px;
+  box-shadow:
+    inset 0 4px 10px rgba(0, 0, 0, 0.95),
+    0 1px 0 rgba(225, 208, 184, 0.1);
+}
+
+.keyWell {
+  background: #070606;
+  border-radius: 6px;
+  padding: 1.5px 1.5px 4px;
+}
+
+.keyEngraved {
+  text-shadow:
+    0 -1px 0 rgba(0, 0, 0, 0.85),
+    0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .keySteel {
-  background: linear-gradient(165deg, #3a3531 0%, #262320 55%, #181614 100%);
-  border: 1px solid #0e0d0b;
-  color: #dfd6c7;
+  background: linear-gradient(160deg, #433f3b 0%, #2d2a27 48%, #1d1b19 100%);
+  border: 1px solid #12100e;
+  color: #ded8cc;
   box-shadow:
-    inset 1px 1px 0 rgba(255, 244, 224, 0.16),
-    inset -1px -1px 0 rgba(0, 0, 0, 0.45),
-    0 2.5px 0 #0d0c0a;
+    inset 1px 1px 0 rgba(236, 224, 206, 0.22),
+    inset -1px -1.5px 2px rgba(0, 0, 0, 0.72),
+    0 3.5px 0 #11100e,
+    0 5px 8px rgba(0, 0, 0, 0.85);
 }
 
 .keySteel:hover:not(:disabled) {
-  background: linear-gradient(165deg, #433d38 0%, #2d2925 55%, #1d1a18 100%);
+  background: linear-gradient(160deg, #4b4642 0%, #34302c 48%, #22201d 100%);
 }
 
 .keyRustClear {
-  background: linear-gradient(165deg, #5a2a23 0%, #3d1b16 58%, #26100d 100%);
-  border: 1px solid #1b0b08;
-  color: #edd7cf;
+  background: linear-gradient(160deg, #622b24 0%, #441c17 52%, #2c110e 100%);
+  border: 1px solid #1c0a08;
+  color: #edd8d0;
   box-shadow:
-    inset 1px 1px 0 rgba(255, 200, 180, 0.18),
-    inset -1px -1px 0 rgba(0, 0, 0, 0.5),
-    0 2.5px 0 #140806;
+    inset 1px 1px 0 rgba(235, 165, 145, 0.22),
+    inset -1px -1.5px 2px rgba(0, 0, 0, 0.74),
+    0 3.5px 0 #1a0907,
+    0 5px 8px rgba(0, 0, 0, 0.85);
 }
 
 .keyRustClear:hover:not(:disabled) {
-  background: linear-gradient(165deg, #69322a 0%, #48211b 58%, #2d130f 100%);
+  background: linear-gradient(160deg, #70322a 0%, #4f211b 52%, #341410 100%);
 }
 
 .keyBronzeEnter {
-  background: linear-gradient(165deg, #6e5838 0%, #4d3d26 58%, #302617 100%);
-  border: 1px solid #21190e;
-  color: #f3e6c6;
+  background: linear-gradient(160deg, #7a5e3c 0%, #574128 52%, #3b2b1a 100%);
+  border: 1px solid #22190f;
+  color: #f4e6c7;
   box-shadow:
-    inset 1px 1px 0 rgba(255, 232, 184, 0.25),
-    inset -1px -1px 0 rgba(0, 0, 0, 0.5),
-    0 2.5px 0 #161008;
+    inset 1px 1px 0 rgba(248, 222, 175, 0.26),
+    inset -1px -1.5px 2px rgba(0, 0, 0, 0.72),
+    0 3.5px 0 #1f160c,
+    0 5px 8px rgba(0, 0, 0, 0.85);
 }
 
 .keyBronzeEnter:hover:not(:disabled) {
-  background: linear-gradient(165deg, #7e6641 0%, #59472c 58%, #392d1b 100%);
+  background: linear-gradient(160deg, #886943 0%, #634a2e 52%, #44321e 100%);
+}
+
+.keyEnterReady {
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 234, 190, 0.38),
+    0 0 10px rgba(245, 190, 98, 0.35),
+    0 3.5px 0 #1f160c,
+    0 5px 8px rgba(0, 0, 0, 0.85);
+  animation: bronzePulse 1.8s ease-in-out infinite;
+}
+
+@keyframes bronzePulse {
+  0%,
+  100% {
+    filter: brightness(1);
+  }
+  50% {
+    filter: brightness(1.12);
+  }
 }
 
 .keyPressed {
   box-shadow:
-    inset 0 1px 3px rgba(0, 0, 0, 0.65),
-    0 0 0 #0d0c0a;
+    inset 0 2px 3px rgba(0, 0, 0, 0.72),
+    0 1px 0 #11100e;
 }
 
 /* Fallback Ken Burns zoom if video stalls or autoplay is blocked */
@@ -131,19 +242,19 @@
 
 /* Foreground vertical iron bar gate overlay used during unlock slide */
 .ironGatePattern {
-  background-image:
-    repeating-linear-gradient(
-      90deg,
-      #111317 0px,
-      #1f242c 6px,
-      #0c0e11 12px,
-      transparent 12px,
-      transparent 56px
-    );
+  background-image: repeating-linear-gradient(
+    90deg,
+    #111317 0px,
+    #1f242c 6px,
+    #0c0e11 12px,
+    transparent 12px,
+    transparent 56px
+  );
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .kenBurnsFallback {
+  .kenBurnsFallback,
+  .keyEnterReady {
     animation: none !important;
     transform: none !important;
   }

@@ -42,6 +42,12 @@ export default withAuth(
     return NextResponse.next();
   },
   {
+    secret:
+      process.env.NEXTAUTH_SECRET ||
+      process.env.AUTH_SECRET ||
+      (process.env.NODE_ENV === "production"
+        ? undefined
+        : "dev-only-hhxr-secret-change-in-production"),
     callbacks: {
       authorized: ({ req, token }) => {
         const { pathname } = req.nextUrl;
