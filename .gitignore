@@ -22,6 +22,7 @@ build/
 .hhxr-auth-dev.json
 .hhxr-auth-dev.json.tmp
 .apps-script-backups/
+.clasp.json
 *.db
 *.db-*
 *.sqlite
