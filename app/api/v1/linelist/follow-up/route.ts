@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { z } from "zod";
-import { authOptions, canAccessState, canWriteFollowUp } from "@/lib/auth";
+import { authOptions } from "@/lib/auth";
+import { evaluateAuthorizedScope } from "@/lib/auth/authorization";
 import { updateFollowUpRow } from "@/lib/sheetsEngine";
 
 const followUpSchema = z.object({
@@ -40,13 +41,14 @@ const followUpSchema = z.object({
 export async function PATCH(req: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user) {
-      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-    }
-    if (!canWriteFollowUp(session.user.role)) {
+    const roleCheck = evaluateAuthorizedScope(session, {
+      requiredRole: ["SPM", "ME"],
+      requireWrite: true,
+    });
+    if (!roleCheck.ok) {
       return NextResponse.json(
-        { error: "Only SPM and M&E officers can write back follow-up updates." },
-        { status: 403 }
+        { error: roleCheck.message, code: roleCheck.code },
+        { status: roleCheck.status }
       );
     }
 
@@ -59,16 +61,21 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
-    if (!canAccessState(session.user.role, session.user.states, parsed.data.stateCode)) {
+    const scopeCheck = evaluateAuthorizedScope(session, {
+      requiredRole: ["SPM", "ME"],
+      state: parsed.data.stateCode,
+      requireWrite: true,
+    });
+    if (!scopeCheck.ok) {
       return NextResponse.json(
-        { error: `Access denied for state '${parsed.data.stateCode}'.` },
-        { status: 403 }
+        { error: scopeCheck.message, code: scopeCheck.code },
+        { status: scopeCheck.status }
       );
     }
 
     const result = await updateFollowUpRow(
       parsed.data,
-      session.user.email || session.user.name || "spm-user"
+      session!.user.email || session!.user.name || "spm-user"
     );
 
     return NextResponse.json(result);

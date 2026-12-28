@@ -1,4 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { evaluateAuthorizedScope } from "@/lib/auth/authorization";
 import { getEngineDiagnostics, getStateMonths } from "@/lib/sheetsEngine";
 
 export async function GET(
@@ -8,6 +11,14 @@ export async function GET(
   const t0 = performance.now();
   try {
     const { stateCode } = await context.params;
+    const session = await getServerSession(authOptions);
+    const authCheck = evaluateAuthorizedScope(session, { state: stateCode });
+    if (!authCheck.ok) {
+      return NextResponse.json(
+        { error: authCheck.message, code: authCheck.code },
+        { status: authCheck.status }
+      );
+    }
     const yearParam = Number(req.nextUrl.searchParams.get("year") || "2026");
     const year = Number.isFinite(yearParam) && yearParam >= 2020 && yearParam <= 2035
       ? yearParam

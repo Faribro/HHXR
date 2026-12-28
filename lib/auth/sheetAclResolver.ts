@@ -562,8 +562,9 @@ async function fetchSheetPermissionsWithRetry(
       const pType = String(perm.type || "").trim().toLowerCase();
       if (pType === "domain" || pType === "anyone" || pType === "group") {
         if (!broadWarningLogged) {
+          const safeRole = normalizeDriveRole(perm.role);
           deps.logger.warn(
-            `[HHXR_ACL] Non-user permission (${pType}) detected on sheet; ignored for OTP login.`
+            `[HHXR_ACL_DRIFT] Broad link-sharing detected (${pType}:${safeRole}); ignored for OTP login.`
           );
           broadWarningLogged = true;
         }

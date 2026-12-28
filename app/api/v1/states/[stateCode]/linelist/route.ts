@@ -1,4 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { evaluateAuthorizedScope } from "@/lib/auth/authorization";
 import { getDailyLinelist } from "@/lib/sheetsEngine";
 
 export async function GET(
@@ -7,6 +10,14 @@ export async function GET(
 ) {
   try {
     const { stateCode } = await context.params;
+    const session = await getServerSession(authOptions);
+    const authCheck = evaluateAuthorizedScope(session, { state: stateCode });
+    if (!authCheck.ok) {
+      return NextResponse.json(
+        { error: authCheck.message, code: authCheck.code },
+        { status: authCheck.status }
+      );
+    }
     const date = req.nextUrl.searchParams.get("date") || "";
     const month = req.nextUrl.searchParams.get("month") || date.slice(0, 7) || "2026-02";
 

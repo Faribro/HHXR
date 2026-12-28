@@ -135,10 +135,44 @@ export const authOptions: NextAuthOptions = {
     },
     async session({ session, token }) {
       if (session.user) {
+        const userExt = session.user as typeof session.user & {
+          canWriteSheets?: boolean;
+          accessTier?: string;
+          sheetAAccess?: string;
+          sheetBAccess?: string;
+          allowedSheetIds?: string[];
+          aclFingerprint?: string;
+        };
+        const tokExt = token as typeof token & {
+          canWriteSheets?: boolean;
+          accessTier?: string;
+          sheetAAccess?: string;
+          sheetBAccess?: string;
+          allowedSheetIds?: string[];
+          aclFingerprint?: string;
+        };
         session.user.id = String(token.id || "");
         session.user.role = (token.role || "PM") as HhxrRole;
         session.user.states = Array.isArray(token.states) ? token.states : ["*"];
         session.user.isApproved = Boolean(token.isApproved);
+        if (typeof tokExt.canWriteSheets === "boolean") {
+          userExt.canWriteSheets = tokExt.canWriteSheets;
+        }
+        if (typeof tokExt.accessTier === "string") {
+          userExt.accessTier = tokExt.accessTier;
+        }
+        if (typeof tokExt.sheetAAccess === "string") {
+          userExt.sheetAAccess = tokExt.sheetAAccess;
+        }
+        if (typeof tokExt.sheetBAccess === "string") {
+          userExt.sheetBAccess = tokExt.sheetBAccess;
+        }
+        if (Array.isArray(tokExt.allowedSheetIds)) {
+          userExt.allowedSheetIds = tokExt.allowedSheetIds;
+        }
+        if (typeof tokExt.aclFingerprint === "string") {
+          userExt.aclFingerprint = tokExt.aclFingerprint;
+        }
       }
       return session;
     },

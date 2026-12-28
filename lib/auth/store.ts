@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { FirestoreAuthStore } from "./firestoreStore.ts";
 import type {
   AuthStore,
   OtpChallengeRecord,
@@ -192,7 +193,9 @@ const g = globalThis as unknown as { __HHXR_AUTH_STORE__?: AuthStore };
 
 export function getAuthStore(): AuthStore {
   if (!g.__HHXR_AUTH_STORE__) {
-    g.__HHXR_AUTH_STORE__ = new LocalAuthStore();
+    const driver = (process.env.AUTH_STORE_DRIVER || "memory").trim().toLowerCase();
+    g.__HHXR_AUTH_STORE__ =
+      driver === "firestore" ? new FirestoreAuthStore() : new LocalAuthStore();
   }
   return g.__HHXR_AUTH_STORE__;
 }
