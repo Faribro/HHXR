@@ -137,7 +137,7 @@ function DesignationDropdown({
         onKeyDown={handleKeyDown}
         className={`w-full h-6 px-2 rounded-[3px] flex items-center justify-between gap-1.5 text-left text-[10.5px] font-medium cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f0b95b] ${styles.lcdFieldTrigger}`}
       >
-        <span className="truncate">{selectedOption?.label || "Select Role…"}</span>
+        <span className="truncate">{selectedOption?.label || "Select designation"}</span>
         <ChevronDown
           className={`w-3 h-3 text-[#b8ab87] shrink-0 transition-transform ${
             isOpen ? "rotate-180" : ""
@@ -319,7 +319,7 @@ function SearchableStateCombobox({
         <span className={`truncate ${selectedOption ? "" : "text-[#9b9074]"}`}>
           {selectedOption
             ? `${selectedOption.stateName} (${selectedOption.stateCode})`
-            : "Select State…"}
+            : "Select state / scope"}
         </span>
         <ChevronDown
           className={`w-3 h-3 text-[#b8ab87] shrink-0 transition-transform ${
@@ -445,8 +445,8 @@ function AuthorizedEditorDropdown({
     : editors.length === 0
     ? error
       ? "ACL lookup unavailable"
-      : "No editors found"
-    : "Select authorized email…";
+      : "Select authorized editor"
+    : "Select authorized editor";
 
   return (
     <div ref={wrapRef} className="relative">

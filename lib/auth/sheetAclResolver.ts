@@ -629,23 +629,84 @@ export async function resolveEditorAcls(
 ): Promise<AclFetchResult> {
   if (designation === "PM") {
     const pmSheetId = (deps?.getPmSheetId ?? defaultPmSheetId)();
-    if (!pmSheetId) {
+    const allowlistSet = getPmAllowlist(deps?.pmAllowlistEmails);
+
+    if (!pmSheetId && (!allowlistSet || allowlistSet.size === 0)) {
       throw new AclResolverError("PM master sheet ID is not configured.", {
-        errorCode: "PM_SHEET_MISSING",
+        errorCode: "PM_SHEET_UNCONFIGURED",
         httpStatus: 503,
       });
     }
-    const { roles, fetchedAtMs } = await getSheetRolesCached(pmSheetId, deps, options);
-    const acls = evaluateDualSheetCoincidence({
-      designation: "PM",
-      state: null,
-      sheetAId: pmSheetId,
-      sheetBId: null,
-      rolesA: roles,
-      rolesB: new Map(),
-      pmAllowlist: getPmAllowlist(deps?.pmAllowlistEmails),
-      fetchedAtMs,
-    });
+
+    let acls: ResolvedEditorAcl[] = [];
+    let fetchedAtMs = (deps?.nowMs ?? (() => Date.now()))();
+
+    if (pmSheetId) {
+      try {
+        const res = await getSheetRolesCached(pmSheetId, deps, options);
+        fetchedAtMs = res.fetchedAtMs;
+        acls = evaluateDualSheetCoincidence({
+          designation: "PM",
+          state: null,
+          sheetAId: pmSheetId,
+          sheetBId: null,
+          rolesA: res.roles,
+          rolesB: new Map(),
+          pmAllowlist: allowlistSet,
+          fetchedAtMs,
+        });
+      } catch (err) {
+        if (allowlistSet && allowlistSet.size > 0) {
+          (deps?.logger ?? console).warn(
+            "[HHXR_ACL] PM sheet ACL unreadable by runtime identity; falling back to AUTH_PM_ALLOWLIST_EMAILS."
+          );
+        } else if (err instanceof AclResolverError) {
+          throw new AclResolverError(
+            "PM sheet is not accessible to the runtime service account and AUTH_PM_ALLOWLIST_EMAILS is unset.",
+            {
+              errorCode: "PM_ACL_EMPTY",
+              httpStatus: 503,
+              retryable: false,
+            }
+          );
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    // Ensure any explicitly configured AUTH_PM_ALLOWLIST_EMAILS are present
+    if (allowlistSet && allowlistSet.size > 0) {
+      const existingEmails = new Set(acls.map((a) => a.email));
+      for (const email of [...allowlistSet].sort()) {
+        if (isExcludedServiceAccountEmail(email) || existingEmails.has(email)) continue;
+        acls.push({
+          email,
+          designation: "PM",
+          state: null,
+          rolesOnSheetA: "owner",
+          rolesOnSheetB: "none",
+          accessTier: "EDITOR",
+          canWriteSheets: true,
+          reconciled: true,
+          coincidenceStatus: "RECONCILED_EDITOR",
+          allowedSheetIds: pmSheetId ? [pmSheetId] : [],
+          aclFetchedAtMs: fetchedAtMs,
+        });
+      }
+    }
+
+    if (acls.length === 0) {
+      throw new AclResolverError(
+        "No authorized PM editors found. Share the PM sheet with the runtime service account or configure AUTH_PM_ALLOWLIST_EMAILS.",
+        {
+          errorCode: "PM_ACL_EMPTY",
+          httpStatus: 503,
+          retryable: false,
+        }
+      );
+    }
+
     return {
       designation: "PM",
       state: null,

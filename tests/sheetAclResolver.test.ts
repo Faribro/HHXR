@@ -287,3 +287,37 @@ test("resolveEditorAcls handles GJ dual-sheet lookup, missing manifest, and upst
       err.httpStatus === 503
   );
 });
+
+test("resolveEditorAcls for PM falls back to AUTH_PM_ALLOWLIST_EMAILS on 404 and fails closed with PM_ACL_EMPTY when unset", async () => {
+  clearSheetAclCache();
+
+  // Drive returns 404 (runtime SA not shared on PM sheet), allowlist configured -> returns reconciled PM editor
+  const okRes = await resolveEditorAcls("PM", null, {
+    getPmSheetId: () => "pm-sheet-id",
+    pmAllowlistEmails: ["faridsayyed1010@gmail.com"],
+    fetchFn: async () => new Response("not found", { status: 404 }),
+    getToken: async () => "fake",
+    sleepMs: async () => {},
+  });
+  assert.equal(okRes.acls.length, 1);
+  assert.equal(okRes.acls[0].email, "faridsayyed1010@gmail.com");
+  assert.equal(okRes.acls[0].reconciled, true);
+  assert.equal(okRes.acls[0].coincidenceStatus, "RECONCILED_EDITOR");
+
+  // Drive returns 404 and allowlist empty -> fails closed with PM_ACL_EMPTY (503)
+  clearSheetAclCache();
+  await assert.rejects(
+    () =>
+      resolveEditorAcls("PM", null, {
+        getPmSheetId: () => "pm-sheet-id",
+        pmAllowlistEmails: [],
+        fetchFn: async () => new Response("not found", { status: 404 }),
+        getToken: async () => "fake",
+        sleepMs: async () => {},
+      }),
+    (err: unknown) =>
+      err instanceof AclResolverError &&
+      err.errorCode === "PM_ACL_EMPTY" &&
+      err.httpStatus === 503
+  );
+});
