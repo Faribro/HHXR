@@ -76,12 +76,41 @@ test("evaluateDualSheetCoincidence supports editor/viewer tiers, drift fail-clos
   assert.equal(viewer.accessTier, "VIEWER");
   assert.equal(viewer.canWriteSheets, false);
 
-  // Missing on Sheet B -> fail-closed
+  // Missing on Sheet B -> fail-closed when requireDualSheet/strict mode enabled
   const onlyA = acls.find((a) => a.email === "only-a@allianceindia.org");
   assert.ok(onlyA);
   assert.equal(onlyA.reconciled, false);
   assert.equal(onlyA.coincidenceStatus, "MISSING_ON_SHEET_B");
+  assert.equal(onlyA.sheetAAccess, "EDITOR");
+  assert.equal(onlyA.sheetBAccess, "NONE");
   assert.equal(onlyA.canWriteSheets, false);
+
+  // Pass 39 default: EITHER Sheet A OR Sheet B user is OTP-eligible with scoped allowedSheetIds & drift warning
+  const singleSheetAllowed = evaluateDualSheetCoincidence({
+    designation: "SPM",
+    state: "JK",
+    sheetAId: "jk-a",
+    sheetBId: "jk-b",
+    rolesA: new Map<string, DriveNormalizedRole>([
+      ["anilrawat11021982@gmail.com", "writer"],
+      ["laxman.bhandari27@gmail.com", "writer"],
+    ]),
+    rolesB: new Map<string, DriveNormalizedRole>([
+      ["soubhagyachakrabarty@gmail.com", "writer"],
+    ]),
+    fetchedAtMs: 1000,
+    requireDualSheet: false,
+  });
+  assert.equal(singleSheetAllowed.length, 3);
+  assert.equal(singleSheetAllowed.every((a) => a.reconciled), true);
+  assert.deepEqual(
+    singleSheetAllowed.find((a) => a.email === "anilrawat11021982@gmail.com")?.allowedSheetIds,
+    ["jk-a"]
+  );
+  assert.deepEqual(
+    singleSheetAllowed.find((a) => a.email === "soubhagyachakrabarty@gmail.com")?.allowedSheetIds,
+    ["jk-b"]
+  );
 
   // Reader on Sheet A + Writer on Sheet B -> RECONCILED_VIEWER (at least viewer on both, not editor on both)
   const onlyB = acls.find((a) => a.email === "only-b@allianceindia.org");

@@ -24,6 +24,8 @@ export interface ResolvedEditorAcl {
   state: string | null;
   rolesOnSheetA: DriveNormalizedRole;
   rolesOnSheetB: DriveNormalizedRole;
+  sheetAAccess: AccessTier;
+  sheetBAccess: AccessTier;
   accessTier: AccessTier;
   canWriteSheets: boolean;
   reconciled: boolean;
@@ -40,6 +42,8 @@ export interface EditorDropdownOption {
   displayEmail: string;
   rolesOnSheetA: DriveNormalizedRole;
   rolesOnSheetB: DriveNormalizedRole;
+  sheetAAccess: AccessTier;
+  sheetBAccess: AccessTier;
   accessTier: AccessTier;
   canWriteSheets: boolean;
   reconciled: boolean;
@@ -91,6 +95,8 @@ export interface OtpVerifyResponse {
     designation: Designation;
     state: string | null;
     verifiedEmail: string;
+    sheetAAccess: AccessTier;
+    sheetBAccess: AccessTier;
     accessTier: AccessTier;
     canWriteSheets: boolean;
     allowedSheetCount: number;

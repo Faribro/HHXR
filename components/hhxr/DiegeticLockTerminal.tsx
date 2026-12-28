@@ -474,14 +474,21 @@ function AuthorizedEditorDropdown({
         className={`w-full h-6 px-2 rounded-[3px] flex items-center justify-between gap-1.5 text-left text-[10px] font-medium cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f0b95b] ${styles.lcdFieldTrigger}`}
       >
         <span className="inline-flex items-center gap-1.5 min-w-0">
-          {selected && selected.reconciled && selected.accessTier === "EDITOR" && (
+          {selected && selected.reconciled && !selected.warningMessage && selected.accessTier === "EDITOR" && (
             <CheckCircle2 className="w-2.5 h-2.5 text-emerald-400 shrink-0" aria-hidden="true" />
           )}
-          {selected && selected.reconciled && selected.accessTier === "VIEWER" && (
+          {selected && selected.reconciled && Boolean(selected.warningMessage) && (
+            <AlertTriangle className="w-2.5 h-2.5 text-amber-400 shrink-0" aria-hidden="true" />
+          )}
+          {selected && selected.reconciled && !selected.warningMessage && selected.accessTier === "VIEWER" && (
             <Eye className="w-2.5 h-2.5 text-sky-300 shrink-0" aria-hidden="true" />
           )}
           <span
-            title={selected?.displayEmail || undefined}
+            title={
+              selected?.warningMessage
+                ? `${selected.displayEmail} (${selected.warningMessage})`
+                : selected?.displayEmail || undefined
+            }
             className={`truncate ${selected ? "" : "text-[#9b9074]"}`}
           >
             {triggerLabel}
@@ -538,7 +545,12 @@ function AuthorizedEditorDropdown({
                       >
                         {opt.displayEmail}
                       </span>
-                      {opt.reconciled && opt.accessTier === "EDITOR" ? (
+                      {opt.reconciled && opt.warningMessage ? (
+                        <span className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 bg-amber-950/70 border border-amber-400/40 text-[7.5px] font-bold uppercase text-amber-300 shrink-0">
+                          <AlertTriangle className="w-2 h-2" aria-hidden="true" />
+                          {opt.sheetAAccess === "NONE" ? "B Only" : "A Only"}
+                        </span>
+                      ) : opt.reconciled && opt.accessTier === "EDITOR" ? (
                         <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" aria-hidden="true" />
                       ) : opt.reconciled && opt.accessTier === "VIEWER" ? (
                         <span className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 bg-sky-950/70 border border-sky-400/40 text-[7.5px] font-bold uppercase text-sky-300 shrink-0">

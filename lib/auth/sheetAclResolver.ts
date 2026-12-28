@@ -292,6 +292,18 @@ function getPmAllowlist(override?: string[]): Set<string> | null {
  * Evaluates normalized Drive roles for Sheet A (SPM/Linelist) & Sheet B (M&E/Tracker),
  * or PM master sheet for `PM`. Excludes pure non-editors.
  */
+function roleToAccessTier(role: DriveNormalizedRole): AccessTier {
+  if (isEditorRole(role)) return "EDITOR";
+  if (isViewerRole(role)) return "VIEWER";
+  return "NONE";
+}
+
+/**
+ * Dual-Sheet ACL Coincidence Matrix.
+ * Pass 39: By default, explicit user access (Editor or Viewer) on EITHER Sheet A
+ * OR Sheet B is OTP-eligible while surfacing a drift warning and scoping `allowedSheetIds`
+ * strictly to accessible sheets. Set `AUTH_REQUIRE_DUAL_SHEET_ACL=true` for strict both-sheet mode.
+ */
 export function evaluateDualSheetCoincidence(params: {
   designation: Designation;
   state: string | null;
@@ -301,6 +313,7 @@ export function evaluateDualSheetCoincidence(params: {
   rolesB: Map<string, DriveNormalizedRole>;
   pmAllowlist?: Set<string> | null;
   allowPartialOtp?: boolean;
+  requireDualSheet?: boolean;
   fetchedAtMs: number;
 }): ResolvedEditorAcl[] {
   const {
@@ -313,8 +326,12 @@ export function evaluateDualSheetCoincidence(params: {
     pmAllowlist,
     fetchedAtMs,
   } = params;
-  const allowPartialOtp =
-    params.allowPartialOtp ?? process.env.AUTH_ALLOW_PARTIAL_ACL_OTP === "true";
+  // Strict both-sheet fail-closed mode when explicitly enabled via env/param
+  const requireDualSheet =
+    params.requireDualSheet ??
+    (params.allowPartialOtp !== undefined
+      ? !params.allowPartialOtp
+      : process.env.AUTH_REQUIRE_DUAL_SHEET_ACL === "true");
 
   const emails = new Set<string>([...rolesA.keys(), ...rolesB.keys()]);
   const results: ResolvedEditorAcl[] = [];
@@ -324,15 +341,16 @@ export function evaluateDualSheetCoincidence(params: {
 
     const roleA = rolesA.get(email) ?? "none";
     const roleB = designation === "PM" ? "none" : rolesB.get(email) ?? "none";
-    const isEdA = isEditorRole(roleA);
-    const isEdB = isEditorRole(roleB);
-    const isViewA = isEdA || isViewerRole(roleA);
-    const isViewB = isEdB || isViewerRole(roleB);
+    const sheetAAccess = roleToAccessTier(roleA);
+    const sheetBAccess = designation === "PM" ? "NONE" : roleToAccessTier(roleB);
+    const isEdA = sheetAAccess === "EDITOR";
+    const isEdB = sheetBAccess === "EDITOR";
+    const isViewA = sheetAAccess !== "NONE";
+    const isViewB = sheetBAccess !== "NONE";
 
     if (designation === "PM") {
       if (!isViewA) continue;
       const allowlisted = !pmAllowlist || pmAllowlist.has(email);
-      const accessTier: AccessTier = isEdA ? "EDITOR" : "VIEWER";
       const coincidenceStatus: CoincidenceStatus = !allowlisted
         ? "MISSING_ON_PM_SHEET"
         : isEdA
@@ -344,7 +362,9 @@ export function evaluateDualSheetCoincidence(params: {
         state: null,
         rolesOnSheetA: roleA,
         rolesOnSheetB: "none",
-        accessTier,
+        sheetAAccess,
+        sheetBAccess: "NONE",
+        accessTier: sheetAAccess,
         canWriteSheets: allowlisted && isEdA,
         reconciled: allowlisted,
         coincidenceStatus,
@@ -354,7 +374,7 @@ export function evaluateDualSheetCoincidence(params: {
       continue;
     }
 
-    // SPM / M&E dual-sheet check: must have at least viewer role on one sheet
+    // SPM / M&E: must have at least viewer role on Sheet A OR Sheet B
     if (!isViewA && !isViewB) continue;
 
     if (isEdA && isEdB) {
@@ -364,6 +384,8 @@ export function evaluateDualSheetCoincidence(params: {
         state,
         rolesOnSheetA: roleA,
         rolesOnSheetB: roleB,
+        sheetAAccess,
+        sheetBAccess,
         accessTier: "EDITOR",
         canWriteSheets: true,
         reconciled: true,
@@ -381,7 +403,9 @@ export function evaluateDualSheetCoincidence(params: {
         state,
         rolesOnSheetA: roleA,
         rolesOnSheetB: roleB,
-        accessTier: "VIEWER",
+        sheetAAccess,
+        sheetBAccess,
+        accessTier: isEdA || isEdB ? "VIEWER" : "VIEWER",
         canWriteSheets: false,
         reconciled: true,
         coincidenceStatus: "RECONCILED_VIEWER",
@@ -391,21 +415,28 @@ export function evaluateDualSheetCoincidence(params: {
       continue;
     }
 
-    // Present on only ONE sheet (drift partial)
+    // Present on only ONE sheet (drift partial): OTP-eligible by default unless strict dual-sheet enabled
     const missingSide: CoincidenceStatus = !isViewA
       ? "MISSING_ON_SHEET_A"
       : "MISSING_ON_SHEET_B";
+    const eligible = !requireDualSheet;
+    const accessibleIds: string[] = [];
+    if (isViewA) accessibleIds.push(sheetAId);
+    if (isViewB && sheetBId) accessibleIds.push(sheetBId);
+
     results.push({
       email,
       designation,
       state,
       rolesOnSheetA: roleA,
       rolesOnSheetB: roleB,
+      sheetAAccess,
+      sheetBAccess,
       accessTier: isEdA || isEdB ? "EDITOR" : "VIEWER",
-      canWriteSheets: false,
-      reconciled: allowPartialOtp,
-      coincidenceStatus: allowPartialOtp ? "DRIFT_PARTIAL" : missingSide,
-      allowedSheetIds: allowPartialOtp && sheetBId ? [sheetAId, sheetBId] : [],
+      canWriteSheets: eligible && (isEdA || isEdB),
+      reconciled: eligible,
+      coincidenceStatus: missingSide,
+      allowedSheetIds: eligible ? accessibleIds : [],
       aclFetchedAtMs: fetchedAtMs,
     });
   }
@@ -419,13 +450,13 @@ export function buildCoincidenceWarning(acl: ResolvedEditorAcl): string | null {
     case "RECONCILED_VIEWER":
       return null;
     case "DRIFT_PARTIAL":
-      return acl.rolesOnSheetA === "none"
-        ? "Partial access: missing grant on Sheet A."
-        : "Partial access: missing grant on Sheet B.";
+      return acl.sheetAAccess === "NONE"
+        ? "Sheet B only — missing access on Sheet A"
+        : "Sheet A only — missing access on Sheet B";
     case "MISSING_ON_SHEET_A":
-      return "Missing access on SPM / Linelist sheet (Sheet A).";
+      return "Sheet B only — missing access on Sheet A";
     case "MISSING_ON_SHEET_B":
-      return "Missing access on M&E / Tracker sheet (Sheet B).";
+      return "Sheet A only — missing access on Sheet B";
     case "MISSING_ON_PM_SHEET":
       return "Not authorized for National PM scope.";
   }
@@ -449,6 +480,8 @@ export function toEditorDropdownOptions(
       displayEmail: formatDisplayEmail(acl.email),
       rolesOnSheetA: acl.rolesOnSheetA,
       rolesOnSheetB: acl.rolesOnSheetB,
+      sheetAAccess: acl.sheetAAccess,
+      sheetBAccess: acl.sheetBAccess,
       accessTier: acl.accessTier,
       canWriteSheets: acl.canWriteSheets,
       reconciled: acl.reconciled,
@@ -686,6 +719,8 @@ export async function resolveEditorAcls(
           state: null,
           rolesOnSheetA: "owner",
           rolesOnSheetB: "none",
+          sheetAAccess: "EDITOR",
+          sheetBAccess: "NONE",
           accessTier: "EDITOR",
           canWriteSheets: true,
           reconciled: true,
