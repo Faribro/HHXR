@@ -2,12 +2,13 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ChevronDown, CornerDownLeft, Search, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronDown, CornerDownLeft, Eye, Mail, Search, X } from "lucide-react";
 import type {
   AllowedDesignationCode,
   DesignationOption,
   PublicStateLockOption,
 } from "@/lib/accessCodesService";
+import type { EditorDropdownOption } from "@/lib/auth/types";
 import {
   filterWorkspaceStates,
   getRoleDesignations,
@@ -26,12 +27,22 @@ interface DiegeticLockTerminalProps {
   designations: DesignationOption[];
   selectedState: string;
   selectedDesignation: AllowedDesignationCode;
+  editors: EditorDropdownOption[];
+  editorsLoading: boolean;
+  editorsError: string | null;
+  selectedSelectorToken: string;
+  otpChallengeId: string | null;
+  otpSending: boolean;
+  otpResendSec: number;
   passcode: string;
   errorMessage: string | null;
   remainingAttempts: number | null;
   retryAfterSeconds: number;
   onSelectState: (code: string) => void;
   onSelectDesignation: (code: AllowedDesignationCode) => void;
+  onSelectEditor: (selectorToken: string) => void;
+  onSendOtp: () => void;
+  onOpenSignup: () => void;
   onChangePasscode: (value: string) => void;
   onSubmit: () => void;
 }
@@ -112,7 +123,7 @@ function DesignationDropdown({
 
   return (
     <div ref={wrapRef} className="relative">
-      <div className="text-[10px] font-medium uppercase tracking-[0.12em] text-[#9b9074] mb-1 leading-none">
+      <div className="text-[9.5px] font-medium uppercase tracking-[0.12em] text-[#9b9074] mb-0.5 leading-none">
         Designation
       </div>
       <button
@@ -124,7 +135,7 @@ function DesignationDropdown({
         aria-label="Designation"
         onClick={() => setOpenMenuId(isOpen ? null : id)}
         onKeyDown={handleKeyDown}
-        className={`w-full h-7 px-2 rounded-[3px] flex items-center justify-between gap-1.5 text-left text-[11px] font-medium cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f0b95b] ${styles.lcdFieldTrigger}`}
+        className={`w-full h-6 px-2 rounded-[3px] flex items-center justify-between gap-1.5 text-left text-[10.5px] font-medium cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f0b95b] ${styles.lcdFieldTrigger}`}
       >
         <span className="truncate">{selectedOption?.label || "Select Role…"}</span>
         <ChevronDown
@@ -153,7 +164,7 @@ function DesignationDropdown({
                     onChange(opt.code);
                     setOpenMenuId(null);
                   }}
-                  className={`w-full text-left px-2.5 py-1.5 text-[11px] cursor-pointer transition-colors ${
+                  className={`w-full text-left px-2.5 py-1.5 text-[10.5px] cursor-pointer transition-colors ${
                     isSelected
                       ? "bg-[#352c1b] text-[#f0b95b] font-semibold"
                       : isFocused
@@ -223,7 +234,6 @@ function SearchableStateCombobox({
     const currentIdx = filteredStates.findIndex((s) => s.stateCode === value);
     setFocusedIdx(currentIdx >= 0 ? currentIdx : 0);
 
-    // Auto-focus inline search input cleanly
     const raf = requestAnimationFrame(() => {
       inputRef.current?.focus();
     });
@@ -262,14 +272,10 @@ function SearchableStateCombobox({
     e.stopPropagation();
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      if (options.length > 0) {
-        setFocusedIdx((i) => (i + 1) % options.length);
-      }
+      if (options.length > 0) setFocusedIdx((i) => (i + 1) % options.length);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      if (options.length > 0) {
-        setFocusedIdx((i) => (i - 1 + options.length) % options.length);
-      }
+      if (options.length > 0) setFocusedIdx((i) => (i - 1 + options.length) % options.length);
     } else if (e.key === "Enter") {
       e.preventDefault();
       const picked = options[focusedIdx];
@@ -294,7 +300,7 @@ function SearchableStateCombobox({
 
   return (
     <div ref={wrapRef} className="relative">
-      <div className="text-[10px] font-medium uppercase tracking-[0.12em] text-[#9b9074] mb-1 leading-none">
+      <div className="text-[9.5px] font-medium uppercase tracking-[0.12em] text-[#9b9074] mb-0.5 leading-none">
         State / Scope
       </div>
       <button
@@ -308,7 +314,7 @@ function SearchableStateCombobox({
         aria-label="State / Scope"
         onClick={() => setOpenMenuId(isOpen ? null : id)}
         onKeyDown={handleTriggerKeyDown}
-        className={`w-full h-7 px-2 rounded-[3px] flex items-center justify-between gap-1.5 text-left text-[11px] font-medium cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f0b95b] ${styles.lcdFieldTrigger}`}
+        className={`w-full h-6 px-2 rounded-[3px] flex items-center justify-between gap-1.5 text-left text-[10.5px] font-medium cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f0b95b] ${styles.lcdFieldTrigger}`}
       >
         <span className={`truncate ${selectedOption ? "" : "text-[#9b9074]"}`}>
           {selectedOption
@@ -327,7 +333,6 @@ function SearchableStateCombobox({
         <div
           className={`absolute left-0 right-0 top-full mt-1 z-50 rounded-[4px] overflow-hidden ${styles.lcdPopover}`}
         >
-          {/* Pinned Inline Search Field */}
           <div className="p-1.5 border-b border-[#2e291e] bg-[#10120d]">
             <div className="relative flex items-center">
               <Search
@@ -396,6 +401,168 @@ function SearchableStateCombobox({
   );
 }
 
+function AuthorizedEditorDropdown({
+  editors,
+  loading,
+  error,
+  value,
+  disabled,
+  openMenuId,
+  setOpenMenuId,
+  onChange,
+}: {
+  editors: EditorDropdownOption[];
+  loading: boolean;
+  error: string | null;
+  value: string;
+  disabled: boolean;
+  openMenuId: string | null;
+  setOpenMenuId: (next: string | null) => void;
+  onChange: (selectorToken: string) => void;
+}) {
+  const id = "hhxr-gate-editor";
+  const isOpen = openMenuId === id;
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  const selected = editors.find((e) => e.selectorToken === value) || null;
+  const driftCount = editors.filter((e) => !e.reconciled).length;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpenMenuId(null);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    return () => document.removeEventListener("mousedown", onMouseDown);
+  }, [isOpen, setOpenMenuId]);
+
+  const triggerLabel = loading
+    ? "Checking sheet ACLs..."
+    : selected
+    ? selected.displayEmail
+    : editors.length === 0
+    ? error
+      ? "ACL lookup unavailable"
+      : "No editors found"
+    : "Select authorized email…";
+
+  return (
+    <div ref={wrapRef} className="relative">
+      <div className="flex items-center justify-between mb-0.5">
+        <span className="text-[9.5px] font-medium uppercase tracking-[0.11em] text-[#9b9074] leading-none">
+          Authorized Sheet Editor
+        </span>
+        {driftCount > 0 && !loading && (
+          <span className="text-[8.5px] uppercase tracking-[0.06em] text-amber-400 leading-none">
+            {driftCount} drift
+          </span>
+        )}
+      </div>
+
+      <button
+        id={id}
+        type="button"
+        disabled={disabled || loading}
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        aria-label="Authorized Sheet Editor"
+        onClick={() => setOpenMenuId(isOpen ? null : id)}
+        className={`w-full h-6 px-2 rounded-[3px] flex items-center justify-between gap-1.5 text-left text-[10px] font-medium cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f0b95b] ${styles.lcdFieldTrigger}`}
+      >
+        <span className="inline-flex items-center gap-1.5 min-w-0">
+          {selected && selected.reconciled && selected.accessTier === "EDITOR" && (
+            <CheckCircle2 className="w-2.5 h-2.5 text-emerald-400 shrink-0" aria-hidden="true" />
+          )}
+          {selected && selected.reconciled && selected.accessTier === "VIEWER" && (
+            <Eye className="w-2.5 h-2.5 text-sky-300 shrink-0" aria-hidden="true" />
+          )}
+          <span
+            title={selected?.displayEmail || undefined}
+            className={`truncate ${selected ? "" : "text-[#9b9074]"}`}
+          >
+            {triggerLabel}
+          </span>
+        </span>
+        <ChevronDown
+          className={`w-3 h-3 text-[#b8ab87] shrink-0 transition-transform ${
+            isOpen ? "rotate-180" : ""
+          }`}
+          aria-hidden="true"
+        />
+      </button>
+
+      {isOpen && (
+        <ul
+          role="listbox"
+          aria-label="Authorized sheet editor options"
+          className={`absolute left-0 right-0 top-full mt-1 z-50 max-h-[168px] overflow-y-auto rounded-[4px] py-1 ${styles.lcdPopover} ${styles.lcdScroll}`}
+        >
+          {editors.length === 0 ? (
+            <li className="px-2.5 py-2 text-[10px] text-[#8a7f63] text-center">
+              {error || "No eligible editors on sheet(s)"}
+            </li>
+          ) : (
+            editors.map((opt) => {
+              const isSelected = opt.selectorToken === value;
+              return (
+                <li
+                  key={opt.selectorToken}
+                  role="option"
+                  aria-selected={isSelected}
+                  aria-disabled={!opt.reconciled}
+                >
+                  <button
+                    type="button"
+                    disabled={!opt.reconciled}
+                    onClick={() => {
+                      if (!opt.reconciled) return;
+                      onChange(opt.selectorToken);
+                      setOpenMenuId(null);
+                    }}
+                    className={`w-full text-left px-2 py-1.5 text-[10px] transition-colors flex flex-col gap-0.5 ${
+                      !opt.reconciled
+                        ? "opacity-55 cursor-not-allowed text-[#a89b7e]"
+                        : isSelected
+                        ? "bg-[#352c1b] text-[#f0b95b] font-semibold cursor-pointer"
+                        : "text-[#cfc3a0] hover:bg-[#22241a] cursor-pointer"
+                    }`}
+                  >
+                    <span className="flex items-center justify-between gap-1.5">
+                      <span
+                        title={opt.displayEmail}
+                        className="truncate font-mono"
+                      >
+                        {opt.displayEmail}
+                      </span>
+                      {opt.reconciled && opt.accessTier === "EDITOR" ? (
+                        <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" aria-hidden="true" />
+                      ) : opt.reconciled && opt.accessTier === "VIEWER" ? (
+                        <span className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 bg-sky-950/70 border border-sky-400/40 text-[7.5px] font-bold uppercase text-sky-300 shrink-0">
+                          <Eye className="w-2 h-2" aria-hidden="true" />
+                          Viewer
+                        </span>
+                      ) : (
+                        <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" aria-hidden="true" />
+                      )}
+                    </span>
+                    {opt.warningMessage && (
+                      <span className="text-[8.5px] text-amber-300/90 leading-tight">
+                        {opt.warningMessage}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              );
+            })
+          )}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function sanitizeNumericPaste(raw: string): string {
   return raw.replace(/\D+/g, "").slice(0, 6);
 }
@@ -406,12 +573,22 @@ export function DiegeticLockTerminal({
   designations,
   selectedState,
   selectedDesignation,
+  editors,
+  editorsLoading,
+  editorsError,
+  selectedSelectorToken,
+  otpChallengeId,
+  otpSending,
+  otpResendSec,
   passcode,
   errorMessage,
   remainingAttempts,
   retryAfterSeconds,
   onSelectState,
   onSelectDesignation,
+  onSelectEditor,
+  onSendOtp,
+  onOpenSignup,
   onChangePasscode,
   onSubmit,
 }: DiegeticLockTerminalProps) {
@@ -430,17 +607,20 @@ export function DiegeticLockTerminal({
   const isPm = isPmDesignation(selectedDesignation);
   const roleOptions = useMemo(() => getRoleDesignations(designations), [designations]);
 
-  const activeStateObj = useMemo(
-    () =>
-      isPm
-        ? states.find((s) => s.stateCode === "ALL")
-        : states.find((s) => s.stateCode === selectedState),
-    [isPm, selectedState, states]
-  );
-
-  const expectedLength = activeStateObj?.expectedLength || 6;
+  const expectedLength = 6;
   const effectiveStateCode = isPm ? "ALL" : selectedState;
   const hasValidScope = isPm || (Boolean(selectedState) && selectedState !== "ALL");
+
+  const selectedEditor = useMemo(
+    () => editors.find((e) => e.selectorToken === selectedSelectorToken) || null,
+    [editors, selectedSelectorToken]
+  );
+
+  const canSendOtp =
+    !isBusy &&
+    !otpSending &&
+    otpResendSec <= 0 &&
+    Boolean(selectedEditor?.reconciled);
 
   const triggerKeyVisual = useCallback((keyId: string) => {
     setPressedKey(keyId);
@@ -480,16 +660,17 @@ export function DiegeticLockTerminal({
   );
 
   const handleEnter = useCallback(() => {
-    if (isBusy || !hasValidScope || passcode.length === 0) return;
+    if (isBusy || !hasValidScope || !otpChallengeId || passcode.length !== expectedLength) {
+      return;
+    }
     playKeyClick(15);
     if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
       navigator.vibrate(14);
     }
     triggerKeyVisual("ENTER");
     onSubmit();
-  }, [hasValidScope, isBusy, onSubmit, passcode.length, triggerKeyVisual]);
+  }, [expectedLength, hasValidScope, isBusy, onSubmit, otpChallengeId, passcode.length, triggerKeyVisual]);
 
-  // Global physical keyboard listener — COMPLETELY paused when either dropdown or search input is open/focused
   useEffect(() => {
     if (phase !== "LOCK_READY" && phase !== "DENIED_SHAKE") return;
 
@@ -589,19 +770,27 @@ export function DiegeticLockTerminal({
       ? `Locked for ${formatCooldownLabel(retryAfterSeconds)}.`
       : errorMessage
       ? `${errorMessage}${typeof remainingAttempts === "number" ? ` ${remainingAttempts} attempts remaining.` : ""}`
+      : editorsError
+      ? `Editor lookup error: ${editorsError}`
       : phase === "VERIFYING"
-      ? "Verifying access code."
-      : !hasValidScope
-      ? "Select a state to unlock."
+      ? "Verifying 6-digit code."
       : "";
 
   const isPinComplete = passcode.length >= expectedLength;
-  const canSubmit = !isBusy && hasValidScope && passcode.length > 0;
+  const canSubmit = !isBusy && hasValidScope && Boolean(otpChallengeId) && isPinComplete;
   const rows = [
     ["1", "2", "3"],
     ["4", "5", "6"],
     ["7", "8", "9"],
   ] as const;
+
+  const statusLine = errorMessage
+    ? errorMessage
+    : editorsError
+    ? editorsError
+    : otpChallengeId
+    ? `Enter 6-digit OTP sent to ${selectedEditor?.displayEmail || "your email"}`
+    : null;
 
   return (
     <motion.div
@@ -617,37 +806,32 @@ export function DiegeticLockTerminal({
           ? { duration: 0.36, ease: "easeInOut" }
           : { duration: 0.14 }
       }
-      className={`relative w-full h-full max-w-[300px] md:max-w-none flex flex-col justify-between select-none ${styles.chassisBezel}`}
+      className={`relative w-full h-full max-w-[310px] md:max-w-none flex flex-col justify-between select-none ${styles.chassisBezel}`}
     >
-      {/* Clipped Weathered Micro-Grain Overlay */}
       <div
         aria-hidden="true"
         className={`pointer-events-none absolute inset-0 rounded-[11px] overflow-hidden ${styles.metalGrain}`}
       />
 
-      {/* Top 2 Recessed Fasteners */}
       <span aria-hidden="true" className={`absolute top-[7px] left-[7px] ${styles.screw}`} />
       <span aria-hidden="true" className={`absolute top-[7px] right-[7px] ${styles.screw}`} />
-      {/* Bottom 2 Recessed Fasteners */}
       <span aria-hidden="true" className={`absolute bottom-[7px] left-[7px] ${styles.screw}`} />
       <span aria-hidden="true" className={`absolute bottom-[7px] right-[7px] ${styles.screw}`} />
 
-      {/* Screen-reader live region */}
       <span className="sr-only" aria-live="polite">
         {screenReaderMessage}
       </span>
 
-      {/* TOP: Fixed-Height Anti-Glare Olive-Slate LCD Cavity */}
+      {/* TOP: Anti-Glare Olive-Slate LCD Cavity */}
       <div
-        className={`relative z-20 h-[132px] shrink-0 p-2.5 font-mono flex flex-col justify-between ${styles.lcdCavity} ${lcdStatusRing}`}
+        className={`relative z-20 min-h-[188px] shrink-0 p-2.5 font-mono flex flex-col justify-between ${styles.lcdCavity} ${lcdStatusRing}`}
       >
-        {/* Subtle Diagonal Protective Glass Sheen */}
         <div
           aria-hidden="true"
           className={`pointer-events-none absolute inset-0 rounded-[6px] ${styles.lcdGlassSheen}`}
         />
 
-        <div className="relative z-20 space-y-2">
+        <div className="relative z-20 space-y-1.5">
           <DesignationDropdown
             value={selectedDesignation}
             options={roleOptions}
@@ -667,7 +851,7 @@ export function DiegeticLockTerminal({
                 initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: "auto" }}
                 exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                 className="overflow-visible"
               >
                 <SearchableStateCombobox
@@ -681,17 +865,57 @@ export function DiegeticLockTerminal({
               </motion.div>
             )}
           </AnimatePresence>
+
+          <AuthorizedEditorDropdown
+            editors={editors}
+            loading={editorsLoading}
+            error={editorsError}
+            value={selectedSelectorToken}
+            disabled={isBusy}
+            openMenuId={openMenuId}
+            setOpenMenuId={setOpenMenuId}
+            onChange={onSelectEditor}
+          />
+
+          {/* Send 6-Digit OTP / Resend Cooldown + Request Access */}
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <button
+              type="button"
+              disabled={!canSendOtp}
+              onClick={onSendOtp}
+              className="flex-1 h-6 px-2 rounded-[3px] border border-[#6b5e42] bg-[#2a2417] text-[#f0b95b] text-[9.5px] font-semibold uppercase tracking-[0.06em] inline-flex items-center justify-center gap-1 hover:bg-[#38301e] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer transition-colors"
+            >
+              <Mail className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+              {otpSending
+                ? "Sending..."
+                : otpResendSec > 0
+                ? `Resend (${otpResendSec}s)`
+                : "Send 6-Digit OTP"}
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenSignup}
+              className="h-6 px-1.5 text-[9px] uppercase tracking-[0.06em] text-[#b8ab87] underline underline-offset-2 hover:text-[#f0b95b] whitespace-nowrap cursor-pointer"
+            >
+              Request Access
+            </button>
+          </div>
         </div>
 
-        {/* Bottom-Anchored Illuminated Amber LED PIN Indicators */}
+        {/* Bottom Status + 6 Amber LED OTP Indicators */}
         <div className="relative z-10 flex flex-col items-center justify-end gap-1 pt-1">
-          {!hasValidScope && !isPm && (
-            <span className="text-[8.5px] uppercase tracking-[0.1em] text-[#b39d6d] leading-none">
-              Select state first
+          {statusLine && (
+            <span
+              className={`text-[8.5px] text-center leading-tight line-clamp-1 ${
+                errorMessage ? "text-rose-400" : editorsError ? "text-amber-300" : "text-[#c7b993]"
+              }`}
+            >
+              {statusLine}
             </span>
           )}
           <div
-            aria-label={`Access code ${passcode.length} of ${expectedLength} digits`}
+            aria-label={`Verification code ${passcode.length} of ${expectedLength} digits`}
             className="flex items-center justify-center gap-2.5 h-3"
           >
             {Array.from({ length: expectedLength }).map((_, idx) => {
@@ -714,14 +938,14 @@ export function DiegeticLockTerminal({
         </div>
       </div>
 
-      {/* Mid-Bar Steel Divider Flange + 2 Recessed Screws */}
+      {/* Mid-Bar Steel Divider Flange */}
       <div aria-hidden="true" className={styles.midDivider}>
         <span className={`relative ${styles.screw}`} />
         <span className={styles.midDividerRail} />
         <span className={`relative ${styles.screw}`} />
       </div>
 
-      {/* BOTTOM: Deep Recessed Gunmetal Bay with Sculpted 3×4 Stamped Push-Buttons */}
+      {/* BOTTOM: Deep Recessed Gunmetal 3×4 Keypad Bay */}
       <div className={`relative z-10 flex-1 grid grid-cols-3 gap-2 ${styles.keypadBay}`}>
         {rows.flat().map((digit) => {
           const isDown = pressedKey === digit;
@@ -735,7 +959,7 @@ export function DiegeticLockTerminal({
                 animate={{ y: isDown ? 2.5 : 0 }}
                 transition={KEY_SPRING}
                 whileTap={{ y: 2.5 }}
-                className={`w-full h-full min-h-[42px] rounded-[6px] text-[21px] sm:text-[23px] font-medium tracking-tight tabular-nums cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f5be62] ${
+                className={`w-full h-full min-h-[38px] rounded-[6px] text-[20px] sm:text-[22px] font-medium tracking-tight tabular-nums cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f5be62] ${
                   styles.keySteel
                 } ${styles.keyEngraved} ${isDown ? styles.keyPressed : ""}`}
               >
@@ -745,7 +969,6 @@ export function DiegeticLockTerminal({
           );
         })}
 
-        {/* Row 4: Iron-Oxide Crimson × | 0 | Tarnished Antique-Brass ↵ */}
         <div className={styles.keyWell}>
           <motion.button
             type="button"
@@ -765,7 +988,7 @@ export function DiegeticLockTerminal({
             animate={{ y: pressedKey === "BACK" ? 2.5 : 0 }}
             transition={KEY_SPRING}
             whileTap={{ y: 2.5 }}
-            className={`w-full h-full min-h-[42px] rounded-[6px] flex items-center justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-rose-400 ${
+            className={`w-full h-full min-h-[38px] rounded-[6px] flex items-center justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-rose-400 ${
               styles.keyRustClear
             } ${pressedKey === "BACK" ? styles.keyPressed : ""}`}
           >
@@ -782,7 +1005,7 @@ export function DiegeticLockTerminal({
             animate={{ y: pressedKey === "0" ? 2.5 : 0 }}
             transition={KEY_SPRING}
             whileTap={{ y: 2.5 }}
-            className={`w-full h-full min-h-[42px] rounded-[6px] text-[21px] sm:text-[23px] font-medium tracking-tight tabular-nums cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f5be62] ${
+            className={`w-full h-full min-h-[38px] rounded-[6px] text-[20px] sm:text-[22px] font-medium tracking-tight tabular-nums cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f5be62] ${
               styles.keySteel
             } ${styles.keyEngraved} ${pressedKey === "0" ? styles.keyPressed : ""}`}
           >
@@ -795,14 +1018,14 @@ export function DiegeticLockTerminal({
             ref={enterBtnRef}
             type="button"
             disabled={!canSubmit}
-            aria-label="Unlock gate"
+            aria-label="Verify OTP and unlock gate"
             onPointerDown={handleEnter}
             animate={{ y: pressedKey === "ENTER" ? 2.5 : 0 }}
             transition={KEY_SPRING}
             whileTap={{ y: 2.5 }}
-            className={`w-full h-full min-h-[42px] rounded-[6px] flex items-center justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f5be62] ${
+            className={`w-full h-full min-h-[38px] rounded-[6px] flex items-center justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f5be62] ${
               styles.keyBronzeEnter
-            } ${isPinComplete && canSubmit ? styles.keyEnterReady : ""} ${
+            } ${canSubmit ? styles.keyEnterReady : ""} ${
               pressedKey === "ENTER" ? styles.keyPressed : ""
             }`}
           >

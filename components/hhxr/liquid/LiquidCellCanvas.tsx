@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createNoise2D } from "simplex-noise";
 import { subscribeLiquidCell } from "./liquidClock";
+import { type AquariumRuntimeRef } from "../AquariumFishOverlay";
 import {
   computeStrataLayout,
   formatStageLabel,
@@ -25,6 +26,8 @@ interface LiquidCellCanvasProps {
   reserveHeaderPx?: number;
   weightMaxCap?: number;
   customLabels?: Partial<Record<LiquidStageKey, string>>;
+  aquariumRuntime?: AquariumRuntimeRef;
+  aquariumCellKey?: string;
 }
 
 interface WaveBoundary {
@@ -66,6 +69,8 @@ export function LiquidCellCanvas({
   reserveHeaderPx = 28,
   weightMaxCap = 400,
   customLabels,
+  aquariumRuntime,
+  aquariumCellKey,
 }: LiquidCellCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -405,27 +410,42 @@ export function LiquidCellCanvas({
     return subscribeLiquidCell(cellId, (timeSec, dt) => {
       renderFrame(timeSec + seed * 10, dt, true);
     });
-  }, [cellId, isVisible, layout, noise2D, pointerRef, reducedMotion, seed, size.h, size.w]);
+  }, [aquariumCellKey, aquariumRuntime, cellId, isVisible, layout, noise2D, pointerRef, reducedMotion, seed, size.h, size.w]);
 
   const isCompact = size.w > 0 && size.w < 135;
 
+  const bandsJson = useMemo(() => {
+    if (layout.strata.length === 0) return undefined;
+    return JSON.stringify(
+      layout.strata.map((s) => ({
+        layer: s.key,
+        topY: Math.round(s.topY),
+        bottomY: Math.round(s.bottomY),
+      }))
+    );
+  }, [layout.strata]);
+
   return (
-    <div ref={hostRef} className="absolute inset-0 overflow-hidden bg-white">
+    <div
+      ref={hostRef}
+      data-bands={bandsJson}
+      className="absolute inset-0 overflow-hidden bg-white"
+    >
       <canvas
         ref={canvasRef}
         aria-hidden="true"
         className="block w-full h-full pointer-events-none"
       />
 
-      {/* Optional Top Header Content (omitted on Month Cards where white header sits above) */}
+      {/* Optional Top Header Content (z-20 stays razor-sharp above submerged z-10 clownfish) */}
       {headerContent && (
-        <div className="pointer-events-none absolute top-0 left-0 right-0 z-10 px-2.5 pt-2.5">
+        <div className="pointer-events-none absolute top-0 left-0 right-0 z-20 px-2.5 pt-2.5">
           {headerContent}
         </div>
       )}
 
-      {/* Buoyant Dot-Free Text Overlay */}
-      <div className="pointer-events-none absolute inset-0 z-[5]">
+      {/* Buoyant Dot-Free Text Overlay (z-20 stays razor-sharp above submerged z-10 clownfish) */}
+      <div className="pointer-events-none absolute inset-0 z-20">
         {layout.strata.map((s, idx) => {
           const fontSize = 11 + s.weight * 1.4;
           const fontWeight = s.weight > 0.65 ? 700 : s.weight > 0.35 ? 600 : 500;

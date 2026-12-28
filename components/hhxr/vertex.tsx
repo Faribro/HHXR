@@ -18,6 +18,11 @@ import { CascadeKpiStrip, type CascadeStageFilter } from "./CascadeKpiStrip";
 import { FooterBar } from "./FooterBar";
 import { LiquidCellCanvas } from "./liquid/LiquidCellCanvas";
 import { STRATA_PALETTE, type LiquidStageKey } from "./liquid/liquidMath";
+import {
+  AquariumFishOverlay,
+  createAquariumRuntime,
+  type AquariumRuntimeRef,
+} from "./AquariumFishOverlay";
 
 interface VertexProps {
   initialData: VertexCalendarPayload;
@@ -45,7 +50,8 @@ const LEGEND_SWATCHES: Array<{ key: LiquidStageKey; label: string }> = [
 
 const STAGE_LABELS: Record<CascadeStageFilter, string> = {
   screened: "Total Screened",
-  referred: "Suspected",
+  suspected: "Suspected",
+  referred: "Referred",
   diagnosed: "Diagnosed",
   tbTx: "TB Treatment",
   artTx: "ART Initiated",
@@ -53,9 +59,10 @@ const STAGE_LABELS: Record<CascadeStageFilter, string> = {
 
 const STAGE_RING_COLORS: Record<CascadeStageFilter, string> = {
   screened: "#1E3A8A",
-  referred: "#D97706",
+  suspected: "#D97706",
+  referred: "#6D28D9",
   diagnosed: "#DC2626",
-  tbTx: "#0EA5E9",
+  tbTx: "#0284C7",
   artTx: "#16A34A",
 };
 
@@ -66,6 +73,7 @@ function dayMatchesStage(
   switch (stage) {
     case "screened":
       return d.screened > 0;
+    case "suspected":
     case "referred":
       return d.referred > 0;
     case "diagnosed":
@@ -82,6 +90,9 @@ interface ActiveLiquidDayCellProps {
   href: string;
   monthLabel: string;
   selectedStage: CascadeStageFilter | null;
+  row: number;
+  col: number;
+  aquariumRuntime: AquariumRuntimeRef;
 }
 
 function ActiveLiquidDayCell({
@@ -89,6 +100,9 @@ function ActiveLiquidDayCell({
   href,
   monthLabel,
   selectedStage,
+  row,
+  col,
+  aquariumRuntime,
 }: ActiveLiquidDayCellProps) {
   const pointerRef = useRef({ active: false, normX: 0.5, velY: 0, pulse: 0 });
   const lastYRef = useRef<number | null>(null);
@@ -168,6 +182,10 @@ function ActiveLiquidDayCell({
     <Link
       href={href}
       aria-label={ariaLabel}
+      data-aquarium-cell={d.date}
+      data-is-wet="true"
+      data-row={row}
+      data-col={col}
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
       onPointerDown={handlePointerDown}
@@ -186,6 +204,8 @@ function ActiveLiquidDayCell({
         }}
         pointerRef={pointerRef}
         headerContent={headerContent}
+        aquariumRuntime={aquariumRuntime}
+        aquariumCellKey={d.date}
       />
       {isMatched && selectedStage && (
         <span
@@ -213,6 +233,9 @@ export function VertexCalendar({
   const [selectedStage, setSelectedStage] = useState<CascadeStageFilter | null>(
     null
   );
+  const [aquariumEnabled] = useState(true);
+  const calendarGridRef = useRef<HTMLDivElement>(null);
+  const aquariumRuntimeRef = useRef(createAquariumRuntime(true));
   const effectiveStateParam = routeStateParam || data.stateCode;
 
   // Clear cascade highlight on Escape
@@ -490,7 +513,13 @@ export function VertexCalendar({
 
             {/* Collapsed 1px Black-Line Grid with Strict 1:1 Aspect-Square Cells */}
             <div className="overflow-x-auto">
-              <div className="min-w-[980px]">
+              <div ref={calendarGridRef} className="min-w-[980px] relative">
+                <AquariumFishOverlay
+                  gridRef={calendarGridRef}
+                  runtimeRef={aquariumRuntimeRef}
+                  enabled={aquariumEnabled}
+                  monthKey={data.yearMonth}
+                />
                 {/* Weekday Header Row (slim) */}
                 <div className="grid grid-cols-7 gap-px bg-[#1A1A1A] border-b-[1.5px] border-[#111111]">
                   {WEEKDAYS.map((wd) => (
@@ -505,12 +534,12 @@ export function VertexCalendar({
 
                 {/* Week Rows — every cell is a strict 1:1 square */}
                 <div className="flex flex-col gap-px bg-[#1A1A1A]">
-                  {calendarWeeks.map((week) => (
+                  {calendarWeeks.map((week, weekIdx) => (
                     <div
                       key={week.key}
                       className="grid grid-cols-7 gap-px bg-[#1A1A1A] print-avoid-break"
                     >
-                      {week.cells.map((cell) => {
+                      {week.cells.map((cell, colIdx) => {
                         if (cell.kind === "outside") {
                           return (
                             <div
@@ -540,6 +569,10 @@ export function VertexCalendar({
                               key={cell.key}
                               href={`/dashboard/${data.stateCode}/${data.yearMonth}/${d.date}`}
                               aria-label={`${data.monthLabel} ${d.day}: No activity — open daily linelist`}
+                              data-aquarium-cell={d.date}
+                              data-is-wet="false"
+                              data-row={weekIdx}
+                              data-col={colIdx}
                               className="group aspect-square w-full h-full min-w-0 relative overflow-hidden p-3 bg-white hover:bg-neutral-50 transition-colors flex items-start justify-between"
                             >
                               <span className="text-sm font-semibold text-[#111111] tabular-nums">
@@ -557,6 +590,9 @@ export function VertexCalendar({
                             href={`/dashboard/${data.stateCode}/${data.yearMonth}/${d.date}`}
                             monthLabel={data.monthLabel}
                             selectedStage={selectedStage}
+                            row={weekIdx}
+                            col={colIdx}
+                            aquariumRuntime={aquariumRuntimeRef}
                           />
                         );
                       })}

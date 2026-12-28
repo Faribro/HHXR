@@ -298,8 +298,13 @@ export function FollowUpFormClient({
 
   const effectiveStateParam = routeStateParam || state.code;
   const baseUrl = samadhaanOsBaseUrl.replace(/\/+$/, "");
-  const dcmUrl = `${baseUrl}/api/v1/files/dicom?patient_id=${encodeURIComponent(record.inmateId)}`;
-  const pdfUrl = `${baseUrl}/api/v1/files/pdf?patient_id=${encodeURIComponent(record.inmateId)}`;
+  const viewerQs = new URLSearchParams();
+  if (date) viewerQs.set("date", date);
+  if (record.prisonFacility) viewerQs.set("facility", record.prisonFacility);
+  const viewerTail = viewerQs.toString() ? `?${viewerQs.toString()}` : "";
+  const dcmUrl = `/viewer/scan/${encodeURIComponent(effectiveStateParam)}/${encodeURIComponent(record.inmateId)}${viewerTail}`;
+  const pdfUrl = `/viewer/report/${encodeURIComponent(effectiveStateParam)}/${encodeURIComponent(record.inmateId)}${viewerTail}`;
+  void baseUrl;
   const backUrl = `/dashboard/${encodeURIComponent(effectiveStateParam)}/${yearMonth}/${date}`;
 
   const updateField = <K extends keyof SpmLinelistFormValues>(

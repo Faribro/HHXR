@@ -79,3 +79,125 @@
 - [x] Upgraded `DiegeticLockTerminal.tsx` and `DiegeticLockTerminal.module.css` with PM direct-PIN mode (hides `STATE / SCOPE`, fixed-height olive-slate LCD), searchable all-states ARIA combobox with keypad listener pause, and photorealistic weathered cast-steel bezel + 6 recessed screws + sculpted `3×4` stamped metal keys.
 - [x] Localhost verification (5 quality gates + visual check on `http://localhost:3000/login`).
 - [x] Pass 24: Released to `origin/main` & Cloud Run `samadhaan-os-hhxr` with live `HHXR_ACCESS_CODES_SHEET_ID`.
+
+
+## Pass 25 (2026-12-24) — Swiss Architectural State-wise Consolidated Breakdown Table (Localhost Only)
+- [x] Added pure helpers in `lib/pmBreakdownModel.ts` (search/filter/sort, consolidated weighted totals, linkage tone, zero-PII CSV export).
+- [x] Redesigned `components/hhxr/PmConsolidatedClient.tsx` to match the Swiss Architectural reference (`1.5px` outer frame, flush segmented toolbar, full vertical column dividers + `1.5px` group dividers, inline micro-bars, Pass 17 rose-red pending cell wash, compact `PC`/`SPM & M&E`/`Linelist ↗` actions, dynamic totals footer).
+- [x] Added unit tests in `tests/pmBreakdownModel.test.ts` and wired into `package.json`.
+- [ ] Localhost visual sign-off on `http://localhost:3000/dashboard/pm` (holding push/deploy).
+
+
+## Pass 25B (2026-12-24) — Light Comic-Swiss Refinement & Single `Actions ▾` Dropdown (Localhost Only)
+- [x] Added deterministic `getStateBadgeColor` pastel palette in `lib/pmBreakdownModel.ts`.
+- [x] Upgraded `components/hhxr/PmConsolidatedClient.tsx` with `border-2` + `4px` offset ink frame, pastel group headers, inked `5px` linkage bars, coral-blush pending alert cells, warm totals footer, and single Portal `Actions ▾` dropdown (strictly `Open PC Tracker ↗` and `Open SPM & M&E Tracker ↗`; zero `Linelist`).
+- [x] Updated unit tests in `tests/pmBreakdownModel.test.ts`.
+- [ ] Localhost visual sign-off on `http://localhost:3000/dashboard/pm` (holding push/deploy).
+
+
+## Pass 26 (2026-12-24) — Light Comic-Swiss Activity Heatmap, Full `MON–SUN` Axis & IST Date-Parser Fix (Localhost Only)
+- [x] Added `normalizeClinicalDateToIST` & `normalizeClinicalDateToISTWithDiag` in `lib/dateUtils.ts`.
+- [x] Added pure UTC calendar & KPI helpers in `lib/heatmapModel.ts`.
+- [x] Updated `computeHeatmapBuckets` in `lib/clinicalMapper.ts` to emit real `screened` and `followUps` counts.
+- [x] Redesigned `components/hhxr/ConsistencyHeatmap.tsx` in Light Comic-Swiss style with all 7 `MON–SUN` labels, 4-cell pastel KPI strip, metric toggle, dynamic quartiles, Today ring, and keyboard-accessible tooltip.
+- [x] Fixed `2027 → 2026` blank-screen bug via `heatmapCacheRef` in `PmConsolidatedClient.tsx`.
+- [x] Added unit tests in `tests/heatmapModel.test.ts` and wired into `package.json`.
+- [ ] Localhost visual sign-off on `http://localhost:3000/dashboard/pm` (holding push/deploy).
+
+
+## Pass 26B (2026-12-24) — Interactive 5-Stage Cascade Funnel & Red-Shade `Follow-Ups` Heatmap (Localhost Only)
+- [x] Added per-day cascade fields (`referred`, `diagnosed`, `linked`, `pendingFollowUp`) in `types/hhxr.ts` & `lib/clinicalMapper.ts`.
+- [x] Added `computeCascadeFunnel`, `computeSqrtBarWidth`, `RED_HEATMAP_PALETTE`, `EMERALD_HEATMAP_PALETTE`, and IST label formatters in `lib/heatmapModel.ts`.
+- [x] Upgraded `components/hhxr/ConsistencyHeatmap.tsx` with 5-stage interactive Cascade Funnel, click-to-filter tile interaction + `Escape` reset, red-shade `Follow-Ups` palette, and royal cobalt `#1D4ED8` `Today` ring.
+- [x] Wired `fallbackFullYearFunnel` in `PmConsolidatedClient.tsx`.
+- [x] Updated unit tests in `tests/heatmapModel.test.ts`.
+- [ ] Localhost visual sign-off on `http://localhost:3000/dashboard/pm` (holding push/deploy).
+
+
+## Pass 27B (2026-12-24) — Real Grounded 3-Layer Railway Tracks (Localhost Only)
+- [x] Replaced crisscross X-truss lattice in `CascadeKpiStrip.tsx` & `CascadeKpiStrip.module.css` with 3-layer grounded track (gravel ballast + timber sleepers with tie-plates + twin brushed-steel rails).
+- [x] Aligned all wheels flush at `bottom: 24px` (`0px` float) with elliptical contact shadows.
+- [x] Added Pass 27B assertion in `tests/cascadeTrainModel.test.ts`.
+- [ ] Localhost visual sign-off on `http://localhost:3000/dashboard/pm` (holding push/deploy).
+
+
+## Pass 27C (2026-12-24) — 6-Car Minified Level Cascade Train (Localhost Only)
+- [x] Expanded `cascadeTrainModel.ts` & `CascadeKpiStrip.tsx` to 6 cars (`01`–`06`), inserting Royal Violet `03 Referred` (`#6D28D9`).
+- [x] Uniformly minified banner height (`<= 220px`), leveled all 6 carriage heights, kept `W/H >= 1.35` landscape proportions, preserved Pass 27B 3-layer grounded tracks.
+- [x] Updated unit tests in `tests/cascadeTrainModel.test.ts`.
+- [ ] Localhost measurement & visual sign-off (holding push/deploy).
+
+### Pass 28 — `MonthNavBar` Multi-Series Wave Scaling & Light Comic-Swiss Alignment
+- [x] Audit monthly data aggregation & wire `normalizeClinicalDateToIST` + 6-series buckets (`suspected`, `referred`) in `lib/sheetsEngine.ts` and `types/hhxr.ts`.
+- [x] Implement `buildMonthNavWavePaths` (per-series `sqrt` scaling, tiered ceilings, honest zero floor, Fritsch–Carlson splines) in `lib/monthNav.ts`.
+- [x] Upgrade `MonthNavBar.tsx` with Light Comic-Swiss frame, separated `30px` / `62px` bands, explicit inline 12-col grid, mobile horizontal scroll (`min-w-[648px]`), and unclipped comic-framed hover tooltip.
+- [x] Add Pass 28 unit tests in `tests/monthNav.test.ts` and verify `UI_HITS_RAW: 0`, `type-check`, `test` (`67/67`), `lint --quiet`.
+- [ ] Awaiting user visual sign-off on localhost before `git commit` / `git push` / Cloud Run deploy.
+
+### Pass 29 (Revised) — Submerged Water-Tinted Comic Clownfish
+- [x] Create `lib/aquariumFishPhysics.ts` (BFS wet-cell pathfinding around dry boxes, dynamic water tints, `±28°` upright pitch, bubble cap, dry-cell peering).
+- [x] Create `components/hhxr/AquariumFishOverlay.tsx` (procedural `38px` comic clownfish sprite, `source-atop` tint glaze, `ResizeObserver`/`IntersectionObserver`/`visibilitychange` controller).
+- [x] Integrate strict interior-water-clipped slice rendering inside `LiquidCellCanvas.tsx` (behind text & borders) and add `Aquarium: On/Off` toggle in `vertex.tsx`.
+- [x] Add `tests/aquariumFishPhysics.test.ts` and register in `package.json`.
+- [ ] Localhost visual sign-off (holding push/deploy).
+
+### Pass 30 — Sub-100ms SWR Backend & Clownfish Visibility Fix
+- [x] Create `lib/compiledIndex.ts` (O(1) single-pass PII-free dashboard index) and gitignore `.hhxr-cache/`.
+- [x] Upgrade `lib/sheetsEngine.ts` to `globalThis` singleton + non-blocking SWR + disk snapshot + `forceRefreshWithCooldown()`.
+- [x] Add `instrumentation.ts` boot warmup, `POST /api/sync/refresh`, `app/dashboard/loading.tsx`, and `Server-Timing` headers.
+- [x] Unify submerged (`z-10`) & airborne (`z-30`) canvases directly inside `AquariumFishOverlay.tsx` (single `rAF`, instant frame-1 paint, immune to OS reduced-motion vanish).
+- [x] Add `tests/compiledIndex.test.ts` (125k-row compile & O(1) lookup benchmark).
+- [ ] Verify live localhost latency & clownfish canvas pixels (holding push/deploy).
+
+### Pass 30D — Double-Deck Horizontal Split Inside Carriage `04`
+- [x] Replace Car `04` diagonal split SVG with horizontal double-deck TB top / HIV bottom layout (`#FDF2F8`, `#E11D48` rule, `#9D174D` left accent).
+- [x] Add explicit plain-English co-infection subset pill (`↳ <coInf> of <hivPos> have TB-HIV` / `↳ 0 TB-HIV co-infected`).
+- [x] Update `tests/cascadeTrainModel.test.ts` assertions.
+- [ ] Verify live on `/dashboard/pm` at `1440px`, `1280px`, `390px` (holding push/deploy).
+
+### Pass 29B — 360° Airborne Clownfish Leaps Over Dry White Boxes (Toggle Removed)
+- [x] Remove `Aquarium: On/Off` button from `vertex.tsx` (keep `prefers-reduced-motion` support).
+- [x] Implement `PREPARE_LEAP`, `LEAPING`, `planOmnidirectionalLeap`, `findOppositeWetCellAcrossDry`, `stepLeapState`, splash droplet & surface ripple pools in `lib/aquariumFishPhysics.ts`.
+- [x] Upgrade `AquariumFishOverlay.tsx` with dual-layer unclipped `z-30` airborne `<canvas>` (detached shadow, splash crowns, glossy untinted comic clownfish) and skip submerged double-draw during `LEAPING`.
+- [x] Expand `tests/aquariumFishPhysics.test.ts` with all 6 cardinal + diagonal leap directions across dry cell `11`, apex `arcZ`, untinted air, scale swell, pitch clamp, and tint recovery.
+- [ ] Localhost visual sign-off (holding push/deploy).
+
+### Pass 30 — Sub-100ms SWR Backend & Clownfish Visibility Fix
+- [x] Create `lib/compiledIndex.ts` (O(1) single-pass PII-free dashboard index) and gitignore `.hhxr-cache/`.
+- [x] Upgrade `lib/sheetsEngine.ts` to `globalThis` singleton + non-blocking SWR + disk snapshot + `forceRefreshWithCooldown()`.
+- [x] Add `instrumentation.ts` boot warmup, `POST /api/sync/refresh`, `app/dashboard/loading.tsx`, and `Server-Timing` headers.
+- [x] Unify submerged (`z-10`) & airborne (`z-30`) canvases directly inside `AquariumFishOverlay.tsx` (single `rAF`, instant frame-1 paint, immune to OS reduced-motion vanish).
+- [x] Add `tests/compiledIndex.test.ts` (125k-row compile & O(1) lookup benchmark).
+- [ ] Verify live localhost latency & clownfish canvas pixels (holding push/deploy).
+
+### Pass 30D — Double-Deck Horizontal Split Inside Carriage `04`
+- [x] Replace Car `04` diagonal split SVG with horizontal double-deck TB top / HIV bottom layout (`#FDF2F8`, `#E11D48` rule, `#9D174D` left accent).
+- [x] Add explicit plain-English co-infection subset pill (`↳ <coInf> of <hivPos> have TB-HIV` / `↳ 0 TB-HIV co-infected`).
+- [x] Update `tests/cascadeTrainModel.test.ts` assertions.
+- [ ] Verify live on `/dashboard/pm` at `1440px`, `1280px`, `390px` (holding push/deploy).
+
+---
+
+### Pass 31 — Integrated PM-Only `VISION` Module (`/vision` + `/api/vision/*` + Header Button)
+- **Status:** Complete (localhost verification pending sign-off; no commit/push/deploy).
+- Ported `Files_transmitter` cleanly into `HHXR/lib/vision/`, `HHXR/components/vision/` (scoped `.vision-shell` CSS in `vision.css`), `HHXR/public/vision/icons/`, `HHXR/app/vision/**`, and all 12 API routes under `HHXR/app/api/vision/**`.
+- Added pure policy helper `lib/pmSessionPolicy.ts`, server guard `lib/requirePmSession.ts`, and edge `middleware.ts` defense-in-depth (`401` unauthenticated, `403` non-PM).
+- Added PM-only `VISION` launcher button to `components/hhxr/TopHeader.tsx` (active ink state on `/vision`, zero DOM emission for `SPM`/`ME`).
+- Added `tests/visionAccess.test.ts` (`79/79` tests passing) and updated `Dockerfile` (`node:20-bookworm-slim` for `better-sqlite3`).
+
+### Pass 31B — Animated CSS Eye + `Medical Files` Header Button (No Green Dot)
+- **Status:** Complete (localhost verified; no commit/push/deploy).
+- Added pure-CSS `22px × 22px` `AnimatedVisionEye.tsx` + `AnimatedVisionEye.module.css` (`visionEyeBlink` `7.5s`, `visionEyeLook` `6s`, `visionShineLook` `6s`, hover wide-open pull, `prefers-reduced-motion` freeze).
+- Updated `TopHeader.tsx` PM-only `/vision` button label from `VISION` → **`Medical Files`** (title case, bold sans, no trailing emerald status dot).
+
+### Pass 31C & Pass 33 — Shared Drive Auth Factory, `O(1)` Delta Index & Light Comic-Swiss `/vision` UI
+- **Status:** Complete (localhost verified; no commit/push/deploy).
+- Built `lib/googleDriveAuth.ts` (4-tier credential factory supporting split SA vars, raw/base64 JSON, `authorized_user` OAuth, keyfiles, and ADC fallback) + `tests/googleDriveAuth.test.ts`.
+- Built `lib/visionDriveIndex.ts` (`globalThis.__HHXR_VISION_INDEX__` singleton, `O(1)` Maps, `applyDriveChangesDelta`, gzipped snapshot serialization) + `/api/vision/summary` and `/api/vision/browse` + `tests/visionDriveIndex.test.ts` (150k synthetic records built in `~601ms`).
+- Redesigned `/vision` outer shell, 4-col KPI strip, `MISSING FILES BREAKDOWN`, `DRIVE API TELEMETRY` (live `syncPercent` donut gauge — zero hardcoded numbers!), and `INDEXED FILES` heatmap to Light Comic-Swiss while preserving custom navy-and-gold `DriveFolderTile` and `.dcm`/`.pdf` file cards untouched.
+- Verified `UI_HITS_ALL: 0`, `type-check` exit `0`, `88/88` tests pass, `lint --quiet` exit `0`.
+
+### Pass 34, Pass 34B & Pass 35 — Flat Bulk Drive Index, Dedicated Media Viewers & 5-Stage Color-Coded Linelist
+- **Pass 34:** Upgraded `lib/visionDriveIndex.ts` to v2 (`q: "trashed = false"` sequential flat bulk scan, 4-level bottom-up `rollupFolderCounts()`, compact v2 gzipped tuple snapshot, single-flight `drive.changes.list` delta sync). Replaced recursive SQLite crawler in `lib/vision/driveIndex.ts` with a thin RAM-only adapter.
+- **Pass 34B:** Created `lib/inmateMediaResolver.ts`, auth-guarded streaming routes `/api/media/inmate/[state]/[inmateId]/{status,dcm,pdf}`, and dedicated new-tab viewers `/viewer/scan/[state]/[inmateId]` (`DicomScanViewer.tsx`) and `/viewer/report/[state]/[inmateId]`. Wired `FollowUpFormClient.tsx` and `DailyLinelistClient.tsx` to open them in separate tabs.
+- **Pass 35:** Created `lib/linelistRowTheme.ts` + `tests/linelistRowTheme.test.ts` (including TB+/HIV+ pending-ART clinical safety rule). Refined `DailyLinelistClient.tsx` to Light Comic-Swiss frame, slim `#FFF8E6` 5-color legend strip, edge-to-edge full-row status fills, and white inked `ACTIONS ▾` button.

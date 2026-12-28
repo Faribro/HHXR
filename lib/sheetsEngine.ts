@@ -1,5 +1,11 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { AVAILABLE_YEARS, resolveAdjacentDay } from "./monthNav";
+import {
+  buildCompiledDashboardIndex,
+  type CompiledDashboardIndex,
+} from "./compiledIndex";
 import type {
   DailyLinelistPayload,
   DayMilestoneBucket,
@@ -38,6 +44,7 @@ import {
   formatMonthShort,
   formatOrdinalDate,
   getDaysInMonth,
+  normalizeClinicalDateToIST,
   parseToIsoDate,
 } from "./dateUtils";
 import { buildDemoRecords, buildDemoStateManifests } from "./demoData";
@@ -78,8 +85,87 @@ interface EngineCache {
   lastError?: string;
 }
 
-let memoryCache: EngineCache | null = null;
-let inFlightSync: Promise<EngineCache> | null = null;
+export type EngineReadSource = "mem" | "snapshot" | "live";
+
+interface GlobalEngineStore {
+  memoryCache: EngineCache | null;
+  compiledIndex: CompiledDashboardIndex | null;
+  compiledExpiresAt: number;
+  lastReadSource: EngineReadSource;
+  inFlightSync: Promise<EngineCache> | null;
+  lastManualRefreshAt: number;
+  bootWarmupStarted: boolean;
+}
+
+const SOFT_TTL_MS = 3 * 60 * 1000; // 3 minutes soft SWR TTL
+const MANUAL_REFRESH_COOLDOWN_MS = 30_000;
+
+const g = globalThis as unknown as { __HHXR_ENGINE_STORE__?: GlobalEngineStore };
+if (!g.__HHXR_ENGINE_STORE__) {
+  g.__HHXR_ENGINE_STORE__ = {
+    memoryCache: null,
+    compiledIndex: null,
+    compiledExpiresAt: 0,
+    lastReadSource: "live",
+    inFlightSync: null,
+    lastManualRefreshAt: 0,
+    bootWarmupStarted: false,
+  };
+}
+const store = g.__HHXR_ENGINE_STORE__;
+
+function getCompiledSnapshotPath(): string {
+  if (process.env.NODE_ENV === "production" || process.env.K_SERVICE) {
+    return "/tmp/hhxr-compiled-index.json";
+  }
+  return path.join(process.cwd(), ".hhxr-cache", "compiled-index.json");
+}
+
+function tryLoadCompiledSnapshotFromDisk(): CompiledDashboardIndex | null {
+  try {
+    const filePath = getCompiledSnapshotPath();
+    if (!existsSync(filePath)) return null;
+    const raw = readFileSync(filePath, "utf8");
+    const parsed = JSON.parse(raw) as CompiledDashboardIndex;
+    if (parsed && parsed.version === 1 && parsed.pmByYear && parsed.calendarByKey) {
+      return parsed;
+    }
+  } catch {
+    // ignore corrupt/unreadable snapshot and rebuild cleanly
+  }
+  return null;
+}
+
+function trySaveCompiledSnapshotToDisk(index: CompiledDashboardIndex): void {
+  try {
+    const filePath = getCompiledSnapshotPath();
+    const dir = path.dirname(filePath);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    writeFileSync(filePath, JSON.stringify(index), "utf8");
+  } catch {
+    // best-effort local/tmp cache only
+  }
+}
+
+export function getEngineDiagnostics(): {
+  source: EngineReadSource;
+  totalRecords: number;
+  stateCount: number;
+  compileDurationMs: number;
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  hasWarmIndex: boolean;
+} {
+  return {
+    source: store.lastReadSource,
+    totalRecords: store.compiledIndex?.totalRecords ?? 0,
+    stateCount: store.compiledIndex?.stateCount ?? 0,
+    compileDurationMs: store.compiledIndex?.compileDurationMs ?? 0,
+    lastSyncedAt: store.compiledIndex?.lastSyncedAt ?? store.memoryCache?.lastSyncedAt ?? null,
+    lastError: store.memoryCache?.lastError ?? null,
+    hasWarmIndex: Boolean(store.compiledIndex),
+  };
+}
 
 function parseGcsUri(uri: string): { bucket: string; object: string } | null {
   const match = uri.match(/^gs:\/\/([^/]+)\/(.+)$/);
@@ -492,62 +578,112 @@ function buildDemoCache(): EngineCache {
 
 export async function syncLiveSheets(force = false): Promise<EngineCache> {
   const env = getEnvConfig();
-  if (!force && memoryCache && memoryCache.expiresAt > Date.now()) {
-    return memoryCache;
+  if (!force && store.memoryCache && store.memoryCache.expiresAt > Date.now()) {
+    return store.memoryCache;
   }
 
-  if (inFlightSync) return inFlightSync;
+  if (store.inFlightSync) return store.inFlightSync;
 
-  inFlightSync = (async () => {
+  store.inFlightSync = (async () => {
     try {
-      if (!force && !memoryCache) {
+      if (!force && !store.memoryCache) {
         const snap = await tryLoadSnapshotFromGcs();
         if (snap && snap.states.size > 0) {
-          memoryCache = snap;
+          store.memoryCache = snap;
+          const idx = buildCompiledDashboardIndex(snap.states.values(), snap.dataSource, snap.lastSyncedAt);
+          store.compiledIndex = idx;
+          store.compiledExpiresAt = Date.now() + SOFT_TTL_MS;
+          store.lastReadSource = "snapshot";
+          trySaveCompiledSnapshotToDisk(idx);
           return snap;
         }
       }
 
       const manifests = await discoverStateManifests();
       const states = new Map<string, CachedStateData>();
+      let hadStateErrors = false;
 
-      await Promise.all(
-        manifests.map(async (manifest) => {
-          try {
-            const pcData = manifest.pcTracker
-              ? await fetchAllPcTabs(manifest.pcTracker.id)
-              : null;
-            const spmData =
-              manifest.spmTracker && manifest.spmTracker.id !== manifest.pcTracker?.id
-                ? await fetchSpmLinelistTab(manifest.spmTracker.id, manifest.spmTracker.tabName)
-                : pcData;
-            states.set(
-              manifest.code.toUpperCase(),
-              joinStateSheets(manifest, pcData, spmData)
-            );
-          } catch (err) {
-            states.set(manifest.code.toUpperCase(), {
-              manifest: {
-                ...manifest,
-                status: "error",
-                error: err instanceof Error ? err.message : "Sheet sync failed",
-              },
-              records: [],
-              spmHeaderMap: new Map(),
-              spmTabName: null,
-            });
-          }
-        })
-      );
+      // Process 2 states at a time with exponential backoff retry on transient 429/5xx/timeout
+      const CONCURRENCY = 2;
+      for (let i = 0; i < manifests.length; i += CONCURRENCY) {
+        const batch = manifests.slice(i, i + CONCURRENCY);
+        await Promise.all(
+          batch.map(async (manifest) => {
+            const code = manifest.code.toUpperCase();
+            let lastErr: unknown = null;
+            for (let attempt = 0; attempt < 3; attempt++) {
+              try {
+                const pcData = manifest.pcTracker
+                  ? await fetchAllPcTabs(manifest.pcTracker.id)
+                  : null;
+                const spmData =
+                  manifest.spmTracker && manifest.spmTracker.id !== manifest.pcTracker?.id
+                    ? await fetchSpmLinelistTab(manifest.spmTracker.id, manifest.spmTracker.tabName)
+                    : pcData;
+                states.set(code, joinStateSheets(manifest, pcData, spmData));
+                lastErr = null;
+                break;
+              } catch (err) {
+                lastErr = err;
+                const msg = err instanceof Error ? err.message : String(err);
+                if (attempt < 2 && /429|5\d\d|quota|rate|timeout|ECONNRESET/i.test(msg)) {
+                  await new Promise((r) => setTimeout(r, 2000 * Math.pow(2, attempt)));
+                  continue;
+                }
+                break;
+              }
+            }
+            if (lastErr) {
+              hadStateErrors = true;
+              const errMsg = lastErr instanceof Error ? lastErr.message : "Sheet sync failed";
+              console.warn(`[HHXR_ENGINE] State ${code} sync failed (preserving prior cache if available):`, errMsg);
+              const prev = store.memoryCache?.states.get(code);
+              if (prev && prev.records.length > 0) {
+                states.set(code, {
+                  ...prev,
+                  manifest: {
+                    ...prev.manifest,
+                    status: "partial",
+                    error: errMsg,
+                  },
+                });
+              } else {
+                states.set(code, {
+                  manifest: {
+                    ...manifest,
+                    status: "error",
+                    error: errMsg,
+                  },
+                  records: [],
+                  spmHeaderMap: new Map(),
+                  spmTabName: null,
+                });
+              }
+            }
+          })
+        );
+      }
 
+      const syncedAt = new Date().toISOString();
       const next: EngineCache = {
         states,
         dataSource: "sheets",
-        lastSyncedAt: new Date().toISOString(),
-        expiresAt: Date.now() + env.sheetsCacheTtlMs,
+        lastSyncedAt: syncedAt,
+        // Wait past Google Sheets' 60s rolling quota window before retrying partial errors
+        expiresAt: Date.now() + (hadStateErrors ? 65_000 : env.sheetsCacheTtlMs),
       };
-      memoryCache = next;
-      void trySaveSnapshotToGcs(next);
+      store.memoryCache = next;
+
+      // Single-pass O(1) index build once per sync
+      const compiled = buildCompiledDashboardIndex(states.values(), "sheets", syncedAt);
+      store.compiledIndex = compiled;
+      store.compiledExpiresAt = Date.now() + (hadStateErrors ? 65_000 : SOFT_TTL_MS);
+      store.lastReadSource = "live";
+
+      if (!hadStateErrors) {
+        trySaveCompiledSnapshotToDisk(compiled);
+        void trySaveSnapshotToGcs(next);
+      }
       return next;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -556,200 +692,129 @@ export async function syncLiveSheets(force = false): Promise<EngineCache> {
       } else {
         console.warn("[HHXR_ENGINE] Local dev fallback (no GCP ADC configured):", msg);
       }
-      if (memoryCache) return { ...memoryCache, lastError: msg };
+      if (store.memoryCache) return { ...store.memoryCache, lastError: msg };
       if (process.env.NODE_ENV === "production" && process.env.HHXR_ALLOW_DEMO_FALLBACK !== "true") {
         throw new Error(`Live Google Drive/Sheets sync failed: ${msg}`);
       }
       const demo = buildDemoCache();
-      memoryCache = { ...demo, lastError: msg };
-      return memoryCache;
+      const demoIdx = buildCompiledDashboardIndex(demo.states.values(), "demo", demo.lastSyncedAt);
+      store.memoryCache = { ...demo, lastError: msg };
+      store.compiledIndex = demoIdx;
+      store.compiledExpiresAt = Date.now() + SOFT_TTL_MS;
+      store.lastReadSource = "mem";
+      return store.memoryCache;
     } finally {
-      inFlightSync = null;
+      store.inFlightSync = null;
     }
   })();
 
-  return inFlightSync;
+  return store.inFlightSync;
+}
+
+/** Fire-and-forget deduplicated background SWR refresh (never blocks user clicks). */
+export function triggerBackgroundSync(force = false): void {
+  if (store.inFlightSync) return;
+  void syncLiveSheets(force).catch((err) => {
+    console.warn("[HHXR_ENGINE] Background SWR sync failed:", err instanceof Error ? err.message : String(err));
+  });
+}
+
+/** Manual force-sync gated by >= 30s cooldown. */
+export async function forceRefreshWithCooldown(): Promise<{
+  triggered: boolean;
+  cooldownRemainingSec: number;
+  diagnostics: ReturnType<typeof getEngineDiagnostics>;
+}> {
+  const now = Date.now();
+  const elapsed = now - store.lastManualRefreshAt;
+  if (elapsed < MANUAL_REFRESH_COOLDOWN_MS) {
+    return {
+      triggered: false,
+      cooldownRemainingSec: Math.ceil((MANUAL_REFRESH_COOLDOWN_MS - elapsed) / 1000),
+      diagnostics: getEngineDiagnostics(),
+    };
+  }
+  store.lastManualRefreshAt = now;
+  await syncLiveSheets(true);
+  return {
+    triggered: true,
+    cooldownRemainingSec: 0,
+    diagnostics: getEngineDiagnostics(),
+  };
+}
+
+/** Non-blocking startup warmup hook (called safely from instrumentation.ts). */
+export function warmupEngineOnBoot(): void {
+  if (store.bootWarmupStarted) return;
+  store.bootWarmupStarted = true;
+  if (!store.compiledIndex) {
+    const snap = tryLoadCompiledSnapshotFromDisk();
+    if (snap) {
+      store.compiledIndex = snap;
+      store.compiledExpiresAt = 0; // trigger immediate background refresh while serving snapshot
+      store.lastReadSource = "snapshot";
+    }
+  }
+  triggerBackgroundSync(false);
+}
+
+/** Zero-blocking Stale-While-Revalidate O(1) index getter. */
+export async function getCompiledIndex(): Promise<CompiledDashboardIndex> {
+  if (store.compiledIndex) {
+    store.lastReadSource = store.memoryCache ? "mem" : "snapshot";
+    if (Date.now() > store.compiledExpiresAt) {
+      triggerBackgroundSync(false);
+    }
+    return store.compiledIndex;
+  }
+
+  // Fast disk/tmp snapshot load (< 10ms) before ever blocking on Google Sheets
+  const snap = tryLoadCompiledSnapshotFromDisk();
+  if (snap) {
+    store.compiledIndex = snap;
+    store.compiledExpiresAt = 0;
+    store.lastReadSource = "snapshot";
+    triggerBackgroundSync(false);
+    return snap;
+  }
+
+  // True first-ever cold boot: single-flight await
+  await syncLiveSheets(false);
+  return store.compiledIndex!;
 }
 
 export async function getEngineCache(): Promise<EngineCache> {
-  if (memoryCache && memoryCache.expiresAt > Date.now()) {
-    return memoryCache;
+  if (store.memoryCache) {
+    store.lastReadSource = "mem";
+    if (store.memoryCache.expiresAt <= Date.now()) {
+      triggerBackgroundSync(false);
+    }
+    return store.memoryCache;
   }
   return syncLiveSheets(false);
 }
 
 export async function getPmSummary(year = 2026): Promise<PmSummaryPayload> {
-  const cache = await getEngineCache();
-  const allRecords: InmateRecord[] = [];
-  const stateRows: StateSummaryRow[] = [];
-
-  for (const state of cache.states.values()) {
-    const yearFiltered = state.records.filter(
-      (r) => !r.cxrDate || r.cxrDate.startsWith(`${year}-`)
-    );
-    allRecords.push(...yearFiltered);
-    stateRows.push({
-      code: state.manifest.code,
-      name: state.manifest.name,
-      folderUrl: state.manifest.folderUrl,
-      pcTrackerUrl: state.manifest.pcTracker?.url || null,
-      spmTrackerUrl: state.manifest.spmTracker?.url || null,
-      status: state.manifest.status,
-      kpis: computeCascadeKpis(yearFiltered),
-      lastSyncedAt: state.manifest.lastSyncedAt,
-    });
-  }
-
-  stateRows.sort((a, b) => a.name.localeCompare(b.name));
-
-  return {
-    nationalKpis: computeCascadeKpis(allRecords),
-    states: stateRows,
-    heatmap: computeHeatmapBuckets(allRecords, year),
-    year,
-    availableYears: [...AVAILABLE_YEARS],
-    dataSource: cache.dataSource,
-    lastSyncedAt: cache.lastSyncedAt,
-  };
+  const index = await getCompiledIndex();
+  const cached = index.pmByYear[String(year)];
+  if (cached) return cached;
+  return index.pmByYear[String(index.availableYears[0] ?? 2026)];
 }
 
 export async function getStateMonths(
   stateCode: string,
   year = 2026
 ): Promise<StateMonthsPayload | null> {
-  const cache = await getEngineCache();
-  const state = cache.states.get(stateCode.toUpperCase());
-  if (!state) return null;
-
-  const yearRecords = state.records.filter(
-    (r) => !r.cxrDate || r.cxrDate.startsWith(`${year}-`)
-  );
-
-  const months: MonthSummaryCard[] = [];
-  for (let m = 0; m < 12; m++) {
-    const mm = String(m + 1).padStart(2, "0");
-    const yearMonth = `${year}-${mm}`;
-    const mRecords = yearRecords.filter((r) => r.cxrDate.startsWith(yearMonth));
-    months.push({
-      yearMonth,
-      label: formatMonthShort(yearMonth),
-      monthIndex: m,
-      kpis: computeCascadeKpis(mRecords),
-      hasData: mRecords.length > 0,
-    });
-  }
-
-  return {
-    stateCode: state.manifest.code,
-    stateName: state.manifest.name,
-    year,
-    availableYears: [...AVAILABLE_YEARS],
-    kpis: computeCascadeKpis(yearRecords),
-    months,
-    heatmap: computeHeatmapBuckets(yearRecords, year),
-    pcTrackerUrl: state.manifest.pcTracker?.url || null,
-    spmTrackerUrl: state.manifest.spmTracker?.url || null,
-    dataSource: cache.dataSource,
-    lastSyncedAt: cache.lastSyncedAt,
-  };
+  const index = await getCompiledIndex();
+  return index.stateMonthsByKey[`${stateCode.toUpperCase()}:${year}`] ?? null;
 }
 
 export async function getVertexCalendar(
   stateCode: string,
   yearMonth: string
 ): Promise<VertexCalendarPayload | null> {
-  const cache = await getEngineCache();
-  const state = cache.states.get(stateCode.toUpperCase());
-  if (!state) return null;
-
-  const mRecords = state.records.filter((r) => r.cxrDate.startsWith(yearMonth));
-  const daysInMonth = getDaysInMonth(yearMonth);
-  const days: DayMilestoneBucket[] = [];
-
-  for (let d = 1; d <= daysInMonth; d++) {
-    const iso = `${yearMonth}-${String(d).padStart(2, "0")}`;
-    const dayRecords = mRecords.filter((r) => r.cxrDate === iso);
-    const dk = computeCascadeKpis(dayRecords);
-    const pendingRec = dayRecords.find((r) => r.derivedStatus !== "completed");
-
-    days.push({
-      date: iso,
-      day: d,
-      label: formatOrdinalDate(iso),
-      screened: dk.screened,
-      referred: dk.referred,
-      diagnosed: dk.diagnosedTotal,
-      tbInitiated: dk.tbTreatmentInitiated,
-      artInitiated: dk.artInitiated,
-      pending: dk.pendingFollowUp,
-      highlightInmate: pendingRec
-        ? {
-            inmateId: pendingRec.inmateId,
-            patientName: pendingRec.patientName,
-            statusLabel: pendingRec.derivedStatusLabel,
-          }
-        : undefined,
-    });
-  }
-
-  const pendingActions: PendingActionItem[] = mRecords
-    .filter((r) => r.derivedStatus !== "completed")
-    .slice(0, 8)
-    .map((r) => {
-      const stepMap = {
-        referral: { label: "Pending Referral", code: "Ref" as const },
-        diagnosis: { label: "Pending Diagnosis", code: "Diag" as const },
-        tb_treatment: { label: "TB Tx Pending", code: "TB Tx" as const },
-        art_linkage: { label: "ART Pending", code: "ART" as const },
-        none: { label: "Follow-Up", code: "Ref" as const },
-      };
-      const st = stepMap[r.nextStep];
-      return {
-        inmateId: r.inmateId,
-        patientName: r.patientName,
-        prisonFacility: r.prisonFacility || state.manifest.name,
-        date: r.cxrDate,
-        stepLabel: st.label,
-        stepCode: st.code,
-      };
-    });
-
-  const yearPrefix = yearMonth.slice(0, 4);
-  const monthlySeries = Array.from({ length: 12 }, (_, idx) => {
-    const ym = `${yearPrefix}-${String(idx + 1).padStart(2, "0")}`;
-    const ymRecords = state.records.filter((r) => r.cxrDate.startsWith(ym));
-    const mk = computeCascadeKpis(ymRecords);
-    return {
-      ym,
-      screened: mk.screened,
-      referred: mk.referred,
-      diagnosed: mk.diagnosedTotal,
-      tbTx: mk.tbTreatmentInitiated,
-      artTx: mk.artInitiated,
-    };
-  });
-
-  const facilitySet = new Set(
-    mRecords
-      .map((r) => (r.prisonFacility || "").trim())
-      .filter((name) => name.length > 0)
-  );
-
-  return {
-    stateCode: state.manifest.code,
-    stateName: state.manifest.name,
-    yearMonth,
-    monthLabel: formatMonthFull(yearMonth),
-    monthShortLabel: formatMonthShort(yearMonth),
-    kpis: computeCascadeKpis(mRecords),
-    facilityCount: facilitySet.size,
-    days,
-    monthlySeries,
-    pendingActions,
-    pcTrackerUrl: state.manifest.pcTracker?.url || null,
-    spmTrackerUrl: state.manifest.spmTracker?.url || null,
-    lastSyncedAt: cache.lastSyncedAt,
-  };
+  const index = await getCompiledIndex();
+  return index.calendarByKey[`${stateCode.toUpperCase()}:${yearMonth}`] ?? null;
 }
 
 export async function getDailyLinelist(
@@ -989,6 +1054,16 @@ export async function updateFollowUpRow(
   };
 
   state.records[recordIdx] = updatedRecord;
+  // Rebuild precomputed O(1) index immediately after mutation
+  const rebuilt = buildCompiledDashboardIndex(
+    cache.states.values(),
+    cache.dataSource,
+    new Date().toISOString()
+  );
+  store.compiledIndex = rebuilt;
+  store.compiledExpiresAt = Date.now() + SOFT_TTL_MS;
+  store.lastReadSource = "mem";
+  trySaveCompiledSnapshotToDisk(rebuilt);
   void trySaveSnapshotToGcs(cache);
 
   return {

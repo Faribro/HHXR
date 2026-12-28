@@ -68,7 +68,7 @@ function safeHexEqual(a: string, b: string): boolean {
 export const ALLOWED_DESIGNATION_CODES = new Set<string>(["PM", "SPM", "ME"]);
 
 export const DEFAULT_DESIGNATIONS: DesignationOption[] = [
-  { code: "PM", label: "Project Manager (PM)", defaultScope: "PM_CONSOLIDATED" },
+  { code: "PM", label: "Program Manager (PM)", defaultScope: "PM_CONSOLIDATED" },
   { code: "SPM", label: "State Programme Manager (SPM)", defaultScope: "STATE_WORKSPACE" },
   { code: "ME", label: "M&E Officer (ME)", defaultScope: "STATE_WORKSPACE" },
 ];
@@ -98,7 +98,7 @@ export function validateRoleScope(
     return {
       ok: false,
       reason: "SCOPE_MISMATCH",
-      message: "Project Manager (PM) must authenticate against national scope (ALL).",
+      message: "Program Manager (PM) must authenticate against national scope (ALL).",
     };
   }
 
@@ -141,7 +141,10 @@ function getDevFallbackRecords(): AccessCodeRecord[] {
 
 function getAccessCodesSpreadsheetId(): string {
   const explicit = extractGoogleId(
-    process.env.HHXR_ACCESS_CODES_SHEET_ID || process.env.HHXR_PM_TRACKER_SHEET_ID
+    process.env.HHXR_ACCESS_CODES_SHEET_ID ||
+      process.env.HHXR_PM_TRACKER_SHEET_ID ||
+      process.env.PM_TRACKER_SHEET_ID ||
+      process.env.GOOGLE_SHEET_ID
   );
   if (explicit) return explicit;
   const firstMaster = (process.env.GOOGLE_MASTER_REGISTER_SHEET_IDS || "")
@@ -402,19 +405,31 @@ export function verifyAccessCodeAgainstRecords(
     return { valid: false, reason: "STATE_INACTIVE" };
   }
 
-  const targetHash =
+  const storedHash =
     record.codeHashSha256 && /^[a-fA-F0-9]{64}$/.test(record.codeHashSha256.trim())
       ? record.codeHashSha256.trim().toLowerCase()
-      : record.secretStateCode
-      ? sha256Hex(record.secretStateCode.replace(/\s+/g, "").toUpperCase())
       : "";
+  const secretHash = record.secretStateCode
+    ? sha256Hex(record.secretStateCode.replace(/\s+/g, "").toUpperCase())
+    : "";
 
-  if (!targetHash) {
+  if (!storedHash && !secretHash) {
     return { valid: false, reason: "NO_CONFIGURED_CODE" };
   }
 
   const digest = sha256Hex(normalizedCode);
-  if (safeHexEqual(digest, targetHash)) {
+
+  if (storedHash && safeHexEqual(digest, storedHash)) {
+    return { valid: true, record };
+  }
+
+  // Fallback when Secret_State_Code was rotated in Sheets without refreshing Code_Hash_SHA256
+  if (secretHash && safeHexEqual(digest, secretHash)) {
+    if (storedHash) {
+      console.warn(
+        `[HHXR_ACCESS_CODES] Code_Hash_SHA256 appears stale for state=${record.stateCode}; matched Secret_State_Code hash.`
+      );
+    }
     return { valid: true, record };
   }
 
@@ -435,7 +450,7 @@ export function resolveSessionRole(
     return {
       role: "PM",
       states: ["*"],
-      roleLabel: "PM · NATIONAL",
+      roleLabel: "PROGRAM MANAGER",
       redirectUrl: "/dashboard/pm",
     };
   }

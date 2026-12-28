@@ -47,34 +47,51 @@
   }
 }
 
-/* Iconic criss-cross steel X-truss viaduct bridge */
-.viaductBridge {
-  background-color: #02060c;
-  border-top: 2px solid #ffffff;
-  border-bottom: 2px solid #ffffff;
+/* Real 3-layer grounded railway track (ballast + timber sleepers + twin steel rails) */
+.groundedTrack {
+  background: linear-gradient(180deg, #1e293b 0%, #151e2e 42%, #0f172a 100%);
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
 }
 
-.trussLattice {
-  background-image:
-    linear-gradient(55deg, transparent 43%, #ffffff 43%, #ffffff 57%, transparent 57%),
-    linear-gradient(-55deg, transparent 43%, #ffffff 43%, #ffffff 57%, transparent 57%);
-  background-size: 12px 12px;
-  background-repeat: repeat-x;
+.frontRail {
+  background: linear-gradient(
+    180deg,
+    #e2e8f0 0%,
+    #cbd5e1 26%,
+    #475569 27%,
+    #475569 72%,
+    #1e293b 73%,
+    #1e293b 100%
+  );
+  box-shadow: 0 2px 3px rgba(0, 0, 0, 0.55);
+}
+
+.rearRail {
+  background: linear-gradient(180deg, #64748b 0%, #334155 100%);
+}
+
+.trackScrolling {
   will-change: transform;
-}
-
-.trussMoving {
-  animation: trussCrawl var(--truss-duration, 0.6s) linear infinite;
+  animation: trackCrawl var(--truss-duration, 0.58s) linear infinite;
   animation-play-state: var(--play-state, running);
 }
 
-@keyframes trussCrawl {
+@keyframes trackCrawl {
   from {
-    transform: translate3d(-12px, 0, 0);
+    transform: translate3d(-48px, 0, 0);
   }
   to {
     transform: translate3d(0, 0, 0);
   }
+}
+
+.wheelContactShadow {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(0, 0, 0, 0.72) 0%,
+    rgba(0, 0, 0, 0.32) 55%,
+    transparent 78%
+  );
 }
 
 /* Locomotive dark-steel boiler & stepped nose */
@@ -273,7 +290,7 @@
 
 /* Strict prefers-reduced-motion freeze */
 @media (prefers-reduced-motion: reduce) {
-  .trussMoving,
+  .trackScrolling,
   .parallaxFarMoving,
   .parallaxMidMoving,
   .chimneyBob,

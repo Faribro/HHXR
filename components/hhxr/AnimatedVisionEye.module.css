@@ -1,0 +1,170 @@
+/* Pure-CSS 22px Animated Eye — zero JS timers, zero rAF, strictly scoped */
+
+.socket {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background-color: #581c87;
+  border: 1.5px solid #0f172a;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.socketActive {
+  border-color: rgba(167, 139, 250, 0.78);
+}
+
+.sclera {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background-color: #ffffff;
+  overflow: hidden;
+}
+
+.iris {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background-color: #991b1b;
+  animation: visionEyeLook 6s ease-in-out infinite;
+  will-change: transform;
+}
+
+.pupil {
+  position: relative;
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 9999px;
+  background-color: #0f172a;
+}
+
+.shine {
+  position: absolute;
+  top: 0.75px;
+  right: 0.75px;
+  width: 2.5px;
+  height: 2.5px;
+  border-radius: 9999px;
+  background-color: #ffffff;
+  animation: visionShineLook 6s ease-in-out infinite;
+  will-change: transform;
+}
+
+.eyelidMask {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  overflow: hidden;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.eyelid {
+  position: absolute;
+  inset: 0;
+  background-color: #581c87;
+  border-bottom: 1.25px solid #0f172a;
+  transform: translateY(-86%);
+  animation: visionEyeBlink 7.5s ease-in-out infinite;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+/* Attentive wide-awake hover pull via parent `.group` link */
+:global(.group):hover .eyelid {
+  animation-play-state: paused;
+  transform: translateY(-94%);
+}
+
+@keyframes visionEyeBlink {
+  0%,
+  42%,
+  49%,
+  90%,
+  98%,
+  100% {
+    transform: translateY(-86%);
+  }
+  45%,
+  46% {
+    transform: translateY(0%);
+  }
+  93%,
+  94% {
+    transform: translateY(0%);
+  }
+  95.5% {
+    transform: translateY(-58%);
+  }
+  96.8% {
+    transform: translateY(0%);
+  }
+}
+
+@keyframes visionEyeLook {
+  0%,
+  18%,
+  100% {
+    transform: translateX(0%);
+  }
+  30%,
+  44% {
+    transform: translateX(-14%);
+  }
+  58%,
+  72% {
+    transform: translateX(14%);
+  }
+  84% {
+    transform: translateX(0%);
+  }
+}
+
+@keyframes visionShineLook {
+  0%,
+  18%,
+  100% {
+    transform: translateX(0%);
+  }
+  30%,
+  44% {
+    transform: translateX(-12%);
+  }
+  58%,
+  72% {
+    transform: translateX(12%);
+  }
+  84% {
+    transform: translateX(0%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iris,
+  .shine,
+  .eyelid {
+    animation: none !important;
+  }
+
+  .eyelid {
+    transform: translateY(-86%);
+  }
+
+  .iris,
+  .shine {
+    transform: translateX(0%);
+  }
+}

@@ -64,7 +64,7 @@ export function formatHeaderRouteContext(
   const parts = clean.split("/").filter(Boolean);
 
   if (parts[0] === "dashboard" && parts[1]?.toLowerCase() === "pm") {
-    return "ALL STATES · PM CONSOLIDATED";
+    return "";
   }
 
   const routeState = parts[0] === "dashboard" && parts[1] ? decodeURIComponent(parts[1]) : undefined;
@@ -99,7 +99,7 @@ export function formatUtilityRoleLabel(
   role?: string,
   stateCode?: string
 ): string {
-  if (mode === "pm") return "PM · NATIONAL";
+  if (mode === "pm") return "PROGRAM MANAGER";
   const code = (stateCode || "STATE").toUpperCase();
   const roleShort = (role || "SPM").toUpperCase();
   return `${code} · ${roleShort}`;

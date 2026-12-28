@@ -56,7 +56,7 @@ test("parseAccessCodesSheetRows dynamically parses 9+ state rows and shifted Des
     [],
     [],
     ["Designation_Code", "Designation_Label", "Default_Scope"],
-    ["PM", "Project Manager (PM)", "PM_CONSOLIDATED"],
+    ["PM", "Program Manager (PM)", "PM_CONSOLIDATED"],
     ["SPM", "State Programme Manager (SPM)", "STATE_WORKSPACE"],
     ["ME", "M&E Officer (ME)", "STATE_WORKSPACE"],
     ["MO", "Medical Officer (MO)", "STATE_WORKSPACE"],
@@ -108,7 +108,7 @@ test("buildPublicLockOptions strips secrets, sorts states A-Z, and defaults to n
   const pub = buildPublicLockOptions(
     SAMPLE_9_ROWS,
     [
-      { code: "PM", label: "Project Manager (PM)", defaultScope: "PM_CONSOLIDATED" },
+      { code: "PM", label: "Program Manager (PM)", defaultScope: "PM_CONSOLIDATED" },
       { code: "SPM", label: "State Programme Manager (SPM)", defaultScope: "STATE_WORKSPACE" },
       { code: "ME", label: "M&E Officer (ME)", defaultScope: "STATE_WORKSPACE" },
     ],
@@ -193,7 +193,7 @@ test("unlockRateLimiter enforces 5-attempt lockout and resets on success", () =>
 test("resolveSessionRole routes PM_CONSOLIDATED to /dashboard/pm and states to /dashboard/[code]", () => {
   const pm = resolveSessionRole(SAMPLE_9_ROWS[8]!, "PM");
   assert.equal(pm.role, "PM");
-  assert.equal(pm.roleLabel, "PM · NATIONAL");
+  assert.equal(pm.roleLabel, "PROGRAM MANAGER");
   assert.equal(pm.redirectUrl, "/dashboard/pm");
 
   const mp = resolveSessionRole(SAMPLE_9_ROWS[3]!, "ME");

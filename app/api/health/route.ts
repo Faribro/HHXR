@@ -1,45 +1,34 @@
 import { NextResponse } from "next/server";
-import { getEngineCache } from "@/lib/sheetsEngine";
+import { getEngineDiagnostics, triggerBackgroundSync } from "@/lib/sheetsEngine";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  try {
-    const cache = await getEngineCache();
-    const states = Array.from(cache.states.values()).map((s) => ({
-      code: s.manifest.code,
-      name: s.manifest.name,
-      status: s.manifest.status,
-      recordCount: s.records.length,
-      pcTracker: s.manifest.pcTracker?.name || null,
-      pcTab: s.manifest.pcTracker?.tabName || null,
-      spmTracker: s.manifest.spmTracker?.name || null,
-      spmTab: s.manifest.spmTracker?.tabName || null,
-      error: s.manifest.error || null,
-    }));
-
-    return NextResponse.json({
-      status: "ok",
-      service: "samadhaan-os-hhxr",
-      dataSource: cache.dataSource === "sheets" || cache.dataSource === "snapshot" ? "live" : cache.dataSource,
-      rawDataSource: cache.dataSource,
-      stateCount: cache.states.size,
-      totalRecords: states.reduce((acc, s) => acc + s.recordCount, 0),
-      lastSyncedAt: cache.lastSyncedAt,
-      lastError: cache.lastError || null,
-      states,
-      timestamp: new Date().toISOString(),
-    });
-  } catch (err) {
-    return NextResponse.json(
-      {
-        status: "error",
-        service: "samadhaan-os-hhxr",
-        dataSource: "error",
-        error: err instanceof Error ? err.message : "Health check failed",
-        timestamp: new Date().toISOString(),
-      },
-      { status: 503 }
-    );
+  const t0 = performance.now();
+  const diag = getEngineDiagnostics();
+  if (!diag.hasWarmIndex) {
+    triggerBackgroundSync(false);
   }
+  const dur = (performance.now() - t0).toFixed(2);
+
+  return NextResponse.json(
+    {
+      status: diag.hasWarmIndex ? "ok" : "warming",
+      service: "samadhaan-os-hhxr",
+      dataSource: diag.hasWarmIndex ? "live" : "warming",
+      rawDataSource: diag.source,
+      stateCount: diag.stateCount,
+      totalRecords: diag.totalRecords,
+      compileDurationMs: diag.compileDurationMs,
+      lastSyncedAt: diag.lastSyncedAt,
+      lastError: diag.lastError,
+      timestamp: new Date().toISOString(),
+    },
+    {
+      headers: {
+        "Cache-Control": "no-store",
+        "Server-Timing": `index;dur=${dur}, source;desc=${diag.source}`,
+      },
+    }
+  );
 }

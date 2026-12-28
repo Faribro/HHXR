@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "allowedScopesByTemplate": {
+    "sheet-sync": [
+      "https://www.googleapis.com/auth/spreadsheets.currentonly"
+    ],
+    "otp-mailer": [
+      "https://www.googleapis.com/auth/script.send_mail"
+    ]
+  },
+  "forbiddenScopePatterns": [
+    "https://www.googleapis.com/auth/drive$",
+    "https://mail.google.com/",
+    "https://www.googleapis.com/auth/gmail"
+  ],
+  "targets": [
+    {
+      "id": "pm-master",
+      "state": "PM",
+      "role": "PM",
+      "template": "sheet-sync",
+      "sourceDir": "apps-script/sheet-sync",
+      "sheetIdEnv": "HHXR_PM_TRACKER_SHEET_ID",
+      "scriptIdEnv": "HHXR_PM_SCRIPT_ID"
+    },
+    {
+      "id": "up-sheet-a",
+      "state": "UP",
+      "role": "SPM_LINELIST",
+      "template": "sheet-sync",
+      "sourceDir": "apps-script/sheet-sync",
+      "sheetIdEnv": "HHXR_SHEET_UP_A_ID",
+      "scriptIdEnv": "HHXR_SCRIPT_UP_A_ID"
+    },
+    {
+      "id": "up-sheet-b",
+      "state": "UP",
+      "role": "ME_TRACKER",
+      "template": "sheet-sync",
+      "sourceDir": "apps-script/sheet-sync",
+      "sheetIdEnv": "HHXR_SHEET_UP_B_ID",
+      "scriptIdEnv": "HHXR_SCRIPT_UP_B_ID"
+    },
+    {
+      "id": "ga-sheet-a",
+      "state": "GA",
+      "role": "SPM_LINELIST",
+      "template": "sheet-sync",
+      "sourceDir": "apps-script/sheet-sync",
+      "sheetIdEnv": "HHXR_SHEET_GA_A_ID",
+      "scriptIdEnv": "HHXR_SCRIPT_GA_A_ID"
+    },
+    {
+      "id": "ga-sheet-b",
+      "state": "GA",
+      "role": "ME_TRACKER",
+      "template": "sheet-sync",
+      "sourceDir": "apps-script/sheet-sync",
+      "sheetIdEnv": "HHXR_SHEET_GA_B_ID",
+      "scriptIdEnv": "HHXR_SCRIPT_GA_B_ID"
+    },
+    {
+      "id": "gj-sheet-a",
+      "state": "GJ",
+      "role": "SPM_LINELIST",
+      "template": "sheet-sync",
+      "sourceDir": "apps-script/sheet-sync",
+      "sheetIdEnv": "HHXR_SHEET_GJ_A_ID",
+      "scriptIdEnv": "HHXR_SCRIPT_GJ_A_ID"
+    },
+    {
+      "id": "gj-sheet-b",
+      "state": "GJ",
+      "role": "ME_TRACKER",
+      "template": "sheet-sync",
+      "sourceDir": "apps-script/sheet-sync",
+      "sheetIdEnv": "HHXR_SHEET_GJ_B_ID",
+      "scriptIdEnv": "HHXR_SCRIPT_GJ_B_ID"
+    },
+    {
+      "id": "otp-mailer-primary",
+      "state": "PM",
+      "role": "OTP_MAILER",
+      "template": "otp-mailer",
+      "sourceDir": "apps-script/otp-mailer",
+      "sheetIdEnv": "HHXR_PM_TRACKER_SHEET_ID",
+      "scriptIdEnv": "HHXR_OTP_MAILER_PRIMARY_SCRIPT_ID"
+    }
+  ]
+}

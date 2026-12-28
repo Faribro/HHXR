@@ -170,7 +170,8 @@ export interface PendingActionItem {
 export interface MonthlySeriesPoint {
   ym: string; // "YYYY-MM"
   screened: number;
-  referred: number;
+  suspected?: number; // Card 02: Suspected pool (isPresumptive || isReferred)
+  referred: number; // Card 03: Documented referral (isReferred && (referralDate || referralFacility))
   diagnosed: number;
   tbTx: number;
   artTx: number;
@@ -196,6 +197,12 @@ export interface HeatmapBucket {
   date: string; // YYYY-MM-DD
   count: number;
   level: 0 | 1 | 2 | 3 | 4;
+  screened?: number;
+  followUps?: number;
+  referred?: number;
+  diagnosed?: number;
+  linked?: number;
+  pendingFollowUp?: number;
 }
 
 export interface PmSummaryPayload {

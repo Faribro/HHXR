@@ -1,5 +1,6 @@
 export type TrainStageKey =
   | "screened"
+  | "suspected"
   | "referred"
   | "diagnosed"
   | "tbTx"
@@ -25,8 +26,8 @@ export interface TrainStageSpec {
 }
 
 /**
- * Canonical left-to-right Swiss Cascade Train convoy definition.
- * Strict order: 01 Screened -> 02 Suspected -> 03 Diagnosed -> 04 TB Tx -> 05 ART.
+ * Canonical left-to-right Swiss Cascade Train convoy definition (Pass 27C — 6 Cars).
+ * Strict order: 01 Total Screened -> 02 Suspected -> 03 Referred -> 04 Diagnosed -> 05 TB Tx -> 06 ART.
  */
 export const TRAIN_STAGE_SPECS: readonly TrainStageSpec[] = [
   {
@@ -43,7 +44,7 @@ export const TRAIN_STAGE_SPECS: readonly TrainStageSpec[] = [
   {
     index: 2,
     badge: "02",
-    key: "referred",
+    key: "suspected",
     role: "tender",
     bandColor: "#D97706",
     borderColor: "#F2C97D",
@@ -54,6 +55,17 @@ export const TRAIN_STAGE_SPECS: readonly TrainStageSpec[] = [
   {
     index: 3,
     badge: "03",
+    key: "referred",
+    role: "coach",
+    bandColor: "#6D28D9",
+    borderColor: "#C4B5FD",
+    washColor: "#6D28D9",
+    washOpacity: 0.09,
+    badgeTextColor: "#FFFFFF",
+  },
+  {
+    index: 4,
+    badge: "04",
     key: "diagnosed",
     role: "coach",
     bandColor: "#DC2626",
@@ -63,19 +75,19 @@ export const TRAIN_STAGE_SPECS: readonly TrainStageSpec[] = [
     badgeTextColor: "#FFFFFF",
   },
   {
-    index: 4,
-    badge: "04",
+    index: 5,
+    badge: "05",
     key: "tbTx",
     role: "coach",
-    bandColor: "#0EA5E9",
+    bandColor: "#0284C7",
     borderColor: "#8DD4F5",
-    washColor: "#0EA5E9",
+    washColor: "#0284C7",
     washOpacity: 0.09,
     badgeTextColor: "#FFFFFF",
   },
   {
-    index: 5,
-    badge: "05",
+    index: 6,
+    badge: "06",
     key: "artTx",
     role: "caboose",
     bandColor: "#16A34A",
@@ -91,6 +103,7 @@ export const TRAIN_COUPLER_KEYS = [
   "02-03",
   "03-04",
   "04-05",
+  "05-06",
 ] as const;
 
 export interface TrainStateInput {

@@ -638,30 +638,88 @@ export function computeHeatmapBuckets(
   records: InmateRecord[],
   year: number
 ): HeatmapBucket[] {
-  const counts = new Map<string, number>();
+  interface DayAgg {
+    total: number;
+    screened: number;
+    followUps: number;
+    referred: number;
+    diagnosed: number;
+    linked: number;
+    pendingFollowUp: number;
+  }
+  const counts = new Map<string, DayAgg>();
   const prefix = `${year}-`;
 
+  const getEntry = (date: string): DayAgg => {
+    let e = counts.get(date);
+    if (!e) {
+      e = {
+        total: 0,
+        screened: 0,
+        followUps: 0,
+        referred: 0,
+        diagnosed: 0,
+        linked: 0,
+        pendingFollowUp: 0,
+      };
+      counts.set(date, e);
+    }
+    return e;
+  };
+
   for (const r of records) {
-    if (!r.cxrDate.startsWith(prefix)) continue;
-    counts.set(r.cxrDate, (counts.get(r.cxrDate) || 0) + 1);
+    if (r.cxrDate && r.cxrDate.startsWith(prefix)) {
+      const e = getEntry(r.cxrDate);
+      e.screened += 1;
+      e.total += 1;
+      if (r.isReferred) e.referred += 1;
+      if (r.isTbDiagnosed || r.isHivPositive) e.diagnosed += 1;
+      if (r.isTbTreatmentInitiated || r.isArtInitiated) e.linked += 1;
+      if (
+        r.derivedStatus === "pending_referral" ||
+        r.derivedStatus === "pending_diagnosis" ||
+        r.derivedStatus === "pending_treatment" ||
+        r.derivedStatus === "pending_art"
+      ) {
+        e.pendingFollowUp += 1;
+      }
+    }
+
+    const followUpDate =
+      r.artDate || r.tbTreatmentDate || r.diagnosisDate || r.referralDate;
+    if (followUpDate && followUpDate.startsWith(prefix)) {
+      const fe = getEntry(followUpDate);
+      fe.followUps += 1;
+      fe.total += 1;
+    }
   }
 
   let max = 0;
   for (const v of counts.values()) {
-    if (v > max) max = v;
+    if (v.total > max) max = v.total;
   }
 
   const buckets: HeatmapBucket[] = [];
-  for (const [date, count] of counts.entries()) {
+  for (const [date, entry] of counts.entries()) {
     let level: 0 | 1 | 2 | 3 | 4 = 0;
-    if (count > 0 && max > 0) {
-      const ratio = count / max;
+    if (entry.total > 0 && max > 0) {
+      const ratio = entry.total / max;
       if (ratio >= 0.75) level = 4;
       else if (ratio >= 0.5) level = 3;
       else if (ratio >= 0.25) level = 2;
       else level = 1;
     }
-    buckets.push({ date, count, level });
+    buckets.push({
+      date,
+      count: entry.total,
+      level,
+      screened: entry.screened,
+      followUps: entry.followUps,
+      referred: entry.referred,
+      diagnosed: entry.diagnosed,
+      linked: entry.linked,
+      pendingFollowUp: entry.pendingFollowUp,
+    });
   }
 
   return buckets.sort((a, b) => a.date.localeCompare(b.date));

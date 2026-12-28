@@ -88,6 +88,101 @@ export function parseToIsoDate(raw?: string | number | null): string {
   return "";
 }
 
+/**
+ * Strictly day-first Indian clinical date normalizer (never calls `new Date(raw)`).
+ * Handles:
+ * - Google Sheets / Excel serial numbers (UTC epoch math, zero local TZ shift)
+ * - DD/MM/YYYY, DD.MM.YYYY, DD-MM-YYYY, and mixed separators like `30/7-2026`
+ * - ISO `YYYY-MM-DD`, repairing swapped `YYYY-DD-MM` when `expectedTabMonth` is known
+ * - Rejects impossible dates (e.g. Feb 30, month > 12, day > 31)
+ */
+export function normalizeClinicalDateToISTWithDiag(
+  raw?: string | number | null,
+  expectedTabMonth?: number
+): { iso: string | null; swapped: boolean } {
+  if (raw === null || raw === undefined) return { iso: null, swapped: false };
+  const s = String(raw).trim();
+  if (!s) return { iso: null, swapped: false };
+
+  // Google Sheets / Excel serial date number (e.g. 46071)
+  if (/^\d{5}(\.\d+)?$/.test(s)) {
+    const serial = Math.floor(Number(s));
+    if (serial > 36526 && serial < 73415) {
+      const epochMs = Date.UTC(1899, 11, 30) + serial * 86_400_000;
+      const d = new Date(epochMs);
+      return {
+        iso: `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`,
+        swapped: false,
+      };
+    }
+    return { iso: null, swapped: false };
+  }
+
+  // Canonical 8-digit DDMMYYYY
+  if (/^\d{8}$/.test(s)) {
+    const dd = Number(s.slice(0, 2));
+    const mm = Number(s.slice(2, 4));
+    const yyyy = Number(s.slice(4, 8));
+    if (isValidYmd(yyyy, mm, dd)) {
+      return { iso: `${yyyy}-${pad2(mm)}-${pad2(dd)}`, swapped: false };
+    }
+    return { iso: null, swapped: false };
+  }
+
+  // ISO YYYY-MM-DD (optionally with time component or swapped YYYY-DD-MM)
+  const isoMatch = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:\b|$)/);
+  if (isoMatch) {
+    const yyyy = Number(isoMatch[1]);
+    let mm = Number(isoMatch[2]);
+    let dd = Number(isoMatch[3]);
+    let swapped = false;
+
+    if (
+      expectedTabMonth &&
+      expectedTabMonth >= 1 &&
+      expectedTabMonth <= 12 &&
+      mm !== expectedTabMonth &&
+      dd === expectedTabMonth &&
+      mm >= 1 &&
+      mm <= 12 &&
+      isValidYmd(yyyy, dd, mm)
+    ) {
+      const tmp = mm;
+      mm = dd;
+      dd = tmp;
+      swapped = true;
+    }
+
+    if (isValidYmd(yyyy, mm, dd)) {
+      return { iso: `${yyyy}-${pad2(mm)}-${pad2(dd)}`, swapped };
+    }
+    return { iso: null, swapped: false };
+  }
+
+  // Strictly day-first DD/MM/YYYY, DD.MM.YYYY, DD-MM-YYYY, or mixed `30/7-2026`
+  const dmyMatch = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})(?:\b|$)/);
+  if (dmyMatch) {
+    const dd = Number(dmyMatch[1]);
+    const mm = Number(dmyMatch[2]);
+    let yyyy = Number(dmyMatch[3]);
+    if (yyyy < 100) {
+      yyyy = yyyy <= 49 ? 2000 + yyyy : 1900 + yyyy;
+    }
+    if (isValidYmd(yyyy, mm, dd)) {
+      return { iso: `${yyyy}-${pad2(mm)}-${pad2(dd)}`, swapped: false };
+    }
+  }
+
+  return { iso: null, swapped: false };
+}
+
+export function normalizeClinicalDateToIST(
+  raw?: string | number | null,
+  expectedTabMonth?: number
+): string | null {
+  return normalizeClinicalDateToISTWithDiag(raw, expectedTabMonth).iso;
+}
+
 export function getOrdinalSuffix(day: number): string {
   const mod100 = day % 100;
   if (mod100 >= 11 && mod100 <= 13) return "th";

@@ -8,13 +8,16 @@ import type { MonthlySeriesPoint } from "@/types/hhxr";
 import {
   AVAILABLE_YEARS,
   MONTH_ABBRS,
+  MONTH_NAV_WAVE_SPECS,
+  buildMonthNavWavePaths,
   buildYearSwitchMonth,
-  computeMultiSeriesSparklineGeometry,
   formatMonthTitle,
   formatMonthsBackUrl,
   parseYearMonth,
   resolveAdjacentMonth,
+  type MonthNavWaveBucket,
   type SparklineSeriesKey,
+  type WaveSeriesKey,
 } from "@/lib/monthNav";
 
 export interface MonthNavBarProps {
@@ -24,7 +27,7 @@ export interface MonthNavBarProps {
   yearMonth: string; // "YYYY-MM"
   availableYears?: readonly number[];
   monthlySeries?: readonly MonthlySeriesPoint[];
-  selectedStage?: SparklineSeriesKey | null;
+  selectedStage?: WaveSeriesKey | SparklineSeriesKey | null;
   isLoading?: boolean;
   backHref?: string;
   backLabel?: string;
@@ -36,63 +39,43 @@ const SHORT_TITLE_MONTHS = [
   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ] as const;
 
-const PLOT_HEIGHT_PX = 42;
+const LABEL_BAND_HEIGHT_PX = 30;
+const WAVE_BAND_HEIGHT_PX = 62;
+const MIN_MONTH_COL_PX = 54;
+const MIN_RAIL_WIDTH_PX = MIN_MONTH_COL_PX * 12; // 648px
 
-interface SeriesStyleConfig {
-  key: SparklineSeriesKey;
-  label: string;
-  color: string;
-  strokeWidth: number;
-  hasAreaFill: boolean;
+function normalizeSelectedStage(
+  stage: MonthNavBarProps["selectedStage"]
+): WaveSeriesKey | null {
+  if (!stage) return null;
+  if (stage === "tbTx") return "tbTreatment";
+  if (stage === "artTx") return "artInitiated";
+  return stage;
 }
 
-// Render order (bottom -> top): Screened, Suspected, Diagnosed, TB Treatment, ART Initiated
-const SERIES_CONFIG: readonly SeriesStyleConfig[] = [
-  {
-    key: "screened",
-    label: "Screened",
-    color: "#1E3A8A",
-    strokeWidth: 2,
-    hasAreaFill: true,
-  },
-  {
-    key: "referred",
-    label: "Suspected",
-    color: "#D97706",
-    strokeWidth: 1.6,
-    hasAreaFill: false,
-  },
-  {
-    key: "diagnosed",
-    label: "Diagnosed",
-    color: "#DC2626",
-    strokeWidth: 1.5,
-    hasAreaFill: false,
-  },
-  {
-    key: "tbTx",
-    label: "TB Tx",
-    color: "#0EA5E9",
-    strokeWidth: 1.5,
-    hasAreaFill: false,
-  },
-  {
-    key: "artTx",
-    label: "ART",
-    color: "#16A34A",
-    strokeWidth: 1.4,
-    hasAreaFill: false,
-  },
-];
+function toWaveBucket(pt: MonthlySeriesPoint): MonthNavWaveBucket {
+  // Backward-compatible mapping when an older payload only carries referred
+  const hasExplicitSuspected = typeof pt.suspected === "number";
+  return {
+    ym: pt.ym,
+    screened: pt.screened ?? 0,
+    suspected: hasExplicitSuspected ? (pt.suspected ?? 0) : (pt.referred ?? 0),
+    referred: hasExplicitSuspected ? (pt.referred ?? 0) : 0,
+    diagnosed: pt.diagnosed ?? 0,
+    tbTreatment: pt.tbTx ?? 0,
+    artInitiated: pt.artTx ?? 0,
+  };
+}
 
-function buildMonthAriaLabel(pt: MonthlySeriesPoint): string {
-  const title = formatMonthTitle(pt.ym);
+function buildMonthAriaLabel(bucket: MonthNavWaveBucket): string {
+  const title = formatMonthTitle(bucket.ym);
   const parts: string[] = [];
-  if (pt.screened > 0) parts.push(`${pt.screened.toLocaleString("en-IN")} screened`);
-  if (pt.referred > 0) parts.push(`${pt.referred.toLocaleString("en-IN")} suspected`);
-  if (pt.diagnosed > 0) parts.push(`${pt.diagnosed.toLocaleString("en-IN")} diagnosed`);
-  if (pt.tbTx > 0) parts.push(`${pt.tbTx.toLocaleString("en-IN")} TB treatment`);
-  if (pt.artTx > 0) parts.push(`${pt.artTx.toLocaleString("en-IN")} ART initiated`);
+  if (bucket.screened > 0) parts.push(`${bucket.screened.toLocaleString("en-IN")} screened`);
+  if (bucket.suspected > 0) parts.push(`${bucket.suspected.toLocaleString("en-IN")} suspected`);
+  if (bucket.referred > 0) parts.push(`${bucket.referred.toLocaleString("en-IN")} referred`);
+  if (bucket.diagnosed > 0) parts.push(`${bucket.diagnosed.toLocaleString("en-IN")} diagnosed`);
+  if (bucket.tbTreatment > 0) parts.push(`${bucket.tbTreatment.toLocaleString("en-IN")} TB treatment`);
+  if (bucket.artInitiated > 0) parts.push(`${bucket.artInitiated.toLocaleString("en-IN")} ART initiated`);
   return parts.length > 0 ? `${title}: ${parts.join(", ")}` : `${title}: no activity`;
 }
 
@@ -111,7 +94,7 @@ export function MonthNavBar({
 }: MonthNavBarProps) {
   const prefersReducedMotion = useReducedMotion();
   const uid = useId().replace(/:/g, "");
-  const navyGradId = `spark-navy-${uid}`;
+  const navyGradId = `wave-navy-${uid}`;
 
   const parsed = parseYearMonth(yearMonth) || {
     year: availableYears[0] ?? 2026,
@@ -120,16 +103,17 @@ export function MonthNavBar({
   const currentYear = parsed.year;
   const currentMonth = parsed.month;
   const activeIndex = currentMonth - 1;
+  const activeFilterKey = normalizeSelectedStage(selectedStage);
 
   const [yearMenuOpen, setYearMenuOpen] = useState(false);
   const [focusedYearIdx, setFocusedYearIdx] = useState(() =>
     Math.max(0, availableYears.indexOf(currentYear))
   );
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
-  const [zone4Width, setZone4Width] = useState(0);
+  const [railWidth, setRailWidth] = useState(0);
 
   const yearMenuRef = useRef<HTMLDivElement>(null);
-  const zone4Ref = useRef<HTMLDivElement>(null);
+  const railRef = useRef<HTMLDivElement>(null);
 
   const prevYm = useMemo(
     () => resolveAdjacentMonth(yearMonth, -1, availableYears),
@@ -140,11 +124,11 @@ export function MonthNavBar({
     [availableYears, yearMonth]
   );
 
-  // Normalized 12-month array aligned to currentYear
-  const series12 = useMemo<MonthlySeriesPoint[]>(() => {
-    const byYm = new Map<string, MonthlySeriesPoint>();
+  // Normalized 12-month buckets aligned strictly to currentYear (JAN..DEC)
+  const waveBuckets = useMemo<MonthNavWaveBucket[]>(() => {
+    const byYm = new Map<string, MonthNavWaveBucket>();
     for (const pt of monthlySeries || []) {
-      byYm.set(pt.ym, pt);
+      byYm.set(pt.ym, toWaveBucket(pt));
     }
     return Array.from({ length: 12 }, (_, idx) => {
       const ym = `${currentYear}-${String(idx + 1).padStart(2, "0")}`;
@@ -152,22 +136,23 @@ export function MonthNavBar({
         byYm.get(ym) || {
           ym,
           screened: 0,
+          suspected: 0,
           referred: 0,
           diagnosed: 0,
-          tbTx: 0,
-          artTx: 0,
+          tbTreatment: 0,
+          artInitiated: 0,
         }
       );
     });
   }, [currentYear, monthlySeries]);
 
-  // Measure Zone 4 width dynamically for pixel-exact vertex alignment across viewports
+  // Measure rail width dynamically for pixel-exact node alignment across viewports
   useEffect(() => {
-    const el = zone4Ref.current;
+    const el = railRef.current;
     if (!el) return;
     const measure = () => {
       const w = el.getBoundingClientRect().width;
-      if (w > 0) setZone4Width(Math.round(w));
+      if (w > 0) setRailWidth(Math.round(w));
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -175,17 +160,17 @@ export function MonthNavBar({
     return () => ro.disconnect();
   }, []);
 
-  const svgWidth = zone4Width || 720;
+  const svgWidth = Math.max(MIN_RAIL_WIDTH_PX, railWidth || 720);
   const geometry = useMemo(
     () =>
-      computeMultiSeriesSparklineGeometry(
-        series12,
+      buildMonthNavWavePaths(
+        waveBuckets,
         svgWidth,
-        PLOT_HEIGHT_PX,
-        8,
-        4
+        WAVE_BAND_HEIGHT_PX,
+        6,
+        8
       ),
-    [series12, svgWidth]
+    [waveBuckets, svgWidth]
   );
 
   // Sync highlighted option index when opening menu or changing year
@@ -255,58 +240,68 @@ export function MonthNavBar({
     ? { duration: 0 }
     : { type: "spring" as const, stiffness: 360, damping: 34, mass: 0.9 };
 
-  const hoveredPoint = hoveredIdx !== null ? series12[hoveredIdx] : null;
-  const hoveredHasActivity = hoveredPoint
-    ? hoveredPoint.screened > 0 ||
-      hoveredPoint.referred > 0 ||
-      hoveredPoint.diagnosed > 0 ||
-      hoveredPoint.tbTx > 0 ||
-      hoveredPoint.artTx > 0
+  const hoveredBucket = hoveredIdx !== null ? waveBuckets[hoveredIdx] : null;
+  const hoveredHasActivity = hoveredBucket
+    ? hoveredBucket.screened > 0 ||
+      hoveredBucket.suspected > 0 ||
+      hoveredBucket.referred > 0 ||
+      hoveredBucket.diagnosed > 0 ||
+      hoveredBucket.tbTreatment > 0 ||
+      hoveredBucket.artInitiated > 0
     : false;
 
-  const getSeriesOpacity = (key: SparklineSeriesKey) => {
-    if (!selectedStage) return 1;
-    return selectedStage === key ? 1 : 0.18;
+  const getSeriesOpacity = (key: WaveSeriesKey) => {
+    if (!activeFilterKey) return 1;
+    return activeFilterKey === key ? 1 : 0.18;
   };
 
-  const getSeriesStrokeWidth = (cfg: SeriesStyleConfig) => {
-    if (!selectedStage) return cfg.strokeWidth;
-    return selectedStage === cfg.key ? cfg.strokeWidth + 0.5 : cfg.strokeWidth;
+  const getSeriesStrokeWidth = (key: WaveSeriesKey, baseWidth: number) => {
+    if (!activeFilterKey) return baseWidth;
+    return activeFilterKey === key ? baseWidth + 0.5 : baseWidth;
   };
+
+  const flipTooltipLeft = hoveredIdx !== null && hoveredIdx >= 9;
 
   return (
-    <div className="relative w-full mb-6">
+    <div className="relative w-full mb-6" data-testid="month-nav-bar">
       <nav
         aria-label="Month and year navigation"
-        className="w-full bg-white border-[1.5px] border-[#0A0A0A] rounded-[2px] flex flex-col lg:flex-row lg:items-stretch lg:h-[72px]"
+        className="w-full bg-white rounded-none flex flex-col lg:flex-row lg:items-stretch"
+        style={{
+          border: "2px solid #0F172A",
+          boxShadow: "3px 3px 0 #0F172A",
+        }}
       >
         {/* Row 1 (mobile/tablet) / Zones 1 & 2 (desktop) */}
-        <div className="flex items-stretch h-12 lg:h-auto shrink-0 border-b border-[#111111] lg:border-b-0">
+        <div
+          className="flex items-stretch h-11 lg:h-auto shrink-0 border-b-2 lg:border-b-0 lg:border-r-2 border-[#0F172A]"
+          style={{ backgroundColor: "#FFFDF7" }}
+        >
           {/* Zone 1 — Back Link (← MONTHS) */}
           <Link
             href={resolvedBackHref}
-            className="shrink-0 px-3 flex items-center gap-1.5 whitespace-nowrap text-[#0A0A0A] border-r border-[#111111] hover:bg-neutral-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0A0A0A]"
+            className="shrink-0 px-3 flex items-center gap-1.5 whitespace-nowrap text-[#0F172A] border-r border-[#0F172A] hover:bg-[#FFF8E6] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F172A]"
           >
             <ArrowLeft
               className="w-3.5 h-3.5 shrink-0"
-              strokeWidth={2.4}
+              strokeWidth={2.5}
               aria-hidden="true"
             />
-            <span className="text-[11.5px] font-bold tracking-[0.07em] uppercase">
+            <span className="text-[11px] font-extrabold tracking-[0.07em] uppercase">
               {backLabel || "Months"}
             </span>
           </Link>
 
-          {/* Zone 2 — State Label & Inline Year Dropdown (no ellipsis at >= 1100px) */}
+          {/* Zone 2 — State Label & Inline Year Dropdown */}
           <div
             ref={yearMenuRef}
-            className="relative flex-1 min-w-0 px-3.5 xl:px-5 flex items-center gap-2 whitespace-nowrap"
+            className="relative flex-1 min-w-0 px-3.5 xl:px-4 flex items-center gap-2 whitespace-nowrap"
           >
-            <span className="text-[12.5px] font-extrabold tracking-[0.02em] text-[#0A0A0A] uppercase truncate min-[1100px]:overflow-visible min-[1100px]:text-clip">
+            <span className="text-[12px] font-extrabold tracking-[0.03em] text-[#0F172A] uppercase truncate min-[1100px]:overflow-visible min-[1100px]:text-clip">
               {stateName} ({stateCode})
             </span>
             <span
-              className="text-[#0A0A0A] font-bold text-sm select-none shrink-0"
+              className="text-[#0F172A] font-bold text-sm select-none shrink-0"
               aria-hidden="true"
             >
               •
@@ -319,12 +314,12 @@ export function MonthNavBar({
               aria-haspopup="listbox"
               aria-expanded={yearMenuOpen}
               aria-label={`Select year, currently ${currentYear}`}
-              className="inline-flex items-center gap-1 text-[12.5px] font-extrabold tabular-nums text-[#0A0A0A] hover:opacity-75 transition-opacity cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A] rounded-[2px]"
+              className="inline-flex items-center gap-1 text-[12px] font-extrabold tabular-nums text-[#0F172A] hover:opacity-75 transition-opacity cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F172A] rounded-none"
             >
               <span>{currentYear}</span>
               <svg
                 viewBox="0 0 10 6"
-                className="w-2.5 h-2.5 fill-[#0A0A0A] shrink-0"
+                className="w-2.5 h-2.5 fill-[#0F172A] shrink-0"
                 aria-hidden="true"
               >
                 <path d="M0 0h10L5 6z" />
@@ -333,7 +328,7 @@ export function MonthNavBar({
 
             {isLoading && (
               <Loader2
-                className="w-3.5 h-3.5 animate-spin text-[#0A0A0A] ml-auto shrink-0"
+                className="w-3.5 h-3.5 animate-spin text-[#0F172A] ml-auto shrink-0"
                 aria-label="Loading month"
               />
             )}
@@ -342,7 +337,11 @@ export function MonthNavBar({
               <ul
                 role="listbox"
                 aria-label="Available years"
-                className="absolute left-3.5 xl:left-5 top-full mt-1 z-40 min-w-[110px] bg-white border-[1.5px] border-[#0A0A0A] rounded-[2px]"
+                className="absolute left-3.5 xl:left-4 top-full mt-1 z-50 min-w-[110px] bg-white rounded-none"
+                style={{
+                  border: "2px solid #0F172A",
+                  boxShadow: "3px 3px 0 #0F172A",
+                }}
               >
                 {availableYears.map((y, idx) => {
                   const isSelected = y === currentYear;
@@ -353,12 +352,12 @@ export function MonthNavBar({
                         type="button"
                         onMouseEnter={() => setFocusedYearIdx(idx)}
                         onClick={() => handleSelectYear(y)}
-                        className={`w-full text-left px-3.5 py-2 text-[12.5px] font-bold tabular-nums transition-colors cursor-pointer ${
+                        className={`w-full text-left px-3.5 py-2 text-[12px] font-extrabold tabular-nums transition-colors cursor-pointer ${
                           isSelected
-                            ? "bg-[#0A0A0A] text-white"
+                            ? "bg-[#0F172A] text-white"
                             : isFocused
-                            ? "bg-neutral-100 text-[#0A0A0A]"
-                            : "text-[#111111] hover:bg-neutral-100"
+                            ? "bg-[#FFF8E6] text-[#0F172A]"
+                            : "text-[#0F172A] hover:bg-[#FFF8E6]"
                         }`}
                       >
                         {y}
@@ -371,8 +370,11 @@ export function MonthNavBar({
           </div>
         </div>
 
-        {/* Row 2 (mobile/tablet) / Zones 3, 4 (5-Indicator Sparkline + JAN-DEC), & 5 */}
-        <div className="flex items-stretch h-[70px] lg:h-auto flex-1 min-w-0">
+        {/* Row 2 (mobile/tablet) / Zones 3, 4 (6-Series Wave Rail + JAN-DEC), & 5 */}
+        <div
+          className="flex items-stretch flex-1 min-w-0"
+          style={{ height: `${LABEL_BAND_HEIGHT_PX + WAVE_BAND_HEIGHT_PX}px` }}
+        >
           {/* Zone 3 — Previous Month Stepper (‹) */}
           <button
             type="button"
@@ -385,157 +387,230 @@ export function MonthNavBar({
                 : "No earlier month available"
             }
             title={prevYm ? formatMonthTitle(prevYm) : "Earliest available month"}
-            className={`shrink-0 w-9 flex items-center justify-center lg:border-l border-r border-[#111111] transition-colors ${
+            className={`shrink-0 w-9 flex items-center justify-center border-r border-[#0F172A] transition-colors ${
               prevYm
-                ? "text-[#0A0A0A] hover:bg-neutral-100 cursor-pointer"
+                ? "text-[#0F172A] hover:bg-[#FFF8E6] cursor-pointer bg-white"
                 : "text-[#94A3B8] cursor-not-allowed bg-white"
             }`}
           >
             <ChevronLeft
               className="w-4 h-4 shrink-0"
-              strokeWidth={2.4}
+              strokeWidth={2.5}
               aria-hidden="true"
             />
           </button>
 
-          {/* Zone 4 — Railway-Track JAN–DEC Rail + Single-Layer 5-Color Sparkline */}
+          {/* Zone 4 — Scrollable wrapper on narrow screens (min 54px per month) */}
           <div
-            ref={zone4Ref}
+            className="relative flex-1 min-w-0 overflow-x-auto overflow-y-visible bg-white"
             onMouseLeave={() => setHoveredIdx(null)}
-            className="relative flex-1 min-w-0 overflow-hidden bg-white"
           >
-            {/* Hover Wash Layer (z-0, behind sparkline paths) */}
-            <div aria-hidden="true" className="absolute inset-0 grid grid-cols-12 z-0 pointer-events-none">
-              {MONTH_ABBRS.map((abbr, idx) => (
-                <div
-                  key={`wash-${abbr}`}
-                  className={
-                    hoveredIdx === idx && idx !== activeIndex
-                      ? "bg-neutral-50/80 transition-colors"
-                      : "bg-transparent transition-colors"
-                  }
-                />
-              ))}
-            </div>
-
-            {/* Single-Layer 5-Color Sparkline SVG (z-10, uninterrupted true colors) */}
-            <svg
-              aria-hidden="true"
-              width={svgWidth}
-              height={PLOT_HEIGHT_PX}
-              viewBox={`0 0 ${svgWidth} ${PLOT_HEIGHT_PX}`}
-              preserveAspectRatio="none"
-              className="absolute bottom-0 left-0 right-0 w-full pointer-events-none z-10 block overflow-visible"
+            <div
+              ref={railRef}
+              className="relative w-full h-full"
+              style={{ minWidth: `${MIN_RAIL_WIDTH_PX}px` }}
             >
-              <defs>
-                <linearGradient id={navyGradId} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#1E3A8A" stopOpacity="0.12" />
-                  <stop offset="100%" stopColor="#1E3A8A" stopOpacity="0" />
-                </linearGradient>
-              </defs>
-
-              {/* Quiet Shared Baseline Hairline */}
-              <line
-                x1={0}
-                y1={geometry.baselineY}
-                x2={svgWidth}
-                y2={geometry.baselineY}
-                stroke="#94A3B8"
-                strokeWidth={1}
-                strokeOpacity={0.5}
-              />
-
-              {geometry.maxVal > 0 &&
-                SERIES_CONFIG.map((cfg) => {
-                  const s = geometry.series[cfg.key];
-                  const opacity = getSeriesOpacity(cfg.key);
-                  const sw = getSeriesStrokeWidth(cfg);
+              {/* Background Column Cream Wash & Vertical Gridlines (z-0) */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 z-0"
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(12, minmax(0, 1fr))",
+                }}
+              >
+                {MONTH_ABBRS.map((abbr, idx) => {
+                  const isActive = idx === activeIndex;
+                  const isHovered = hoveredIdx === idx && !isActive;
                   return (
-                    <g
-                      key={cfg.key}
-                      style={{ opacity, transition: "opacity 180ms ease" }}
-                    >
-                      {cfg.hasAreaFill && (
-                        <motion.path
-                          initial={false}
-                          animate={{ d: s.spline.areaPath }}
-                          transition={springTransition}
-                          fill={`url(#${navyGradId})`}
-                        />
-                      )}
-                      <motion.path
-                        initial={false}
-                        animate={{ d: s.spline.linePath }}
-                        transition={springTransition}
-                        fill="none"
-                        stroke={cfg.color}
-                        strokeWidth={sw}
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                      {s.vertices.map((v, idx) =>
-                        v.count > 0 ? (
-                          <circle
-                            key={`dot-${cfg.key}-${idx}`}
-                            cx={v.x}
-                            cy={v.y}
-                            r={idx === activeIndex ? 3.5 : 2.5}
-                            fill={cfg.color}
-                            stroke="#FFFFFF"
-                            strokeWidth={idx === activeIndex ? 1.5 : 1}
-                          />
-                        ) : null
-                      )}
-                    </g>
+                    <div
+                      key={`col-bg-${abbr}`}
+                      style={{
+                        backgroundColor: isActive
+                          ? "#FFF8E6"
+                          : isHovered
+                          ? "#F8FAFC"
+                          : "#FFFFFF",
+                        borderRight:
+                          idx < 11 ? "1px solid #E2E8F0" : undefined,
+                      }}
+                    />
                   );
                 })}
-            </svg>
+              </div>
 
-            {/* Foreground Railway-Track Grid: Vertical Sleepers & JAN–DEC Buttons (z-20) */}
-            <div className="relative z-20 grid grid-cols-12 divide-x divide-[#1A1A1A] h-full">
-              {MONTH_ABBRS.map((abbr, idx) => {
-                const pt = series12[idx];
-                const isActive = idx === activeIndex;
-                return (
-                  <button
-                    key={pt.ym}
-                    type="button"
-                    onClick={() => {
-                      if (!isActive) onSelectMonth(pt.ym);
-                    }}
-                    onMouseEnter={() => setHoveredIdx(idx)}
-                    onFocus={() => setHoveredIdx(idx)}
-                    onBlur={() => setHoveredIdx(null)}
-                    aria-current={isActive ? "page" : undefined}
-                    aria-label={buildMonthAriaLabel(pt)}
-                    className={`relative flex flex-col items-center justify-start pt-2.5 px-1 text-[10.5px] sm:text-[11.5px] tracking-[0.05em] whitespace-nowrap rounded-none bg-transparent cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0A0A0A] ${
-                      isActive
-                        ? "font-extrabold text-[#0A0A0A]"
-                        : "font-bold text-[#334155] hover:text-[#0A0A0A]"
-                    }`}
-                  >
-                    <span>{abbr}</span>
-                    {isActive && (
-                      <span
-                        aria-hidden="true"
-                        className="mx-auto mt-1 h-[2px] w-5 bg-[#0A0A0A]"
+              {/* TOP BAND (30px): Bold JAN–DEC Labels — STRICTLY ABOVE Wave Canvas */}
+              <div
+                className="relative z-20"
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(12, minmax(0, 1fr))",
+                  height: `${LABEL_BAND_HEIGHT_PX}px`,
+                  borderBottom: "1px solid #E2E8F0",
+                }}
+              >
+                {MONTH_ABBRS.map((abbr, idx) => {
+                  const bucket = waveBuckets[idx];
+                  const isActive = idx === activeIndex;
+                  return (
+                    <button
+                      key={bucket.ym}
+                      type="button"
+                      onClick={() => {
+                        if (!isActive) onSelectMonth(bucket.ym);
+                      }}
+                      onMouseEnter={() => setHoveredIdx(idx)}
+                      onFocus={() => setHoveredIdx(idx)}
+                      onBlur={() => setHoveredIdx(null)}
+                      aria-current={isActive ? "page" : undefined}
+                      aria-label={buildMonthAriaLabel(bucket)}
+                      className="relative flex flex-col items-center justify-center whitespace-nowrap rounded-none bg-transparent cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F172A]"
+                      style={{
+                        fontSize: "11px",
+                        fontWeight: isActive ? 800 : 700,
+                        letterSpacing: "0.05em",
+                        color: isActive ? "#0F172A" : "#334155",
+                      }}
+                    >
+                      <span>{abbr}</span>
+                      {isActive && (
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            position: "absolute",
+                            bottom: "4px",
+                            height: "2px",
+                            width: "22px",
+                            backgroundColor: "#0F172A",
+                          }}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* LOWER BAND (62px): Dedicated 6-Series Wave Canvas (zero dot-to-underline collision) */}
+              <div
+                className="relative w-full"
+                style={{ height: `${WAVE_BAND_HEIGHT_PX}px` }}
+              >
+                <svg
+                  aria-hidden="true"
+                  data-testid="month-nav-wave-svg"
+                  width={svgWidth}
+                  height={WAVE_BAND_HEIGHT_PX}
+                  viewBox={`0 0 ${svgWidth} ${WAVE_BAND_HEIGHT_PX}`}
+                  preserveAspectRatio="none"
+                  className="pointer-events-none block w-full h-full relative z-10 overflow-visible"
+                >
+                  <defs>
+                    <linearGradient id={navyGradId} x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#1E3A8A" stopOpacity="0.16" />
+                      <stop offset="100%" stopColor="#1E3A8A" stopOpacity="0.01" />
+                    </linearGradient>
+                  </defs>
+
+                  {/* Quiet Shared Baseline Hairline */}
+                  <line
+                    x1={0}
+                    y1={geometry.baselineY}
+                    x2={svgWidth}
+                    y2={geometry.baselineY}
+                    stroke="#CBD5E1"
+                    strokeWidth={1}
+                  />
+
+                  {geometry.hasAnyData &&
+                    MONTH_NAV_WAVE_SPECS.map((spec) => {
+                      const s = geometry.series[spec.key];
+                      const opacity = getSeriesOpacity(spec.key);
+                      const sw = getSeriesStrokeWidth(spec.key, spec.strokeWidth);
+                      return (
+                        <g
+                          key={spec.key}
+                          data-series={spec.key}
+                          style={{ opacity, transition: "opacity 180ms ease" }}
+                        >
+                          {spec.hasAreaFill && s.maxVal > 0 && (
+                            <motion.path
+                              initial={false}
+                              animate={{ d: s.spline.areaPath }}
+                              transition={springTransition}
+                              fill={`url(#${navyGradId})`}
+                            />
+                          )}
+                          <motion.path
+                            initial={false}
+                            animate={{ d: s.spline.linePath }}
+                            transition={springTransition}
+                            fill="none"
+                            stroke={spec.color}
+                            strokeWidth={sw}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                          {s.vertices.map((node, idx) =>
+                            node.count > 0 ? (
+                              <circle
+                                key={`dot-${spec.key}-${idx}`}
+                                cx={node.x}
+                                cy={node.y}
+                                r={
+                                  idx === activeIndex
+                                    ? spec.activeNodeRadius
+                                    : spec.nodeRadius
+                                }
+                                fill={spec.color}
+                                stroke="#FFFFFF"
+                                strokeWidth={idx === activeIndex ? 1.5 : 1.1}
+                              />
+                            ) : null
+                          )}
+                        </g>
+                      );
+                    })}
+                </svg>
+
+                {/* Invisible interactive hit columns across wave band for hover + click */}
+                <div
+                  className="absolute inset-0 z-20"
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(12, minmax(0, 1fr))",
+                  }}
+                >
+                  {MONTH_ABBRS.map((abbr, idx) => {
+                    const bucket = waveBuckets[idx];
+                    const isActive = idx === activeIndex;
+                    return (
+                      <div
+                        key={`hit-${abbr}`}
+                        onMouseEnter={() => setHoveredIdx(idx)}
+                        onClick={() => {
+                          if (!isActive) onSelectMonth(bucket.ym);
+                        }}
+                        className="h-full cursor-pointer"
                       />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+                    );
+                  })}
+                </div>
+              </div>
 
-            {/* Sliding 3px Matte-Black Active Compartment Border (z-30, zero width shift) */}
-            <motion.div
-              data-testid="active-month-border"
-              aria-hidden="true"
-              initial={false}
-              animate={{ x: `${activeIndex * 100}%` }}
-              transition={springTransition}
-              style={{ width: `${100 / 12}%` }}
-              className="pointer-events-none absolute inset-y-0 left-0 border-[3px] border-[#0A0A0A] z-30"
-            />
+              {/* Sliding 2px Matte-Black Active Compartment Frame (top to bottom of both bands) */}
+              <motion.div
+                data-testid="active-month-border"
+                aria-hidden="true"
+                initial={false}
+                animate={{ x: `${activeIndex * 100}%` }}
+                transition={springTransition}
+                style={{
+                  width: `${100 / 12}%`,
+                  border: "2px solid #0F172A",
+                }}
+                className="pointer-events-none absolute inset-y-0 left-0 z-30"
+              />
+            </div>
           </div>
 
           {/* Zone 5 — Next Month Stepper (›) */}
@@ -550,54 +625,70 @@ export function MonthNavBar({
                 : "No later month available"
             }
             title={nextYm ? formatMonthTitle(nextYm) : "Latest available month"}
-            className={`shrink-0 w-9 flex items-center justify-center border-l border-[#111111] transition-colors ${
+            className={`shrink-0 w-9 flex items-center justify-center border-l border-[#0F172A] transition-colors ${
               nextYm
-                ? "text-[#0A0A0A] hover:bg-neutral-100 cursor-pointer"
+                ? "text-[#0F172A] hover:bg-[#FFF8E6] cursor-pointer bg-white"
                 : "text-[#94A3B8] cursor-not-allowed bg-white"
             }`}
           >
             <ChevronRight
               className="w-4 h-4 shrink-0"
-              strokeWidth={2.4}
+              strokeWidth={2.5}
               aria-hidden="true"
             />
           </button>
         </div>
       </nav>
 
-      {/* Crisp Flat Swiss 5-Indicator Hover Tooltip Directly Beneath Bar */}
-      {hoveredPoint && hoveredIdx !== null && (
+      {/* Comic-Framed Hover/Focus Tooltip — rendered outside overflow-x-auto so it never clips */}
+      {hoveredBucket && hoveredIdx !== null && (
         <div
           role="tooltip"
-          className="absolute right-10 top-full mt-1.5 z-30 min-w-[168px] bg-white border-[1.5px] border-[#0A0A0A] rounded-[2px] px-3 py-2 text-[11px] font-semibold text-[#0A0A0A] tabular-nums pointer-events-none"
+          data-testid="month-nav-tooltip"
+          className="pointer-events-none absolute z-50 bg-white rounded-none px-3 py-2 text-[11px] tabular-nums"
+          style={{
+            top: "100%",
+            marginTop: "6px",
+            ...(flipTooltipLeft
+              ? { right: `${Math.max(4, Math.min(60, ((12 - hoveredIdx) / 12) * 64))}%` }
+              : { right: "40px" }),
+            minWidth: "194px",
+            border: "2px solid #0F172A",
+            boxShadow: "3px 3px 0 #0F172A",
+          }}
         >
-          <div className="font-extrabold pb-1 mb-1 border-b border-neutral-200">
-            {SHORT_TITLE_MONTHS[hoveredIdx]} {currentYear}
+          <div className="font-extrabold text-[#0F172A] tracking-[0.03em] pb-1 mb-1 border-b border-[#E2E8F0]">
+            {SHORT_TITLE_MONTHS[hoveredIdx].toUpperCase()} {currentYear}
           </div>
           {!hoveredHasActivity ? (
-            <div className="text-neutral-500 font-medium">No activity</div>
+            <div className="text-[#64748B] font-medium py-0.5">
+              No activity recorded
+            </div>
           ) : (
-            <div className="space-y-1">
-              {SERIES_CONFIG.map((cfg) => (
+            <div className="space-y-0.5">
+              {MONTH_NAV_WAVE_SPECS.map((spec) => (
                 <div
-                  key={cfg.key}
+                  key={spec.key}
                   className="flex items-center justify-between gap-4"
                 >
-                  <span className="inline-flex items-center gap-1.5 text-neutral-700 font-medium">
+                  <span className="inline-flex items-center gap-1.5 text-[#334155] font-semibold">
                     <span
                       aria-hidden="true"
                       className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: cfg.color }}
+                      style={{ backgroundColor: spec.color }}
                     />
-                    {cfg.label}
+                    {spec.label}
                   </span>
-                  <span className="font-bold text-[#0A0A0A]">
-                    {hoveredPoint[cfg.key].toLocaleString("en-IN")}
+                  <span className="font-extrabold text-[#0F172A]">
+                    {hoveredBucket[spec.key].toLocaleString("en-IN")}
                   </span>
                 </div>
               ))}
             </div>
           )}
+          <div className="mt-1.5 pt-1 border-t border-[#E2E8F0] text-[9.5px] font-medium text-[#64748B] leading-tight">
+            Normalized wave height · exact counts on hover
+          </div>
         </div>
       )}
     </div>

@@ -40,7 +40,7 @@ function loadConfiguredUsers(): ConfiguredUser[] {
     {
       id: "pm-national",
       email: "pm@allianceindia.org",
-      name: "National Project Manager (PM)",
+      name: "National Program Manager (PM)",
       role: "PM",
       states: ["*"],
       password: process.env.HHXR_DEMO_PASSWORD || "Alliance@2026",

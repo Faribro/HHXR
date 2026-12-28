@@ -32,11 +32,17 @@ import {
 import {
   countActiveColumnFilters,
   getFacetedOptions,
-  getRowHighlightTier,
   matchesColumnFilters,
   type ColumnFilterState,
   type FilterableColumnKey,
 } from "@/lib/linelistFilters";
+import {
+  INMATE_ROW_LEGEND_ORDER,
+  INMATE_ROW_THEMES,
+  computeInmateThemeCounts,
+  resolveInmateRowTheme,
+  type InmateRowThemeKey,
+} from "@/lib/linelistRowTheme";
 import { TopHeader } from "./TopHeader";
 import { CascadeKpiStrip, type CascadeStageFilter } from "./CascadeKpiStrip";
 import { ColumnFilterHeader } from "./ColumnFilterHeader";
@@ -82,6 +88,7 @@ function stageToFilter(stage: CascadeStageFilter): StatusFilter {
   switch (stage) {
     case "screened":
       return "all";
+    case "suspected":
     case "referred":
       return "presumptive";
     case "diagnosed":
@@ -103,6 +110,7 @@ export function DailyLinelistClient({
   const [scopeMode, setScopeMode] = useState<"day" | "month">("day");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [themeFilter, setThemeFilter] = useState<InmateRowThemeKey | "ALL">("ALL");
   const [selectedStage, setSelectedStage] = useState<CascadeStageFilter | null>(null);
   const [columnFilters, setColumnFilters] = useState<ColumnFilterState>({});
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -150,10 +158,33 @@ export function DailyLinelistClient({
     return data.records;
   }, [data.monthRecords, data.records, scopeMode]);
 
+  const toThemeInput = (r: InmateRecord) => ({
+    isSuspected: r.isPresumptive,
+    cxrResult: r.cxrResult,
+    referredDate: r.isReferred ? r.referralFacility || "referred" : null,
+    referralStatus: r.isReferred ? "referred" : null,
+    isTbPositive: r.isTbDiagnosed,
+    isHivPositive: r.isHivPositive,
+    diagnosisResult: r.diagnosisResult,
+    tbTxInitiated: r.isTbTreatmentInitiated,
+    artInitiated: r.isArtInitiated,
+    tbTxDate: r.tbTreatmentDate,
+    artDate: r.artDate,
+  });
+
+  const themeCounts = useMemo(
+    () => computeInmateThemeCounts(scopedRecords.map(toThemeInput)),
+    [scopedRecords]
+  );
+
   const baseFilteredRecords = useMemo(() => {
     const q = search.trim().toLowerCase();
     return scopedRecords.filter((r) => {
-      if (selectedStage === "diagnosed") {
+      if (themeFilter !== "ALL") {
+        if (resolveInmateRowTheme(toThemeInput(r)).key !== themeFilter) {
+          return false;
+        }
+      } else if (selectedStage === "diagnosed") {
         const hasDx = r.isTbDiagnosed || r.isHivPositive;
         if (!hasDx) return false;
       } else if (statusFilter === "presumptive" && !r.isPresumptive) {
@@ -174,7 +205,7 @@ export function DailyLinelistClient({
         r.derivedStatusLabel.toLowerCase().includes(q)
       );
     });
-  }, [scopedRecords, search, selectedStage, statusFilter]);
+  }, [scopedRecords, search, selectedStage, statusFilter, themeFilter]);
 
   const filteredRecords = useMemo(
     () =>
@@ -383,8 +414,13 @@ export function DailyLinelistClient({
       },
     ];
 
-    const dcmUrl = `${baseUrl}/api/v1/files/dicom?patient_id=${encodeURIComponent(r.inmateId)}`;
-    const pdfUrl = `${baseUrl}/api/v1/files/pdf?patient_id=${encodeURIComponent(r.inmateId)}`;
+    const viewerQs = new URLSearchParams();
+    if (data.date) viewerQs.set("date", data.date);
+    if (r.prisonFacility) viewerQs.set("facility", r.prisonFacility);
+    const viewerTail = viewerQs.toString() ? `?${viewerQs.toString()}` : "";
+    const dcmUrl = `/viewer/scan/${encodeURIComponent(data.stateCode)}/${encodeURIComponent(r.inmateId)}${viewerTail}`;
+    const pdfUrl = `/viewer/report/${encodeURIComponent(data.stateCode)}/${encodeURIComponent(r.inmateId)}${viewerTail}`;
+    void baseUrl;
 
     return (
       <div
@@ -645,66 +681,81 @@ export function DailyLinelistClient({
           onSelectStage={handleToggleStage}
         />
 
-        {/* 3. Unified Swiss Architectural Ledger */}
-        <section className="w-full mt-4 bg-white border-[1.5px] border-[#111111] rounded-[2px] overflow-visible">
-          {/* A. Unified Toolbar Row */}
-          <div className="print:hidden border-b-[1.5px] border-[#111111] flex flex-wrap lg:flex-nowrap items-stretch min-h-[48px]">
-            {/* Left — Borderless Search Compartment */}
-            <div className="relative w-full sm:w-[210px] xl:w-[250px] shrink-0 flex items-center border-b lg:border-b-0 sm:border-r border-[#111111] px-3 h-12 lg:h-auto">
-              <Search className="w-3.5 h-3.5 text-neutral-500 shrink-0 mr-2" aria-hidden="true" />
+        {/* 3. Light Comic-Swiss Architectural Ledger */}
+        <section className="w-full mt-4 bg-white border-2 border-[#0F172A] rounded-none shadow-[4px_4px_0_#0F172A] overflow-visible">
+          {/* A. Single Unified Color-Coded Toolbar Row (Search + 6 Color Pills + Export CSV) */}
+          <div className="print:hidden border-b-2 border-[#0F172A] bg-white px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+            {/* Left — Framed Search Input */}
+            <div className="relative w-full sm:w-[220px] xl:w-[240px] shrink-0 flex items-center border-[1.5px] border-[#0F172A] rounded-[2px] bg-white px-2.5 py-1.5 focus-within:bg-[#FFFDF5]">
+              <Search className="w-3.5 h-3.5 text-[#475569] shrink-0 mr-2" aria-hidden="true" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search ID, name, facility..."
                 aria-label="Search inmates by ID, name, or facility"
-                className="w-full h-full bg-transparent text-[12px] font-medium text-[#0A0A0A] placeholder:text-neutral-400 outline-none"
+                className="w-full bg-transparent text-[12.5px] font-medium text-[#0F172A] placeholder:text-slate-400 outline-none"
               />
               {search && (
                 <button
                   type="button"
                   onClick={() => setSearch("")}
                   aria-label="Clear search"
-                  className="p-0.5 text-neutral-500 hover:text-[#0A0A0A] shrink-0 cursor-pointer"
+                  className="p-0.5 text-neutral-500 hover:text-[#0F172A] shrink-0 cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
               )}
             </div>
 
-            {/* Center — Underline Filter Tab Rail (all 7 fit on one line at 1280px) */}
+            {/* Center — 6 Interactive Color-Coded Filter Pills (Sum strictly to All) */}
             <div
-              role="tablist"
-              aria-label="Filter linelist by clinical status"
-              className="flex-1 min-w-0 overflow-x-auto lg:overflow-x-visible flex items-stretch px-2.5 xl:px-3 gap-2.5 xl:gap-4 min-h-[44px] lg:min-h-0"
+              role="group"
+              aria-label="Filter linelist by stage color"
+              className="flex flex-wrap items-center gap-1.5 flex-1 min-w-0 justify-start lg:justify-center"
             >
-              {filterTabs.map(([key, label, count]) => {
-                const isActive = statusFilter === key && selectedStage !== "diagnosed";
+              <button
+                type="button"
+                aria-pressed={themeFilter === "ALL" && statusFilter === "all" && !selectedStage}
+                onClick={() => {
+                  setThemeFilter("ALL");
+                  setStatusFilter("all");
+                  setSelectedStage(null);
+                }}
+                className={`inline-flex items-center rounded-[4px] border-[1.5px] border-[#0F172A] px-2.5 py-1 text-[11px] tabular-nums whitespace-nowrap transition-all cursor-pointer ${
+                  themeFilter === "ALL" && statusFilter === "all" && !selectedStage
+                    ? "bg-[#0F172A] text-white font-bold shadow-[2px_2px_0_#94A3B8]"
+                    : "bg-white text-[#0F172A] font-semibold hover:bg-slate-100"
+                }`}
+              >
+                All ({themeCounts.ALL.toLocaleString("en-IN")})
+              </button>
+
+              {INMATE_ROW_LEGEND_ORDER.map((k) => {
+                const t = INMATE_ROW_THEMES[k];
+                const isActive = themeFilter === k;
                 return (
                   <button
-                    key={key}
+                    key={t.key}
                     type="button"
-                    role="tab"
-                    aria-selected={isActive}
+                    aria-pressed={isActive}
                     onClick={() => {
                       setSelectedStage(null);
-                      setStatusFilter(key);
+                      setStatusFilter("all");
+                      setThemeFilter((prev) => (prev === k ? "ALL" : k));
                     }}
-                    className={`relative shrink-0 px-0.5 flex items-center text-[10.5px] xl:text-[11.5px] tracking-[0.04em] uppercase whitespace-nowrap tabular-nums transition-colors cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 rounded-[4px] border-[1.5px] px-2.5 py-1 text-[11px] tabular-nums whitespace-nowrap transition-all cursor-pointer ${t.legendClass} ${
                       isActive
-                        ? "font-extrabold text-[#0A0A0A]"
-                        : count > 0
-                        ? "font-bold text-[#111111] hover:text-[#0A0A0A]"
-                        : "font-semibold text-[#94A3B8] hover:text-[#64748B]"
+                        ? "ring-2 ring-[#0F172A] shadow-[2px_2px_0_#0F172A] font-bold"
+                        : "font-semibold hover:brightness-95"
                     }`}
                   >
-                    {label} ({count.toLocaleString("en-IN")})
-                    {isActive && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute left-0 right-0 bottom-0 h-[3px] bg-[#0A0A0A]"
-                      />
-                    )}
+                    <span
+                      aria-hidden="true"
+                      className="w-[7px] h-[7px] rounded-[1px] shrink-0"
+                      style={{ backgroundColor: t.swatchHex }}
+                    />
+                    {t.label} ({themeCounts[k].toLocaleString("en-IN")})
                   </button>
                 );
               })}
@@ -713,7 +764,7 @@ export function DailyLinelistClient({
                 <button
                   type="button"
                   onClick={() => setSelectedStage(null)}
-                  className="my-auto shrink-0 inline-flex items-center gap-1 border border-[#0A0A0A] rounded-[2px] px-2 py-0.5 text-[10.5px] font-bold text-[#0A0A0A] whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1 border border-[#0F172A] rounded-[2px] px-2 py-0.5 text-[10.5px] font-bold text-[#0F172A] whitespace-nowrap cursor-pointer"
                 >
                   Filtered: Diagnosed
                   <X className="w-3 h-3" aria-hidden="true" />
@@ -721,11 +772,11 @@ export function DailyLinelistClient({
               )}
             </div>
 
-            {/* Right — Export CSV */}
+            {/* Right — Ink-Framed Export CSV */}
             <button
               type="button"
               onClick={handleExportCsv}
-              className="shrink-0 px-3 xl:px-4 h-11 lg:h-auto border-t lg:border-t-0 lg:border-l border-[#111111] inline-flex items-center gap-1.5 text-[11px] xl:text-[11.5px] font-extrabold tracking-[0.05em] uppercase text-[#15803D] hover:bg-[#F0FDF4] whitespace-nowrap transition-colors cursor-pointer w-full sm:w-auto justify-center"
+              className="shrink-0 inline-flex items-center gap-1.5 bg-white border-[1.5px] border-[#0F172A] shadow-[2px_2px_0_#0F172A] rounded-[2px] px-3 py-1.5 text-[11.5px] font-bold tracking-[0.04em] uppercase text-[#047857] hover:bg-[#ECFDF5] active:translate-x-[1px] active:translate-y-[1px] active:shadow-[1px_1px_0_#0F172A] whitespace-nowrap transition-all cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 shrink-0" strokeWidth={2.4} aria-hidden="true" />
               Export CSV
@@ -792,12 +843,12 @@ export function DailyLinelistClient({
                       onApply={(vals) => setColFilter(colKey, vals)}
                     />
                   ))}
-                  <th className="py-3 px-1.5 text-center bg-white text-[10px] xl:text-[11px] font-extrabold uppercase tracking-[0.06em] text-[#0A0A0A] print:hidden">
+                  <th className="py-3 px-1.5 text-center bg-[#FAF6EC] text-[10.5px] xl:text-[11px] font-bold uppercase tracking-[0.04em] text-[#0F172A] whitespace-nowrap print:hidden">
                     Actions
                   </th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody key={`${scopeMode}-${themeFilter}-${statusFilter}-${search}-${data.date}`}>
                 {filteredRecords.map((r, rowIdx) => {
                   const isLast = rowIdx === filteredRecords.length - 1;
                   const segments = buildInmateStageSegments(r);
@@ -825,20 +876,41 @@ export function DailyLinelistClient({
                       r.derivedStatus === "pending_diagnosis");
                   const isTbTxPending = r.isTbDiagnosed && !r.isTbTreatmentInitiated;
                   const isArtPending = r.isHivPositive && !r.isArtInitiated;
-                  const rowHighlight = getRowHighlightTier(r);
-                  const tdWash = `${rowHighlight.rowBgClass} ${rowHighlight.rowHoverClass} transition-colors`;
+                  const rowTheme = resolveInmateRowTheme({
+                    isSuspected: r.isPresumptive,
+                    cxrResult: r.cxrResult,
+                    referredDate: r.isReferred ? r.referralFacility || "referred" : null,
+                    referralStatus: r.isReferred ? "referred" : null,
+                    isTbPositive: r.isTbDiagnosed,
+                    isHivPositive: r.isHivPositive,
+                    diagnosisResult: r.diagnosisResult,
+                    tbTxInitiated: r.isTbTreatmentInitiated,
+                    artInitiated: r.isArtInitiated,
+                    tbTxDate: r.tbTreatmentDate,
+                    artDate: r.artDate,
+                  });
+                  const hasPendingAction =
+                    rowTheme.key !== "NORMAL" &&
+                    rowTheme.key !== "TX_INITIATED" &&
+                    (isRefPending || isDxPending || isTbTxPending || isArtPending);
+                  const tdWash = `${rowTheme.rowBgClass} ${rowTheme.rowHoverClass} transition-colors`;
 
                   return (
                     <tr
                       key={`${r.inmateId}-${r.cxrDate}`}
-                      className={`group ${isLast ? "" : "border-b border-[#1A1A1A]"}`}
+                      style={
+                        {
+                          "--row-bg": rowTheme.rowBgHex,
+                          "--row-hover": rowTheme.rowHoverHex,
+                          "--row-accent": rowTheme.stageAccentHex,
+                          backgroundColor: rowTheme.rowBgHex,
+                        } as React.CSSProperties
+                      }
+                      className={`group linelist-themed-row ${rowTheme.rowClass} ${hasPendingAction ? "animate-pending-row" : ""} ${isLast ? "" : "border-b border-[#0F172A]/20"} transition-colors`}
                     >
-                      {/* INMATE ID (with inset 3px left accent stripe — zero shift to table-fixed grid) */}
+                      {/* INMATE ID (4px inset left edge accent stripe) */}
                       <td
-                        style={{
-                          boxShadow: `inset ${rowHighlight.stripeWidthPx}px 0 0 0 ${rowHighlight.stripeColor}`,
-                        }}
-                        className={`py-3.5 px-2 xl:px-3 border-r border-[#1A1A1A] font-mono text-[11px] xl:text-[11.5px] font-bold text-[#1E3A8A] whitespace-nowrap tabular-nums ${tdWash}`}
+                        className={`py-3.5 px-2 xl:px-3 border-r border-[#0F172A]/15 font-mono text-[11px] xl:text-[11.5px] font-bold text-[#1E3A8A] whitespace-nowrap tabular-nums ${rowTheme.insetStripeClass} ${tdWash}`}
                       >
                         {r.inmateId}
                       </td>
@@ -860,39 +932,28 @@ export function DailyLinelistClient({
                         {r.prisonFacility || <EmDash />}
                       </td>
 
-                      {/* STAGE — 5-Segment Micro Cascade Bar */}
-                      <td className={`py-3.5 px-2 xl:px-3 border-r border-[#1A1A1A] whitespace-nowrap ${tdWash}`}>
+                      {/* STAGE — 5-Segment Micro Cascade Bar (matched to row theme) */}
+                      <td className={`py-3.5 px-2 xl:px-3 border-r border-[#0F172A]/15 whitespace-nowrap ${tdWash}`}>
                         <div
                           className="flex items-center gap-[3px]"
-                          title={stageSummary}
-                          aria-label={stageSummary}
+                          title={`${rowTheme.label} · ${stageSummary}`}
+                          aria-label={`${rowTheme.label} · ${stageSummary}`}
                         >
-                          {segments.map((seg) => {
-                            if (seg.status === "filled") {
-                              return (
-                                <span
-                                  key={seg.key}
-                                  className="w-2.5 h-1.5 rounded-[1px] shrink-0"
-                                  style={{ backgroundColor: seg.color }}
-                                />
-                              );
-                            }
-                            if (seg.status === "pending") {
-                              return (
-                                <span
-                                  key={seg.key}
-                                  className="w-2.5 h-1.5 rounded-[1px] bg-white border-[1.5px] shrink-0"
-                                  style={{ borderColor: seg.color }}
-                                />
-                              );
-                            }
-                            return (
-                              <span
-                                key={seg.key}
-                                className="w-2.5 h-1.5 rounded-[1px] border border-slate-200 bg-transparent shrink-0"
-                              />
-                            );
-                          })}
+                          {[1, 2, 3, 4, 5].map((n) => (
+                            <span
+                              key={n}
+                              className={`w-2.5 h-1.5 rounded-[1px] shrink-0 ${
+                                n <= rowTheme.filledSegments
+                                  ? ""
+                                  : "border border-[#0F172A]/25 bg-white/60"
+                              }`}
+                              style={
+                                n <= rowTheme.filledSegments
+                                  ? { backgroundColor: rowTheme.stageAccentHex }
+                                  : undefined
+                              }
+                            />
+                          ))}
                         </div>
                       </td>
 
@@ -913,19 +974,12 @@ export function DailyLinelistClient({
                       </td>
 
                       {/* REFERRAL */}
-                      <td
-                        className={`py-3.5 px-2 xl:px-3 border-r border-[#1A1A1A] text-[12px] leading-snug ${
-                          isRefPending ? "bg-[#FDE68A]/75 transition-colors" : tdWash
-                        }`}
-                      >
+                      <td className={`py-3.5 px-2 xl:px-3 border-r border-[#0F172A]/15 text-[12px] leading-snug ${tdWash}`}>
                         {r.isReferred && r.referralFacility ? (
-                          <span className="text-[#111111]">{r.referralFacility}</span>
+                          <span className="font-semibold text-[#075985]">{r.referralFacility}</span>
                         ) : isRefPending ? (
-                          <span className="inline-flex items-center gap-1.5 font-bold text-[#B45309] whitespace-nowrap">
-                            <span
-                              aria-hidden="true"
-                              className="w-2 h-2 rounded-full border-[1.5px] border-[#B45309] bg-transparent shrink-0"
-                            />
+                          <span className="inline-flex items-center gap-1.5 rounded-full border-[1.5px] border-[#E11D48] bg-[#FFF1F2] px-2.5 py-0.5 text-[11px] font-bold text-[#BE123C] animate-pending-pill hover:shadow-[0_0_0_3px_rgba(225,29,72,0.18)] whitespace-nowrap">
+                            <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[#E11D48] shrink-0" />
                             Pending
                           </span>
                         ) : (
@@ -947,11 +1001,8 @@ export function DailyLinelistClient({
                             )}
                           </div>
                         ) : isDxPending ? (
-                          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-bold text-[#B91C1C] whitespace-nowrap">
-                            <span
-                              aria-hidden="true"
-                              className="w-2 h-2 rounded-full border-[1.5px] border-[#DC2626] bg-transparent shrink-0"
-                            />
+                          <span className="inline-flex items-center gap-1.5 rounded-full border-[1.5px] border-[#E11D48] bg-[#FFF1F2] px-2.5 py-0.5 text-[11px] font-bold text-[#BE123C] animate-pending-pill hover:shadow-[0_0_0_3px_rgba(225,29,72,0.18)] whitespace-nowrap">
+                            <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[#E11D48] shrink-0" />
                             Pending
                           </span>
                         ) : (
@@ -962,26 +1013,17 @@ export function DailyLinelistClient({
                       {/* TB TX */}
                       <td
                         title={r.tbTreatmentDate || undefined}
-                        className={`py-3.5 px-2 xl:px-3 border-r border-[#1A1A1A] text-[12px] whitespace-nowrap tabular-nums ${
-                          isTbTxPending ? "bg-[#BAE6FD]/75 transition-colors" : tdWash
-                        }`}
+                        className={`py-3.5 px-2 xl:px-3 border-r border-[#0F172A]/15 text-[12px] whitespace-nowrap tabular-nums ${tdWash}`}
                       >
                         {r.isTbTreatmentInitiated ? (
-                          <span className="inline-flex items-center gap-1.5 font-bold text-[#0284C7]">
-                            <span
-                              aria-hidden="true"
-                              className="w-2.5 h-1 rounded-full bg-[#0EA5E9] shrink-0"
-                            />
+                          <span className="inline-flex items-center gap-1 rounded-full border border-[#15803D] bg-white/80 px-2 py-0.5 text-[10.5px] font-bold text-[#14532D]">
                             {r.tbTreatmentDate
-                              ? formatShortDayMon("", r.tbTreatmentDate)
+                              ? `${formatShortDayMon("", r.tbTreatmentDate)} • Initiated`
                               : "Initiated"}
                           </span>
                         ) : isTbTxPending ? (
-                          <span className="inline-flex items-center gap-1.5 font-bold text-[#0369A1]">
-                            <span
-                              aria-hidden="true"
-                              className="w-2 h-2 rounded-full border-[1.5px] border-[#0369A1] bg-transparent shrink-0"
-                            />
+                          <span className="inline-flex items-center gap-1.5 rounded-full border-[1.5px] border-[#E11D48] bg-[#FFF1F2] px-2.5 py-0.5 text-[11px] font-bold text-[#BE123C] animate-pending-pill hover:shadow-[0_0_0_3px_rgba(225,29,72,0.18)] whitespace-nowrap">
+                            <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[#E11D48] shrink-0" />
                             Pending
                           </span>
                         ) : (
@@ -992,24 +1034,15 @@ export function DailyLinelistClient({
                       {/* ART */}
                       <td
                         title={r.artDate || undefined}
-                        className={`py-3.5 px-2 xl:px-3 border-r border-[#1A1A1A] text-[12px] whitespace-nowrap tabular-nums ${
-                          isArtPending ? "bg-[#BBF7D0]/75 transition-colors" : tdWash
-                        }`}
+                        className={`py-3.5 px-2 xl:px-3 border-r border-[#0F172A]/15 text-[12px] whitespace-nowrap tabular-nums ${tdWash}`}
                       >
                         {r.isArtInitiated ? (
-                          <span className="inline-flex items-center gap-1.5 font-bold text-[#15803D]">
-                            <span
-                              aria-hidden="true"
-                              className="w-2.5 h-1 rounded-full bg-[#22C55E] shrink-0"
-                            />
-                            {r.artDate ? formatShortDayMon("", r.artDate) : "Initiated"}
+                          <span className="inline-flex items-center gap-1 rounded-full border border-[#15803D] bg-white/80 px-2 py-0.5 text-[10.5px] font-bold text-[#14532D]">
+                            {r.artDate ? `${formatShortDayMon("", r.artDate)} • Initiated` : "Initiated"}
                           </span>
                         ) : isArtPending ? (
-                          <span className="inline-flex items-center gap-1.5 font-bold text-[#14532D]">
-                            <span
-                              aria-hidden="true"
-                              className="w-2 h-2 rounded-full border-[1.5px] border-[#14532D] bg-transparent shrink-0"
-                            />
+                          <span className="inline-flex items-center gap-1.5 rounded-full border-[1.5px] border-[#E11D48] bg-[#FFF1F2] px-2.5 py-0.5 text-[11px] font-bold text-[#BE123C] animate-pending-pill hover:shadow-[0_0_0_3px_rgba(225,29,72,0.18)] whitespace-nowrap">
+                            <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[#E11D48] shrink-0" />
                             Pending
                           </span>
                         ) : (
@@ -1033,10 +1066,10 @@ export function DailyLinelistClient({
                           }}
                           aria-haspopup="menu"
                           aria-expanded={openMenuId === r.inmateId}
-                          className={`inline-flex items-center gap-1 rounded-[2px] border px-2 py-1 text-[10px] font-extrabold tracking-[0.04em] uppercase transition-colors cursor-pointer ${
+                          className={`inline-flex items-center gap-1 rounded-[2px] border-[1.5px] border-[#0F172A] shadow-[2px_2px_0_#0F172A] px-2.5 py-1 text-[11px] font-bold tracking-[0.04em] uppercase transition-all cursor-pointer ${
                             openMenuId === r.inmateId
-                              ? "border-[#0A0A0A] bg-[#0A0A0A] text-white"
-                              : "border-[#0A0A0A] bg-white text-[#0A0A0A] hover:bg-[#0A0A0A] hover:text-white"
+                              ? "bg-[#0F172A] text-white shadow-none"
+                              : "bg-white text-[#0F172A] hover:bg-[#FFF8E6]"
                           }`}
                         >
                           Actions

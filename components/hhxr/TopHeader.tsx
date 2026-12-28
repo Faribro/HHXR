@@ -22,6 +22,7 @@ import {
   formatUtilityRoleLabel,
   useScrollHeader,
 } from "@/lib/useScrollHeader";
+import { AnimatedVisionEye } from "./AnimatedVisionEye";
 
 interface TopHeaderProps {
   mode: "pm" | "state";
@@ -58,17 +59,21 @@ export function TopHeader({
 
   const { isCompact, progress } = useScrollHeader(open || bellOpen);
 
+  const isPmUser = session?.user?.role === "PM";
+  const isVisionActive = pathname.startsWith("/vision");
   const effectiveBadge =
     roleBadge ||
     (mode === "pm"
-      ? "PROJECT MANAGER (PM)"
+      ? "PROGRAM MANAGER (PM)"
+      : isPmUser
+      ? `PROGRAM MANAGER (${(stateName || stateCode || "STATE").toUpperCase()})`
       : `SPM & M&E (${(stateName || stateCode || "STATE").toUpperCase()})`);
 
   const utilityRoleLabel = formatUtilityRoleLabel(mode, session?.user?.role, stateCode);
   const routeContext = formatHeaderRouteContext(pathname, { stateName, stateCode });
 
   const displayName =
-    session?.user?.name || (mode === "pm" ? "Project Manager" : "SPM / M&E Officer");
+    session?.user?.name || (mode === "pm" ? "Program Manager" : "SPM / M&E Officer");
   const displayEmail = session?.user?.email || "";
 
   useEffect(() => {
@@ -106,27 +111,33 @@ export function TopHeader({
         {/* Left Compartment: Brand Lockup */}
         <Link
           href={mode === "pm" ? "/dashboard/pm" : `/dashboard/${stateCode || "MP"}`}
-          className="flex items-center gap-2.5 shrink-0"
+          className="flex items-center gap-3 shrink-0"
         >
-          <div className="flex items-center justify-center shrink-0">
+          <div className="flex items-center justify-center shrink-0 overflow-hidden">
             <Image
               src="/logo.png"
-              alt="MoHFW & India HIV/AIDS Alliance"
-              width={28}
-              height={28}
-              className={`object-contain w-auto transition-transform duration-200 motion-reduce:transition-none ${
-                isCompact ? "h-6 scale-95" : "h-7 scale-100"
+              alt="India HIV/AIDS Alliance"
+              width={44}
+              height={44}
+              priority
+              className={`object-contain aspect-square transition-[height,width] duration-200 motion-reduce:transition-none ${
+                isCompact ? "h-8 w-8" : "h-11 w-11"
               }`}
             />
           </div>
-          <span className="h-5 w-px bg-[#CBD5E1] shrink-0" aria-hidden="true" />
+          <span
+            className={`w-px bg-[#CBD5E1] shrink-0 transition-[height] duration-200 motion-reduce:transition-none ${
+              isCompact ? "h-5" : "h-6"
+            }`}
+            aria-hidden="true"
+          />
           <div className="flex items-center gap-2">
             <span
-              className={`font-extrabold tracking-[0.02em] text-[#0F2942] leading-none whitespace-nowrap transition-[font-size] duration-200 motion-reduce:transition-none ${
+              className={`font-extrabold tracking-[0.03em] text-[#0F2942] leading-none whitespace-nowrap transition-[font-size] duration-200 motion-reduce:transition-none ${
                 isCompact ? "text-[13.5px]" : "text-[15px]"
               }`}
             >
-              SAMADHAAN OS
+              SAMADHAAN
             </span>
             <span className="bg-[#0A0A0A] text-white rounded-[2px] px-1.5 py-0.5 text-[10.5px] font-extrabold tracking-[0.08em] leading-none whitespace-nowrap">
               HHXR
@@ -149,7 +160,27 @@ export function TopHeader({
         </div>
 
         {/* Right Compartment: Unified Swiss Segmented Utility Bar */}
-        <div ref={utilityRef} className="relative flex items-center shrink-0 print:hidden">
+        <div ref={utilityRef} className="relative flex items-center gap-2 sm:gap-3 shrink-0 print:hidden">
+          {isPmUser && (
+            <Link
+              href="/vision"
+              prefetch={true}
+              aria-current={isVisionActive ? "page" : undefined}
+              aria-label="Medical Files"
+              title="Open Medical Files (File Transmitter)"
+              data-testid="top-header-vision-btn"
+              className={`group inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 rounded-[2px] border-[1.5px] border-[#0F172A] text-[11.5px] sm:text-[12.5px] font-bold tracking-[0.01em] transition-colors motion-reduce:transition-none shrink-0 whitespace-nowrap ${
+                isCompact ? "h-7" : "h-9"
+              } ${
+                isVisionActive
+                  ? "bg-[#0F172A] text-white shadow-none"
+                  : "bg-[#EDE9FE] text-[#0F172A] shadow-[2px_2px_0_#0F172A] hover:bg-[#DDD6FE] active:translate-x-[1px] active:translate-y-[1px] active:shadow-[1px_1px_0_#0F172A]"
+              }`}
+            >
+              <AnimatedVisionEye active={isVisionActive} />
+              <span>Medical Files</span>
+            </Link>
+          )}
           <div
             className={`inline-flex items-stretch border-[1.5px] border-[#0A0A0A] rounded-[2px] bg-white divide-x divide-[#111111] overflow-hidden transition-[height] duration-200 ease-out motion-reduce:transition-none ${
               isCompact ? "h-7" : "h-9"
@@ -261,17 +292,15 @@ export function TopHeader({
             >
               {/* 1. Identity & Role Header */}
               <div className="px-3 py-2.5 bg-neutral-50 border border-neutral-200 rounded-[2px]">
-                <div className="text-sm font-bold text-[#0A0A0A] truncate">
-                  {displayName}
-                </div>
-                {displayEmail && (
-                  <div className="text-xs text-neutral-600 truncate mt-0.5">
-                    {displayEmail}
+                {mode === "pm" ? (
+                  <div className="text-sm font-bold text-[#0A0A0A] truncate">
+                    Program Manager
                   </div>
+                ) : (
+                  <span className="bg-[#0A0A0A] text-white text-[10.5px] font-bold px-2 py-0.5 rounded-[2px] inline-block tracking-[0.06em] uppercase">
+                    {effectiveBadge}
+                  </span>
                 )}
-                <span className="bg-[#0A0A0A] text-white text-[10.5px] font-bold px-2 py-0.5 rounded-[2px] inline-block mt-1.5 tracking-[0.06em] uppercase">
-                  {effectiveBadge}
-                </span>
               </div>
 
               {/* 2. Google Sheets & Live Sync */}

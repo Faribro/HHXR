@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getVertexCalendar } from "@/lib/sheetsEngine";
+import { getEngineDiagnostics, getVertexCalendar } from "@/lib/sheetsEngine";
 
 export async function GET(
   req: NextRequest,
   context: { params: Promise<{ stateCode: string }> }
 ) {
+  const t0 = performance.now();
   try {
     const { stateCode } = await context.params;
     const month = req.nextUrl.searchParams.get("month") || "2026-02";
@@ -16,9 +17,12 @@ export async function GET(
     if (!payload) {
       return NextResponse.json({ error: `State '${stateCode}' not found` }, { status: 404 });
     }
+    const dur = (performance.now() - t0).toFixed(2);
+    const src = getEngineDiagnostics().source;
     return NextResponse.json(payload, {
       headers: {
         "Cache-Control": "private, max-age=30, stale-while-revalidate=120",
+        "Server-Timing": `index;dur=${dur}, source;desc=${src}`,
       },
     });
   } catch (err) {

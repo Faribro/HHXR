@@ -1,9 +1,27 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
+import { ArrowRight, X } from "lucide-react";
 import type { HeatmapBucket } from "@/types/hhxr";
 import { AVAILABLE_YEARS } from "@/lib/monthNav";
+import {
+  buildYearCalendarGrid,
+  computeCascadeFunnel,
+  computeQuartileScale,
+  computeSqrtBarWidth,
+  formatDmySlash,
+  formatIstTooltipDate,
+  formatIstUpperDate,
+  formatPercentLabel,
+  getCurrentIstDateIso,
+  getHeatmapPalette,
+  getMetricValue,
+  WEEKDAY_LABELS,
+  type CalendarGridCell,
+  type CascadeFunnelCounts,
+  type HeatmapMetric,
+} from "@/lib/heatmapModel";
 
 interface ConsistencyHeatmapProps {
   title: string;
@@ -12,30 +30,13 @@ interface ConsistencyHeatmapProps {
   year: number;
   availableYears?: number[];
   onYearChange?: (year: number) => void;
+  onSelectDate?: (isoDate: string | null) => void;
+  selectedDate?: string | null;
   stateCode?: string;
+  fallbackFullYearFunnel?: Partial<CascadeFunnelCounts>;
 }
 
-const MONTH_LABELS = [
-  "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
-  "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
-] as const;
-
-const LEVEL_COLORS: Record<number, string> = {
-  0: "bg-[#F0FDF4] border-[#0A0A0A]/15",
-  1: "bg-[#86EFAC] border-[#16A34A]/40",
-  2: "bg-[#22C55E] border-[#15803D]/50",
-  3: "bg-[#15803D] border-[#14532D]/70",
-  4: "bg-[#14532D] border-[#14532D]",
-};
-
-interface CellInfo {
-  date: string;
-  count: number;
-  level: number;
-  inYear: boolean;
-  colIndex: number;
-  rowIndex: number;
-}
+const CELL_GAP_PX = 4;
 
 export function ConsistencyHeatmap({
   title,
@@ -44,103 +45,263 @@ export function ConsistencyHeatmap({
   year,
   availableYears = [...AVAILABLE_YEARS],
   onYearChange,
+  onSelectDate,
+  selectedDate = null,
   stateCode,
+  fallbackFullYearFunnel,
 }: ConsistencyHeatmapProps) {
   const router = useRouter();
   const params = useParams<{ state?: string }>();
-  const resolvedState = stateCode || (typeof params?.state === "string" ? params.state : undefined);
+  const resolvedState =
+    stateCode || (typeof params?.state === "string" ? params.state : undefined);
 
-  const [hoveredCell, setHoveredCell] = useState<CellInfo | null>(null);
+  const [metric, setMetric] = useState<HeatmapMetric>("all");
+  const [hoveredCell, setHoveredCell] = useState<CalendarGridCell | null>(null);
+  const [internalSelectedDate, setInternalSelectedDate] = useState<string | null>(null);
 
-  const { weeks, monthPositions } = useMemo(() => {
+  const activeSelectedDate = onSelectDate ? selectedDate : internalSelectedDate;
+  const todayIst = useMemo(() => getCurrentIstDateIso(), []);
+  const palette = useMemo(() => getHeatmapPalette(metric), [metric]);
+
+  const setSelected = (nextDate: string | null) => {
+    if (onSelectDate) {
+      onSelectDate(nextDate);
+    } else {
+      setInternalSelectedDate(nextDate);
+    }
+  };
+
+  // Pressing Escape clears selected day filter back to Full Year
+  useEffect(() => {
+    if (!activeSelectedDate) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelected(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  const grid = useMemo(() => buildYearCalendarGrid(year), [year]);
+
+  const bucketMap = useMemo(() => {
     const map = new Map<string, HeatmapBucket>();
     for (const b of buckets) {
       map.set(b.date, b);
     }
+    return map;
+  }, [buckets]);
 
-    const start = new Date(Date.UTC(year, 0, 1));
-    const end = new Date(Date.UTC(year, 11, 31));
-    // Align start to Monday
-    const dayOfWeek = start.getUTCDay(); // 0 Sun..6 Sat
-    const offset = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
-    start.setUTCDate(start.getUTCDate() + offset);
+  const funnel = useMemo(
+    () =>
+      computeCascadeFunnel(
+        buckets,
+        year,
+        activeSelectedDate,
+        fallbackFullYearFunnel
+      ),
+    [buckets, year, activeSelectedDate, fallbackFullYearFunnel]
+  );
 
-    const cols: CellInfo[][] = [];
-    const mPos: Array<{ label: string; colIndex: number }> = [];
-    const seenMonths = new Set<number>();
-
-    const cursor = new Date(start.getTime());
-    let colIdx = 0;
-
-    while (cursor <= end || cursor.getUTCDay() !== 1) {
-      const col: CellInfo[] = [];
-      for (let r = 0; r < 7; r++) {
-        const y = cursor.getUTCFullYear();
-        const m = cursor.getUTCMonth();
-        const d = cursor.getUTCDate();
-        const iso = `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-        const inYear = y === year;
-
-        if (inYear && d <= 7 && !seenMonths.has(m)) {
-          seenMonths.add(m);
-          mPos.push({ label: MONTH_LABELS[m], colIndex: colIdx });
-        }
-
-        const bucket = map.get(iso);
-        col.push({
-          date: iso,
-          count: bucket?.count || 0,
-          level: bucket?.level || 0,
-          inYear,
-          colIndex: colIdx,
-          rowIndex: r,
-        });
-        cursor.setUTCDate(cursor.getUTCDate() + 1);
+  const quartile = useMemo(() => {
+    const counts: number[] = [];
+    for (const b of buckets) {
+      if (b.date.startsWith(`${year}-`)) {
+        counts.push(getMetricValue(b, metric));
       }
-      cols.push(col);
-      colIdx += 1;
-      if (colIdx > 54) break;
     }
+    return computeQuartileScale(counts);
+  }, [buckets, year, metric]);
 
-    return { weeks: cols, monthPositions: mPos };
-  }, [buckets, year]);
-
-  const handleCellClick = (cell: CellInfo) => {
-    if (!cell.inYear || cell.count <= 0 || !resolvedState) return;
-    const ym = cell.date.slice(0, 7);
-    router.push(`/dashboard/${encodeURIComponent(resolvedState)}/${ym}/${cell.date}`);
+  const handleCellSelect = (cell: CalendarGridCell) => {
+    if (!cell.inYear) return;
+    const nextDate = activeSelectedDate === cell.date ? null : cell.date;
+    setSelected(nextDate);
+    const bucket = bucketMap.get(cell.date);
+    const val = getMetricValue(bucket, metric);
+    if (resolvedState && nextDate && val > 0) {
+      const ym = nextDate.slice(0, 7);
+      router.push(`/dashboard/${encodeURIComponent(resolvedState)}/${ym}/${nextDate}`);
+    }
   };
 
-  const tooltipAlignClass = (colIndex: number) => {
-    if (colIndex <= 4) return "left-0 translate-x-0";
-    if (colIndex >= weeks.length - 5) return "right-0 translate-x-0";
-    return "left-1/2 -translate-x-1/2";
+  const tooltipAlignStyle = (colIndex: number): React.CSSProperties => {
+    if (colIndex <= 5) return { left: 0 };
+    if (colIndex >= grid.colCount - 6) return { right: 0 };
+    return { left: "50%", transform: "translateX(-50%)" };
   };
+
+  const metricLabel = (count: number) => {
+    if (metric === "screened") return count === 1 ? "screening" : "screenings";
+    if (metric === "followUps") return count === 1 ? "follow-up" : "follow-ups";
+    return count === 1 ? "record" : "records";
+  };
+
+  const metricButtons: Array<{
+    key: HeatmapMetric;
+    label: string;
+    activeBg: string;
+    activeText: string;
+  }> = [
+    { key: "all", label: "All", activeBg: "#EDE9FE", activeText: "#3730A3" },
+    { key: "screened", label: "Screened", activeBg: "#D1FAE5", activeText: "#065F46" },
+    { key: "followUps", label: "Follow-Ups", activeBg: "#FFE4E6", activeText: "#9F1239" },
+  ];
+
+  const isFollowUps = metric === "followUps";
+
+  const funnelStages = [
+    {
+      key: "screened",
+      label: "1. SCREENED",
+      count: funnel.screened,
+      bg: "#EAF4FF",
+      labelColor: "#0369A1",
+      subColor: "#0284C7",
+      barFill: "#38BDF8",
+      subNote: funnel.screened > 0 ? "100% baseline" : "No records",
+      pctTitle: funnel.screened > 0 ? "100% baseline" : "0%",
+      widthPct: funnel.screened > 0 ? 100 : 0,
+      accentLeft: false,
+      highlightRing: false,
+    },
+    {
+      key: "referred",
+      label: "2. REFERRED",
+      count: funnel.referred,
+      bg: "#EEF2FF",
+      labelColor: "#3730A3",
+      subColor: "#4F46E5",
+      barFill: "#6366F1",
+      subNote: `${formatPercentLabel(funnel.referred, funnel.screened)} of screened`,
+      pctTitle: `${formatPercentLabel(funnel.referred, funnel.screened)} of screened`,
+      widthPct: computeSqrtBarWidth(funnel.referred, funnel.screened),
+      accentLeft: false,
+      highlightRing: false,
+    },
+    {
+      key: "diagnosed",
+      label: "3. DIAGNOSED",
+      count: funnel.diagnosed,
+      bg: "#FEF9E6",
+      labelColor: "#92400E",
+      subColor: "#B45309",
+      barFill: "#FBBF24",
+      subNote: `${formatPercentLabel(funnel.diagnosed, funnel.referred)} of referred`,
+      pctTitle: `${formatPercentLabel(funnel.diagnosed, funnel.referred)} of referred`,
+      widthPct: computeSqrtBarWidth(funnel.diagnosed, funnel.screened),
+      accentLeft: false,
+      highlightRing: false,
+    },
+    {
+      key: "linked",
+      label: "4. LINKED",
+      count: funnel.linked,
+      bg: "#ECFDF5",
+      labelColor: "#065F46",
+      subColor: "#047857",
+      barFill: "#34D399",
+      subNote: `${formatPercentLabel(funnel.linked, funnel.diagnosed)} of diagnosed`,
+      pctTitle: `${formatPercentLabel(funnel.linked, funnel.diagnosed)} of diagnosed`,
+      widthPct: computeSqrtBarWidth(funnel.linked, funnel.screened),
+      accentLeft: false,
+      highlightRing: false,
+    },
+    {
+      key: "pending",
+      label: "5. PENDING FOLLOW-UP",
+      count: funnel.pendingFollowUp,
+      bg: "#FFE4E6",
+      labelColor: "#9F1239",
+      subColor: "#BE123C",
+      barFill: "#E11D48",
+      subNote: `${formatPercentLabel(funnel.pendingFollowUp, funnel.diagnosed)} pending`,
+      pctTitle: `${formatPercentLabel(funnel.pendingFollowUp, funnel.diagnosed)} pending`,
+      widthPct: computeSqrtBarWidth(funnel.pendingFollowUp, funnel.screened),
+      accentLeft: true,
+      highlightRing: isFollowUps,
+    },
+  ];
+
+  const hintText = activeSelectedDate
+    ? "Click same tile or × to view full year"
+    : isFollowUps
+    ? "Click any red tile to inspect day"
+    : "Click any green tile to inspect day";
+
+  const hasAnyYearActivity = buckets.some(
+    (b) => b.date.startsWith(`${year}-`) && b.count > 0
+  );
 
   return (
     <section
       data-testid="activity-heatmap-card"
-      className="bg-white border-[1.5px] border-[#0A0A0A] rounded-[2px] overflow-hidden"
+      style={{
+        border: "2px solid #0F172A",
+        backgroundColor: "#FFFFFF",
+        boxShadow: "4px 4px 0 #0F172A",
+      }}
+      className="rounded-none"
     >
-      {/* Swiss Architectural Header Bar */}
-      <div className="px-4 sm:px-5 py-3 border-b border-[#0A0A0A] flex flex-wrap items-center justify-between gap-3">
+      {/* Flush Light Comic-Swiss Title Bar */}
+      <div
+        style={{
+          backgroundColor: "#FFF8E6",
+          borderBottom: "2px solid #0F172A",
+        }}
+        className="px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+      >
         <div className="min-w-0">
-          <h3 className="text-[13px] font-extrabold tracking-[0.04em] uppercase text-[#0A0A0A] leading-snug">
-            {title}
+          <h3 className="text-[13px] font-bold tracking-[0.04em] uppercase text-[#0F172A] leading-snug">
+            {subtitle || title}
           </h3>
-          {subtitle && (
-            <p className="text-[11px] font-medium text-neutral-600 mt-0.5">{subtitle}</p>
-          )}
         </div>
-        {onYearChange && (
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-[#111111]">
-              Year
-            </span>
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {/* Metric Toggle */}
+          <div
+            role="group"
+            aria-label="Select heatmap metric"
+            style={{
+              border: "1.5px solid #0F172A",
+              boxShadow: "2px 2px 0 #0F172A",
+              backgroundColor: "#FFFFFF",
+            }}
+            className="inline-flex divide-x divide-[#0F172A]"
+          >
+            {metricButtons.map((btn) => {
+              const active = metric === btn.key;
+              return (
+                <button
+                  key={btn.key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setMetric(btn.key)}
+                  style={{
+                    backgroundColor: active ? btn.activeBg : "#FFFFFF",
+                    color: active ? btn.activeText : "#334155",
+                    fontWeight: active ? 700 : 600,
+                  }}
+                  className="px-2.5 py-1.5 text-[11px] whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  {btn.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Year Toggle */}
+          {onYearChange && (
             <div
               role="group"
               aria-label="Select heatmap year"
-              className="inline-flex border-[1.5px] border-[#0A0A0A] rounded-[2px] divide-x divide-[#0A0A0A] overflow-hidden"
+              style={{
+                border: "1.5px solid #0F172A",
+                boxShadow: "2px 2px 0 #0F172A",
+                backgroundColor: "#FFFFFF",
+              }}
+              className="inline-flex divide-x divide-[#0F172A]"
             >
               {availableYears.map((y) => {
                 const active = y === year;
@@ -149,161 +310,439 @@ export function ConsistencyHeatmap({
                     key={y}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => onYearChange(y)}
-                    className={`px-3 py-1 text-[11px] tabular-nums leading-none transition-colors motion-reduce:transition-none cursor-pointer ${
-                      active
-                        ? "bg-[#0A0A0A] text-white font-extrabold"
-                        : "bg-white text-[#111111] font-bold hover:bg-neutral-100"
-                    }`}
+                    onClick={() => {
+                      setHoveredCell(null);
+                      setSelected(null);
+                      onYearChange(y);
+                    }}
+                    style={{
+                      backgroundColor: active ? "#0F172A" : "#FFFFFF",
+                      color: active ? "#FFFFFF" : "#0F172A",
+                    }}
+                    className="px-3 py-1.5 text-[11px] font-bold tabular-nums leading-none cursor-pointer transition-colors"
                   >
                     {y}
                   </button>
                 );
               })}
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
-      {/* Heatmap Matrix Body */}
-      <div className="px-4 sm:px-5 pt-4 pb-3 overflow-x-auto">
-        <div className="min-w-[820px]">
-          {/* Month Labels Row */}
-          <div className="grid grid-cols-[36px_1fr] gap-2 mb-1.5">
-            <div />
+      {/* 5-Stage Interactive Cascade Funnel Strip */}
+      <div
+        aria-live="polite"
+        style={{ borderBottom: "1.5px solid #0F172A", backgroundColor: "#FFFFFF" }}
+      >
+        {/* Funnel Scope Sub-Bar — only shown when a specific day tile is actively filtered */}
+        {activeSelectedDate && (
+          <div
+            style={{ borderBottom: "1px solid #CBD5E1" }}
+            className="min-h-[36px] px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 bg-white"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono text-[11px] font-bold tracking-[0.05em] uppercase text-[#0F172A]">
+                {formatIstUpperDate(activeSelectedDate)}
+              </span>
+
+              <button
+                type="button"
+                onClick={() => setSelected(null)}
+                style={{
+                  backgroundColor: "#FFE4E6",
+                  border: "1.25px solid #0F172A",
+                  color: "#9F1239",
+                }}
+                className="inline-flex items-center gap-1 font-mono text-[10.5px] font-semibold px-2 py-0.5 cursor-pointer hover:bg-[#FECDD3] transition-colors"
+              >
+                <span>Filtered Day ×</span>
+              </button>
+            </div>
+
+            <span className="font-mono text-[11px] italic text-[#64748B]">
+              {hintText}
+            </span>
+          </div>
+        )}
+
+        {/* 5 Connected Horizontal Cascade Stage Blocks */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-[#CBD5E1]">
+          {funnelStages.map((stage, idx) => (
             <div
-              className="grid gap-[3px]"
-              style={{ gridTemplateColumns: `repeat(${weeks.length}, minmax(0, 1fr))` }}
+              key={stage.key}
+              title={stage.pctTitle}
+              style={{
+                backgroundColor: stage.bg,
+                boxShadow: stage.accentLeft
+                  ? stage.highlightRing
+                    ? "inset 4px 0 0 #E11D48, inset 0 0 0 2px #9F1239"
+                    : "inset 4px 0 0 #E11D48"
+                  : undefined,
+                position: "relative",
+              }}
+              className="px-4 py-3 flex flex-col justify-between gap-2.5"
             >
-              {weeks.map((_, idx) => {
-                const mp = monthPositions.find((p) => p.colIndex === idx);
+              {/* Inline right-pointing chevron badge centered on divider at lg+ */}
+              {idx < funnelStages.length - 1 && (
+                <span
+                  aria-hidden="true"
+                  className="hidden lg:flex items-center justify-center w-5 h-5 rounded-full bg-white border border-[#CBD5E1] text-[#334155] absolute -right-[10.5px] top-1/2 -translate-y-1/2 z-10 pointer-events-none"
+                >
+                  <ArrowRight className="w-3 h-3 stroke-[2.25]" />
+                </span>
+              )}
+
+              <div>
+                <div
+                  style={{ color: stage.labelColor }}
+                  className="font-mono text-[10.5px] font-bold uppercase tracking-[0.06em]"
+                >
+                  {stage.label}
+                </div>
+                <div className="mt-1 font-mono tabular-nums text-[22px] font-bold text-[#0F172A] leading-none">
+                  {stage.count.toLocaleString("en-IN")}
+                </div>
+                <div
+                  style={{ color: stage.subColor }}
+                  className="mt-1 font-mono text-[11px] font-medium tabular-nums"
+                >
+                  {stage.subNote}
+                </div>
+              </div>
+
+              {/* Inked Horizontal Square-Root Progress Bar */}
+              <div
+                style={{
+                  height: 6,
+                  width: "100%",
+                  backgroundColor: "#FFFFFF",
+                  border: "1px solid #0F172A",
+                  overflow: "hidden",
+                }}
+              >
+                <div
+                  style={{
+                    height: "100%",
+                    width: `${stage.widthPct}%`,
+                    backgroundColor: stage.barFill,
+                    transition: "width 220ms ease-out",
+                  }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Empty-year notice */}
+      {!hasAnyYearActivity && (
+        <div
+          style={{
+            backgroundColor: "#FFFDF5",
+            borderBottom: "1px solid #E2E8F0",
+            color: "#64748B",
+          }}
+          className="px-4 py-2 text-[11.5px] font-medium"
+        >
+          No screening activity recorded for {year}.
+        </div>
+      )}
+
+      {/* Heatmap Matrix Body — explicit CSS Grid geometry */}
+      <div className="px-4 pt-4 pb-4 overflow-x-auto">
+        <div style={{ minWidth: 960 }}>
+          {/* Month Header Row */}
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "38px minmax(0, 1fr)",
+              columnGap: 10,
+              marginBottom: 8,
+            }}
+          >
+            <div style={{ position: "sticky", left: 0, zIndex: 10, backgroundColor: "#FFFFFF" }} />
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: `repeat(${grid.colCount}, minmax(0, 1fr))`,
+                columnGap: CELL_GAP_PX,
+              }}
+            >
+              {Array.from({ length: grid.colCount }).map((_, cIdx) => {
+                const match = grid.monthPositions.find((m) => m.colIndex === cIdx);
                 return (
                   <div
-                    key={idx}
-                    className="relative h-4 overflow-visible text-[11px] font-bold tracking-[0.04em] text-[#111111] leading-none"
+                    key={cIdx}
+                    className="font-mono text-[10px] font-bold tracking-[0.06em] text-[#334155]"
+                    style={{
+                      height: 14,
+                      lineHeight: "14px",
+                      whiteSpace: "nowrap",
+                      overflow: "visible",
+                    }}
                   >
-                    {mp ? (
-                      <span className="absolute left-0 top-0 whitespace-nowrap">{mp.label}</span>
-                    ) : null}
+                    {match ? match.label : ""}
                   </div>
                 );
               })}
             </div>
           </div>
 
-          {/* 7-Row Contribution Grid */}
-          <div className="grid grid-cols-[36px_1fr] gap-2 items-stretch">
-            <div className="grid grid-rows-7 gap-[3px] text-[11px] font-bold text-[#111111] tabular-nums">
-              <span className="leading-none flex items-center">MON</span>
-              <span />
-              <span className="leading-none flex items-center">WED</span>
-              <span />
-              <span className="leading-none flex items-center">FRI</span>
-              <span />
-              <span />
+          {/* All 7 Weekday Rows (MON–SUN) + 53 Equal-Width Week Columns */}
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "38px minmax(0, 1fr)",
+              columnGap: 10,
+              alignItems: "start",
+            }}
+          >
+            {/* Sticky Left Y-Axis Labels (MON..SUN) */}
+            <div
+              style={{
+                position: "sticky",
+                left: 0,
+                zIndex: 10,
+                backgroundColor: "#FFFFFF",
+                display: "grid",
+                gridTemplateRows: "repeat(7, minmax(0, 1fr))",
+                rowGap: CELL_GAP_PX,
+                paddingRight: 2,
+                alignSelf: "stretch",
+              }}
+            >
+              {WEEKDAY_LABELS.map((label, idx) => (
+                <div
+                  key={label}
+                  className="font-mono text-[10px] font-bold tracking-[0.06em]"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "flex-end",
+                    lineHeight: "1",
+                    color: idx === 6 ? "#9F1239" : "#475569",
+                  }}
+                >
+                  {label}
+                </div>
+              ))}
             </div>
 
+            {/* 53 Equal-Width Week Columns with 1:1 Perfect Square Cells */}
             <div
-              className="grid gap-[3px]"
-              style={{ gridTemplateColumns: `repeat(${weeks.length}, minmax(0, 1fr))` }}
+              style={{
+                display: "grid",
+                gridTemplateColumns: `repeat(${grid.colCount}, minmax(0, 1fr))`,
+                columnGap: CELL_GAP_PX,
+                position: "relative",
+              }}
+              onMouseLeave={() => setHoveredCell(null)}
             >
-              {weeks.map((week, wIdx) => (
-                <div key={wIdx} className="grid grid-rows-7 gap-[3px]">
-                  {week.map((cell) => {
-                    if (!cell.inYear) {
+              {grid.weeks.map((col, cIdx) => {
+                const hasDivider = grid.monthStartCols.has(cIdx);
+                return (
+                  <div
+                    key={cIdx}
+                    style={{
+                      display: "grid",
+                      gridTemplateRows: "repeat(7, auto)",
+                      rowGap: CELL_GAP_PX,
+                      position: "relative",
+                    }}
+                  >
+                    {hasDivider && (
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          position: "absolute",
+                          left: -Math.ceil(CELL_GAP_PX / 2),
+                          top: 0,
+                          bottom: 0,
+                          borderLeft: "1px dashed #CBD5E1",
+                          pointerEvents: "none",
+                        }}
+                      />
+                    )}
+                    {col.map((cell) => {
+                      if (!cell.inYear) {
+                        return (
+                          <div
+                            key={cell.date}
+                            aria-hidden="true"
+                            style={{
+                              width: "100%",
+                              aspectRatio: "1 / 1",
+                            }}
+                          />
+                        );
+                      }
+
+                      const bucket = bucketMap.get(cell.date);
+                      const value = getMetricValue(bucket, metric);
+                      const level = quartile.levelFor(value);
+                      const swatch = palette.swatches[level];
+                      const isToday = cell.date === todayIst;
+                      const isSelected = activeSelectedDate === cell.date;
+                      const isHovered = hoveredCell?.date === cell.date;
+                      const isTopRows = cell.rowIndex <= 2;
+
                       return (
                         <div
                           key={cell.date}
-                          aria-hidden="true"
-                          className="aspect-square w-full min-h-[11px] rounded-[1px] bg-transparent border border-transparent"
-                        />
-                      );
-                    }
-
-                    const label = `${cell.date}: ${cell.count} follow-up${
-                      cell.count === 1 ? "" : "s"
-                    }`;
-                    const isClickable = cell.count > 0 && Boolean(resolvedState);
-                    const isHovered = hoveredCell?.date === cell.date;
-
-                    const tileClasses = `relative block aspect-square w-full min-h-[11px] rounded-[1px] border transition-colors motion-reduce:transition-none ${
-                      LEVEL_COLORS[cell.level] ?? LEVEL_COLORS[0]
-                    } ${
-                      isClickable
-                        ? "cursor-pointer hover:ring-1 hover:ring-[#0A0A0A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A]"
-                        : "cursor-default"
-                    }`;
-
-                    const tooltip = isHovered ? (
-                      <div
-                        role="tooltip"
-                        className={`pointer-events-none absolute bottom-[calc(100%+6px)] z-30 w-max max-w-[220px] bg-white border-[1.5px] border-[#0A0A0A] rounded-[2px] px-2.5 py-1.5 text-left ${tooltipAlignClass(
-                          cell.colIndex
-                        )}`}
-                      >
-                        <div className="text-[11px] font-extrabold text-[#0A0A0A] tabular-nums leading-tight">
-                          {cell.date}
-                        </div>
-                        <div className="text-[10.5px] font-medium text-neutral-700 tabular-nums mt-0.5 leading-tight">
-                          {cell.count} follow-up{cell.count === 1 ? "" : "s"} / screening
-                          {cell.count === 1 ? "" : "s"}
-                        </div>
-                        {isClickable && (
-                          <div className="text-[9.5px] font-bold uppercase tracking-[0.06em] text-[#15803D] mt-1 leading-none">
-                            Open daily linelist →
-                          </div>
-                        )}
-                      </div>
-                    ) : null;
-
-                    if (isClickable) {
-                      return (
-                        <button
-                          key={cell.date}
-                          type="button"
-                          aria-label={label}
-                          onClick={() => handleCellClick(cell)}
-                          onMouseEnter={() => setHoveredCell(cell)}
-                          onMouseLeave={() => setHoveredCell(null)}
-                          onFocus={() => setHoveredCell(cell)}
-                          onBlur={() => setHoveredCell(null)}
-                          className={tileClasses}
+                          style={{
+                            position: "relative",
+                            width: "100%",
+                            aspectRatio: "1 / 1",
+                            zIndex: isSelected ? 20 : isHovered ? 25 : undefined,
+                          }}
                         >
-                          {tooltip}
-                        </button>
-                      );
-                    }
+                          <button
+                            type="button"
+                            tabIndex={0}
+                            aria-pressed={isSelected}
+                            aria-label={`${formatIstTooltipDate(cell.date)}: ${value} ${metricLabel(value)}`}
+                            onMouseEnter={() => setHoveredCell(cell)}
+                            onFocus={() => setHoveredCell(cell)}
+                            onBlur={() => setHoveredCell(null)}
+                            onClick={() => handleCellSelect(cell)}
+                            style={{
+                              display: "block",
+                              width: "100%",
+                              height: "100%",
+                              padding: 0,
+                              margin: 0,
+                              borderRadius: 0,
+                              backgroundColor: swatch.bg,
+                              border: isToday
+                                ? `2px solid ${palette.todayBorder}`
+                                : `1px solid ${swatch.border}`,
+                              boxShadow: isSelected
+                                ? "0 0 0 2.5px #0F172A"
+                                : undefined,
+                              cursor: "pointer",
+                              boxSizing: "border-box",
+                            }}
+                            className="focus:outline-none transition-transform hover:scale-110"
+                          />
 
-                    return (
-                      <div
-                        key={cell.date}
-                        aria-label={label}
-                        onMouseEnter={() => setHoveredCell(cell)}
-                        onMouseLeave={() => setHoveredCell(null)}
-                        className={tileClasses}
-                      >
-                        {tooltip}
-                      </div>
-                    );
-                  })}
-                </div>
-              ))}
+                          {isHovered && (
+                            <div
+                              role="tooltip"
+                              style={{
+                                position: "absolute",
+                                zIndex: 30,
+                                pointerEvents: "none",
+                                whiteSpace: "nowrap",
+                                backgroundColor: "#FFFFFF",
+                                border: "1.5px solid #0F172A",
+                                boxShadow: "3px 3px 0 #0F172A",
+                                padding: "6px 10px",
+                                ...(isTopRows
+                                  ? { top: "calc(100% + 8px)" }
+                                  : { bottom: "calc(100% + 8px)" }),
+                                ...tooltipAlignStyle(cell.colIndex),
+                              }}
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-mono text-[11px] font-bold text-[#0F172A] leading-tight">
+                                  {formatIstTooltipDate(cell.date)}
+                                </span>
+                                <span
+                                  style={{
+                                    backgroundColor: palette.tooltipAccentBg,
+                                    color: palette.tooltipAccentText,
+                                  }}
+                                  className="font-mono text-[9.5px] font-bold uppercase px-1.5 py-0.5 leading-none"
+                                >
+                                  {isFollowUps ? "Follow-Ups" : "Screened"}
+                                </span>
+                              </div>
+                              <div className="text-[11px] font-semibold text-[#334155] tabular-nums mt-1">
+                                {value.toLocaleString("en-IN")} {metricLabel(value)}
+                              </div>
+                              {bucket && (
+                                <div className="font-mono text-[10px] text-[#64748B] tabular-nums mt-0.5">
+                                  {(bucket.screened ?? bucket.count).toLocaleString("en-IN")} screened ·{" "}
+                                  {(bucket.followUps ?? 0).toLocaleString("en-IN")} follow-ups
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Bottom Legend Bar */}
-      <div className="px-4 sm:px-5 py-2.5 border-t border-[#0A0A0A]/15 flex items-center justify-end gap-1.5 text-[11px] font-bold text-[#111111] tabular-nums">
-        <span className="mr-0.5">Less</span>
-        {[0, 1, 2, 3, 4].map((lvl) => (
+      {/* Footer Legend Bar */}
+      <div
+        style={{
+          backgroundColor: "#F5F2EA",
+          borderTop: "1.5px solid #0F172A",
+        }}
+        className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2"
+      >
+        <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#475569]">
+          <span>Click any active day to filter · IST (DD/MM/YYYY)</span>
+          {activeSelectedDate && (
+            <button
+              type="button"
+              onClick={() => setSelected(null)}
+              style={{
+                backgroundColor: "#FFE4E6",
+                border: "1.25px solid #0F172A",
+                color: "#9F1239",
+              }}
+              className="inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-semibold cursor-pointer hover:bg-[#FECDD3] transition-colors"
+            >
+              <span>Filter: {formatDmySlash(activeSelectedDate)}</span>
+              <X className="w-3 h-3" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 text-[11px] font-mono text-[#475569]">
+          <span>Less</span>
+          <div className="flex items-center gap-1">
+            {([0, 1, 2, 3, 4] as const).map((lvl) => (
+              <span
+                key={lvl}
+                title={quartile.labels[lvl]}
+                style={{
+                  display: "inline-block",
+                  width: 14,
+                  height: 14,
+                  backgroundColor: palette.swatches[lvl].bg,
+                  border: `1px solid ${palette.swatches[lvl].border}`,
+                  boxSizing: "border-box",
+                }}
+              />
+            ))}
+          </div>
+          <span>More</span>
           <span
-            key={lvl}
             aria-hidden="true"
-            className={`inline-block w-3 h-3 rounded-[1px] border ${LEVEL_COLORS[lvl]}`}
+            style={{ width: 1, height: 14, backgroundColor: "#CBD5E1", margin: "0 4px" }}
           />
-        ))}
-        <span className="ml-0.5">More</span>
+          <span
+            title={`Today in IST: ${todayIst}`}
+            style={{
+              display: "inline-block",
+              width: 14,
+              height: 14,
+              backgroundColor: "#FFFFFF",
+              border: `2px solid ${palette.todayBorder}`,
+              boxSizing: "border-box",
+            }}
+          />
+          <span>Today</span>
+        </div>
       </div>
     </section>
   );

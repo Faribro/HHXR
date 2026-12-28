@@ -1,4 +1,5 @@
-import { GoogleAuth } from "google-auth-library";
+import fs from "fs";
+import { GoogleAuth, UserRefreshClient } from "google-auth-library";
 
 const SCOPES = [
   "https://www.googleapis.com/auth/drive.readonly",
@@ -7,6 +8,7 @@ const SCOPES = [
 ];
 
 let cachedAuth: GoogleAuth | null = null;
+let cachedOAuthClient: UserRefreshClient | null = null;
 
 function getGoogleAuth(): GoogleAuth {
   if (!cachedAuth) {
@@ -16,6 +18,33 @@ function getGoogleAuth(): GoogleAuth {
 }
 
 export async function getAccessToken(): Promise<string> {
+  // Support local authorized_user OAuth credential JSON (even when missing "type" field)
+  const credPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  if (credPath && fs.existsSync(credPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(credPath, "utf8")) as Record<string, unknown>;
+      if (
+        !parsed.client_email &&
+        typeof parsed.client_id === "string" &&
+        typeof parsed.client_secret === "string" &&
+        typeof parsed.refresh_token === "string"
+      ) {
+        if (!cachedOAuthClient) {
+          cachedOAuthClient = new UserRefreshClient(
+            parsed.client_id,
+            parsed.client_secret,
+            parsed.refresh_token
+          );
+        }
+        const tokenResponse = await cachedOAuthClient.getAccessToken();
+        const token = typeof tokenResponse === "string" ? tokenResponse : tokenResponse?.token;
+        if (token) return token;
+      }
+    } catch {
+      // Fall through to standard ADC
+    }
+  }
+
   const client = await getGoogleAuth().getClient();
   const tokenResponse = await client.getAccessToken();
   const token = typeof tokenResponse === "string" ? tokenResponse : tokenResponse?.token;

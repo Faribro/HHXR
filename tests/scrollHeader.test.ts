@@ -33,7 +33,7 @@ test("formatHeaderRouteContext formats all 5 dashboard routes accurately", () =>
   const opts = { stateName: "Madhya Pradesh", stateCode: "MP" };
   assert.equal(
     formatHeaderRouteContext("/dashboard/pm", opts),
-    "ALL STATES · PM CONSOLIDATED"
+    ""
   );
   assert.equal(
     formatHeaderRouteContext("/dashboard/MP", opts),
@@ -54,7 +54,7 @@ test("formatHeaderRouteContext formats all 5 dashboard routes accurately", () =>
 });
 
 test("formatUtilityRoleLabel formats concise PM and State role pills", () => {
-  assert.equal(formatUtilityRoleLabel("pm", "PM", "*"), "PM · NATIONAL");
+  assert.equal(formatUtilityRoleLabel("pm", "PM", "*"), "PROGRAM MANAGER");
   assert.equal(formatUtilityRoleLabel("state", "SPM", "mp"), "MP · SPM");
   assert.equal(formatUtilityRoleLabel("state", "ME", "gj"), "GJ · ME");
 });

@@ -57,7 +57,7 @@ export function getRoleDesignations(
   );
   if (filtered.length > 0) return filtered;
   return [
-    { code: "PM", label: "Project Manager (PM)", defaultScope: "PM_CONSOLIDATED" },
+    { code: "PM", label: "Program Manager (PM)", defaultScope: "PM_CONSOLIDATED" },
     { code: "SPM", label: "State Programme Manager (SPM)", defaultScope: "STATE_WORKSPACE" },
     { code: "ME", label: "M&E Officer (ME)", defaultScope: "STATE_WORKSPACE" },
   ];

@@ -102,3 +102,80 @@
 - Selecting `SPM` or `ME` renders a dark-LCD searchable ARIA combobox for `STATE / SCOPE` containing all `STATE_WORKSPACE` rows sorted A→Z (excluding `ALL`), with inline auto-focused search (`name` or 2-letter code), keyboard navigation (`ArrowDown`/`ArrowUp`/`Enter`/`Escape`), empty state (`No matching state`), and complete global keypad listener isolation while open/focused.
 - Upgraded `DiegeticLockTerminal.module.css` with a molded weathered cast-steel bezel (`border-radius: 11px`), 6 recessed micro-screws with rust halos, mid-bar divider flange, SVG fractal-noise micro-grain, fixed-height anti-glare olive-slate LCD glass with diagonal sheen, warm amber LED PIN dots, and sculpted pewter-steel/iron-oxide-crimson/tarnished-brass `3×4` push-buttons with spring press physics.
 - Dynamic `_HHXR_Access_Codes!A1:J100` header-based parsing supports 9+ state rows and shifted `Designation_Options`, with strict server-side role-to-scope verification (`PM` ↔ `ALL`, `SPM`/`ME` ↔ single state).
+
+
+## Pass 25 — Swiss Architectural State-wise Consolidated Breakdown Table (`/dashboard/pm`)
+- Redesigned `PmConsolidatedClient.tsx` table with `border-[1.5px] border-[#0F172A]`, sharp `rounded-none` geometry, flush segmented toolbar (`Search state...`, `Pending Only`, client-side `CSV` export), full `1px` vertical column dividers, and `3` structural `1.5px` `#0F172A` group dividers (after `STATE`, `DIAGNOSED`, and `PENDING FOLLOW-UP`).
+- Added inline linkage micro-bars (`>=80%` emerald, `1–79%` amber, `0%` muted), Pass 17 full-cell rose-red alert wash (`bg-[#FEF2F2]` + `3px` crimson inset border) on `PENDING FOLLOW-UP > 0`, compact `PC` / `SPM & M&E` / `Linelist ↗` actions, sortable column headers, sticky left `STATE` column on mobile/tablet, and dynamic `<tfoot>` totals with exact weighted linkage `%` (or `—` when denominator is `0`).
+
+
+## Pass 25B — Light Comic-Swiss State-wise Breakdown & Single `Actions ▾` Dropdown
+- Upgraded `PmConsolidatedClient.tsx` with sharp `border-2 border-[#0F172A]` + `shadow-[4px_4px_0_#0F172A]` outer frame, `#FFF8E6` flush title bar with butter-cream count badge and `Pending Follow-Up` toggle, pastel group header tints (`#FAF4E4`, `#EAF4FF`, `#FEF9E6`, `#F2EEFF`), inked deterministic state-code badges, `5px` ink-framed linkage bars, coral-blush `#FFE4E6` pending alert cells with `4px` crimson left bar, and warm `#F5F2EA` totals footer with mint `✓ All Trackers Synced` chip.
+- Removed `Linelist` completely from the table's `ACTIONS` column and replaced the 3 inline buttons with a single keyboard-accessible Portal `Actions ▾` dropdown (`role="menu"`, flip-up near bottom viewport edge) containing strictly `Open PC Tracker ↗` and `Open SPM & M&E Tracker ↗`.
+
+
+## Pass 26 — Light Comic-Swiss Activity Heatmap & IST Date-Parser Hardening
+- Hardened `lib/dateUtils.ts` with `normalizeClinicalDateToIST` / `normalizeClinicalDateToISTWithDiag` (strictly day-first Indian date parsing, `30/7-2026` & `31.03.2026` support, UTC Excel serial math, and `YYYY-DD-MM` swap repair when `expectedTabMonth` is known).
+- Added pure UTC calendar helpers in `lib/heatmapModel.ts` (`buildYearCalendarGrid`, `computeQuartileScale`, `computeHeatmapKpis`, `getCurrentIstDateIso`, `formatIstTooltipDate`).
+- Upgraded `ConsistencyHeatmap.tsx` to Light Comic-Swiss (`border-2` + `shadow-[4px_4px_0_#0F172A]`, `#FFF8E6` title bar, `All | Screened | Follow-Ups` metric toggle + year toggle, 4-cell pastel KPI strip, **all 7 `MON–SUN` labels** with `SUN` muted crimson, dashed month dividers, dynamic quartile inked swatches, Today coral ring, accessible tooltip, and click-to-filter footer).
+- Added per-year `heatmapCacheRef` in `PmConsolidatedClient.tsx` so toggling `2027 ↔ 2026` never blanks out previously loaded data.
+
+
+## Pass 26B — Interactive 5-Stage Cascade Funnel & Red-Shade `Follow-Ups` Heatmap
+- Replaced `TOTAL RECORDS`, `ACTIVE CAMP DAYS`, `PEAK DAY`, and `LONGEST STREAK` in `ConsistencyHeatmap.tsx` with a **5-stage interactive Cascade Funnel** (`1. SCREENED` → `2. REFERRED` → `3. DIAGNOSED` → `4. LINKED` → `5. PENDING FOLLOW-UP`) with square-root perceptual progress bars, full-year default, click-any-tile filtering (`Filtered Day ×` + `Escape` reset + `Filter: DD/MM/YYYY ×` footer chip), and Stage 5 active ring in `Follow-Ups` mode.
+- Added the **red-shade sequential palette** (`#FECDD3`, `#FB7185`, `#E11D48`, `#9F1239`) with royal cobalt **`#1D4ED8` Today ring** when `Follow-Ups` metric mode is active.
+
+
+## Pass 27B — Real Grounded 3-Layer Railway Tracks (`CascadeKpiStrip.tsx`)
+- Replaced the floating white X-truss viaduct lattice with a flush **3-layer grounded railway track** (`h-[34px]`, zero air gap underneath):
+  1. Crushed-gravel ballast embankment (`#1E293B → #151E2E → #0F172A` + repeating inline SVG pebble pattern).
+  2. Repeating perspective-angled timber sleepers (`#4E342E` / `#33201B` / `#1B100D`) with metallic tie-plates (`#64748B` + `#CBD5E1` glint).
+  3. Twin brushed-steel parallel rails (rear rail `2px` + primary load-bearing front rail `6px` with `#E2E8F0 → #CBD5E1 → #475569 → #1E293B` sheen).
+- Aligned every locomotive and carriage wheel flush on top of the front brushed-steel rail (`pb-[24px]`, `0px` float) with dark elliptical contact shadows.
+
+
+## Pass 27C — 6-Car Minified Level Cascade Train (`03 Referred` Royal Violet `#6D28D9`)
+- Expanded `TRAIN_STAGE_SPECS` from 5 cars to **6 cars** (`01 Total Screened` → `02 Suspected` → **`03 Referred` `#6D28D9`** → `04 Diagnosed` → `05 TB Treatment` → `06 ART Initiated`) with **5 couplers** (`01-02`..`05-06`).
+- Removed `Referred •` from `02 Suspected` sub-note (now `<pendingRef> Pending Referral`); `03 Referred` displays `<documentedRef> / <suspectedCount> <pct>%` (1 decimal under 10%) and `From Suspected Pool`.
+- Uniformly minified banner height (`<= 220px`), leveled all 6 carriage rooflines (identical `h-[88px] xl:h-[96px]` white KPI windows, `items-end`, wide landscape `W/H >= 1.35`), compact locomotive (`52px`), `20px` carriage wheels, and preserved the Pass 27B 3-layer grounded railway track.
+
+### Pass 28 — Light Comic-Swiss `MonthNavBar` (6-Series `sqrt` Wave Scaling)
+- Added `suspected?: number` to `MonthlySeriesPoint` and aligned `sheetsEngine.ts` with `normalizeClinicalDateToIST` across all 12 months (`01`–`12`, `0` defaults) and all 6 Pass 27C train series (`Screened`, `Suspected`, `Referred`, `Diagnosed`, `TB Treatment`, `ART Initiated`).
+- Added `buildMonthNavWavePaths` & `MONTH_NAV_WAVE_SPECS` in `lib/monthNav.ts` with independent per-series square-root scaling, tiered ceilings (`92%`, `66%`, `52%`, `40%`, `30%`, `20%`), Royal Violet `#6D28D9` `Referred` wave, honest zero baseline floor, and Fritsch–Carlson monotone cubic splines.
+- Upgraded `MonthNavBar.tsx` with `border-2 border-[#0F172A] shadow-[3px_3px_0_#0F172A]`, explicit inline CSS Grid (`repeat(12, minmax(0, 1fr))`), separated `30px` label band (`#FFF8E6` active wash + `2px` underline) and `62px` wave canvas (zero `FEB` dot collision), `min-w-[648px]` horizontal scroll on mobile, and an unclipped comic-framed hover tooltip showing all 6 `en-IN` counts.
+
+### Pass 29 (Revised) — Submerged Water-Tinted Comic Clownfish
+- Added pure BFS steering, upright pitch (`±28°`), dry-cell glass peering, isolated-island dive/re-emerge, and dynamic water-layer tint engine in `lib/aquariumFishPhysics.ts`.
+- Added procedural Canvas2D comic-inked clownfish sprite (`~38px` rendered length, 3 white bands, animated tail/pectoral fins, cursor-tracking eye, `source-atop` blue/amber/coral/cyan/green underwater glaze) in `components/hhxr/AquariumFishOverlay.tsx`.
+- Sandwiched fish slices inside `LiquidCellCanvas.tsx` strictly inside each wet cell's interior water clip mask (`inset 2px`, below top waterline, behind grid borders, glass reflections, and razor-sharp clinical text).
+
+### Pass 29B — 360° Airborne Clownfish Leaps (Dual-Layer Canvas, Toggle Removed)
+- Removed the `Aquarium: On/Off` button from `vertex.tsx` (always active by default, still respecting `prefers-reduced-motion`).
+- Extended `lib/aquariumFishPhysics.ts` with `PREPARE_LEAP` / `LEAPING`, `planOmnidirectionalLeap` (N/S/E/W + diagonal dry-box crossing detection, opposite-wet-cell dry hover with `1.6s` cooldown, `~25%` playful idle leaps), parabolic `arcZ = 4t(1-t)` 3D arc with directional lift/bow, `leapScale` swell (`1.32–1.40×`), upright `±42°` pitch clamp, `waterTintStrength` `0 → 1` `180ms` post-splashdown fade, and capped `splashDroplets` (`24`) / `surfaceRipples` (`8`).
+- Added unclipped full-grid airborne `<canvas>` at `z-30` inside `AquariumFishOverlay.tsx` (`0` draw calls when submerged; renders detached elliptical shadow, splash crowns, droplets, and glossy untinted comic clownfish during leaps while `LiquidCellCanvas` skips the submerged slice to avoid double-rendering).
+
+### Pass 30 — Sub-100ms SWR Backend & Unified Dual-Layer Clownfish Visibility Fix
+- Added `lib/compiledIndex.ts` (`buildCompiledDashboardIndex`) compiling all 125k+ rows once per background sync into O(1) PII-free aggregates (`pmByYear`, `stateMonthsByKey`, `calendarByKey` `< 12 KB` per month).
+- Upgraded `lib/sheetsEngine.ts` with `globalThis.__HHXR_ENGINE_STORE__` (survives dev HMR), non-blocking SWR (`3m` soft TTL), persisted PII-free disk snapshot (`.hhxr-cache/compiled-index.json` locally / `/tmp/hhxr-compiled-index.json` on Cloud Run), `concurrency = 2` + exponential backoff retry, and `forceRefreshWithCooldown()` (`30s`).
+- Added `instrumentation.ts` boot warmup, `POST /api/sync/refresh` (auth-gated), `app/dashboard/loading.tsx` Swiss skeleton, and `Server-Timing` headers on `/api/health`, `/api/v1/pm/summary`, `/api/v1/states/[stateCode]/months`, and `/api/v1/states/[stateCode]/calendar`.
+- Unified BOTH the submerged clipped canvas (`z-10`, strictly inside wet cell interiors behind `z-20` text & crisp black borders) and airborne unclipped leap canvas (`z-30`) inside `AquariumFishOverlay.tsx` under a single `rAF` tick, removing the fragile `LiquidCellCanvas` slice race condition and ensuring visible clownfish rendering even on Windows OS reduced-motion settings.
+
+### Pass 30D — Double-Deck Horizontal Split Inside Carriage `04` (TB Top / HIV Bottom)
+- Replaced Car `04`'s diagonal SVG split with a crisp horizontal double-deck layout inside the same `h-[88px] xl:h-[96px]` red carriage window.
+- Top Deck (`54%`, `#FFFFFF`): `04` badge + **`TB Diagnosed`** + `<tbPos>` left / **`<tbOnly> TB-only`** right.
+- Divider: `1.5px solid #E11D48`.
+- Bottom Deck (`46%`, `#FDF2F8`, `3.5px` `#9D174D` left accent): **`HIV+ <hivPos>`** left / **`<hivOnly> HIV-only`** right + explicit pill **`↳ <coInf> of <hivPos> have TB-HIV`** (or **`↳ 0 TB-HIV co-infected`** when `hivPos === 0`).
+- Preserves full reconciliation hover tooltip (`unique diagnosed · TB-only · TB-HIV · HIV-only`).
+
+---
+
+## Pass 31 — PM-Only `VISION` Launcher & Unified Workspace Shell
+- **Header Button (`TopHeader.tsx`):** Strictly gated behind `session?.user?.role === "PM"` (absent from DOM for `SPM`/`ME`), positioned directly left of `[ 🔔 | 👤 <STATE> · PM ▾ ]` with `gap-2 sm:gap-3`, matching height (`h-9` resting / `h-7` compact).
+  - Inactive: `bg-[#EDE9FE] border-[1.5px] border-[#0F172A] shadow-[2px_2px_0_#0F172A] text-[#0F172A]` with `#4338CA` aperture eye icon and `#10B981` live dot.
+  - Active (`/vision`): flips to `bg-[#0F172A] text-white shadow-none` with `#A5B4FC` icon and `#34D399` dot (`aria-current="page"`).
+- **Scoped CSS (`components/vision/vision.css`):** All Vision tokens and helpers scoped inside `.vision-shell` with zero bleed into HHXR pages.
+- **Slim Return Sub-Bar (`app/vision/layout.tsx`):** Mounted beneath HHXR `TopHeader` with `← Back to SAMADHAAN HHXR` (`/dashboard/pm`).
+
+## Pass 31B — `Medical Files` Header Button & Animated Eye
+- Replaced static line-art eye icon + `VISION` text + green status dot with `<AnimatedVisionEye />` (`22px × 22px` royal purple `#581C87` socket, white sclera, ruby `#991B1B` iris, `#0F172A` pupil + specular shine, blinking upper eyelid) and **`Medical Files`** label (`text-[12.5px] font-bold`).
+- Kept exact `h-9` (`36px`) height, `#EDE9FE` lavender surface, `1.5px #0F172A` border, `2px 2px 0 #0F172A` offset shadow, active solid `#0F172A` state on `/vision`, and strict PM-only DOM gating.

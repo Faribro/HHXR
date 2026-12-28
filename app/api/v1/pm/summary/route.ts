@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getPmSummary } from "@/lib/sheetsEngine";
+import { getEngineDiagnostics, getPmSummary } from "@/lib/sheetsEngine";
 
 export async function GET(req: NextRequest) {
+  const t0 = performance.now();
   try {
     const yearParam = Number(req.nextUrl.searchParams.get("year") || "2026");
     const year =
@@ -9,9 +10,12 @@ export async function GET(req: NextRequest) {
         ? yearParam
         : 2026;
     const payload = await getPmSummary(year);
+    const dur = (performance.now() - t0).toFixed(2);
+    const src = getEngineDiagnostics().source;
     return NextResponse.json(payload, {
       headers: {
         "Cache-Control": "private, max-age=30, stale-while-revalidate=120",
+        "Server-Timing": `index;dur=${dur}, source;desc=${src}`,
       },
     });
   } catch (err) {

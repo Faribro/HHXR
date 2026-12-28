@@ -3,13 +3,14 @@
 import React, { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { MotionConfig, motion, useReducedMotion } from "framer-motion";
-import { RotateCcw, SkipForward, Volume2, VolumeX } from "lucide-react";
+import { CheckCircle2, RotateCcw, SkipForward, Volume2, VolumeX, X } from "lucide-react";
 import type {
   AllowedDesignationCode,
   DesignationOption,
   PublicLockOptionsPayload,
   PublicStateLockOption,
 } from "@/lib/accessCodesService";
+import type { EditorDropdownOption, EditorsResponse, OtpSendResponse, OtpVerifyResponse, SignupResponse } from "@/lib/auth/types";
 import {
   DEFAULT_DESIGNATION_CODE,
   getWorkspaceStates,
@@ -44,7 +45,7 @@ const FALLBACK_OPTIONS: PublicStateLockOption[] = [
 ];
 
 const FALLBACK_DESIGNATIONS: DesignationOption[] = [
-  { code: "PM", label: "Project Manager (PM)", defaultScope: "PM_CONSOLIDATED" },
+  { code: "PM", label: "Program Manager (PM)", defaultScope: "PM_CONSOLIDATED" },
   { code: "SPM", label: "State Programme Manager (SPM)", defaultScope: "STATE_WORKSPACE" },
   { code: "ME", label: "M&E Officer (ME)", defaultScope: "STATE_WORKSPACE" },
 ];
@@ -68,7 +69,24 @@ export function LockupGateExperience() {
   const [passcode, setPasscode] = useState<string>("");
   const [muted, setMuted] = useState<boolean>(false);
 
-  // Sync mute preference, preload gate audio, and respect reduced-motion / seen intro
+  // Pass 36 Sheet-ACL OTP state
+  const [editors, setEditors] = useState<EditorDropdownOption[]>([]);
+  const [editorsLoading, setEditorsLoading] = useState<boolean>(false);
+  const [editorsError, setEditorsError] = useState<string | null>(null);
+  const [selectedSelectorToken, setSelectedSelectorToken] = useState<string>("");
+  const [otpChallengeId, setOtpChallengeId] = useState<string | null>(null);
+  const [otpSending, setOtpSending] = useState<boolean>(false);
+  const [otpResendSec, setOtpResendSec] = useState<number>(0);
+
+  // Request Access modal state
+  const [signupOpen, setSignupOpen] = useState<boolean>(false);
+  const [signupName, setSignupName] = useState<string>("");
+  const [signupEmail, setSignupEmail] = useState<string>("");
+  const [signupJustification, setSignupJustification] = useState<string>("");
+  const [signupSubmitting, setSignupSubmitting] = useState<boolean>(false);
+  const [signupError, setSignupError] = useState<string | null>(null);
+  const [signupReceipt, setSignupReceipt] = useState<SignupResponse | null>(null);
+
   useEffect(() => {
     setMuted(isAudioMuted());
     preloadGateAudio();
@@ -83,7 +101,6 @@ export function LockupGateExperience() {
     }
   }, [prefersReducedMotion]);
 
-  // Fetch safe public lock options from server (zero secrets/hashes)
   useEffect(() => {
     let active = true;
     fetch("/api/auth/lock-options", { cache: "no-store" })
@@ -104,14 +121,88 @@ export function LockupGateExperience() {
         }
       })
       .catch(() => {
-        // Keep graceful fallback options in UI
+        // Keep graceful fallback options
       });
     return () => {
       active = false;
     };
   }, []);
 
-  // Watchdog timer: ensure gate always settles cleanly even if video stalls
+  // Load authorized editors from dual-sheet ACL resolver whenever role/state changes
+  useEffect(() => {
+    const isPm = isPmDesignation(selectedDesignation);
+    if (!isPm && (!selectedState || selectedState === "ALL")) {
+      setEditors([]);
+      setSelectedSelectorToken("");
+      return;
+    }
+
+    let active = true;
+    setEditorsLoading(true);
+    setEditorsError(null);
+    setSelectedSelectorToken("");
+    setOtpChallengeId(null);
+    setPasscode("");
+
+    const apiDesignation = selectedDesignation === "ME" ? "M&E" : selectedDesignation;
+    fetch("/api/auth/editors", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        designation: apiDesignation,
+        state: isPm ? null : selectedState,
+      }),
+    })
+      .then(async (res) => {
+        const json = (await res.json().catch(() => null)) as
+          | EditorsResponse
+          | { ok: false; message?: string }
+          | null;
+        if (!active) return;
+        if (res.ok && json && json.ok) {
+          setEditors(json.editors);
+          const firstReconciled = json.editors.find((e) => e.reconciled);
+          if (firstReconciled) {
+            setSelectedSelectorToken(firstReconciled.selectorToken);
+          }
+        } else {
+          setEditors([]);
+          const errCode =
+            json && "errorCode" in json && typeof json.errorCode === "string"
+              ? json.errorCode
+              : `HTTP_${res.status}`;
+          const serverMsg =
+            json && "message" in json && json.message
+              ? json.message
+              : "Unable to load authorized editors.";
+          setEditorsError(`[${res.status} ${errCode}] ${serverMsg}`);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setEditors([]);
+        const detail =
+          err instanceof Error && err.name === "AbortError"
+            ? "Request timed out while checking sheet ACLs."
+            : "Connection failed while checking sheet ACLs.";
+        setEditorsError(detail);
+      })
+      .finally(() => {
+        if (active) setEditorsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedDesignation, selectedState]);
+
+  // Resend OTP countdown tick
+  useEffect(() => {
+    if (otpResendSec <= 0) return;
+    const t = setInterval(() => setOtpResendSec((s) => Math.max(0, s - 1)), 1000);
+    return () => clearInterval(t);
+  }, [otpResendSec]);
+
   useEffect(() => {
     if (state.phase !== "INTRO_PLAYING") return;
 
@@ -142,14 +233,12 @@ export function LockupGateExperience() {
     };
   }, [state.phase]);
 
-  // Settle timer (ZOOM_SETTLING -> LOCK_READY)
   useEffect(() => {
     if (state.phase !== "ZOOM_SETTLING") return;
     const t = setTimeout(() => dispatch({ type: "SETTLE_DONE" }), 550);
     return () => clearTimeout(t);
   }, [state.phase]);
 
-  // Denied shake clear timer
   useEffect(() => {
     if (state.phase !== "DENIED_SHAKE") return;
     const t = setTimeout(() => {
@@ -159,14 +248,12 @@ export function LockupGateExperience() {
     return () => clearTimeout(t);
   }, [state.phase]);
 
-  // Cooldown countdown tick for 429 rate limits
   useEffect(() => {
     if (state.retryAfterSeconds <= 0) return;
     const t = setInterval(() => dispatch({ type: "COOLDOWN_TICK" }), 1000);
     return () => clearInterval(t);
   }, [state.retryAfterSeconds]);
 
-  // Unlock gate slide -> navigate
   useEffect(() => {
     if (state.phase !== "UNLOCKING_GATE" || !state.redirectUrl) return;
     const delay = prefersReducedMotion ? 260 : 920;
@@ -209,6 +296,7 @@ export function LockupGateExperience() {
     (code: AllowedDesignationCode) => {
       setSelectedDesignation(code);
       setPasscode("");
+      setOtpChallengeId(null);
       if (isPmDesignation(code)) {
         setSelectedState("ALL");
       } else {
@@ -222,33 +310,94 @@ export function LockupGateExperience() {
     [states]
   );
 
-  const handleSubmit = useCallback(async () => {
-    const isPm = isPmDesignation(selectedDesignation);
-    const submitStateCode = isPm ? "ALL" : selectedState;
-    if (!submitStateCode || (!isPm && submitStateCode === "ALL") || !passcode.trim()) {
-      return;
+  const handleSendOtp = useCallback(async (overrideToken?: string, isRetry = false) => {
+    const tokenToUse = overrideToken || selectedSelectorToken;
+    if (!tokenToUse || otpSending || otpResendSec > 0) return;
+    setOtpSending(true);
+    setEditorsError(null);
+    setPasscode("");
+
+    try {
+      const res = await fetch("/api/auth/otp/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ selectorToken: tokenToUse }),
+      });
+      const data = (await res.json().catch(() => ({}))) as
+        | OtpSendResponse
+        | { ok: false; errorCode?: string; message?: string; retryAfterSec?: number };
+
+      if (res.ok && data.ok) {
+        setOtpChallengeId(data.challengeId);
+        setOtpResendSec(data.resendAfterSec || 45);
+        return;
+      }
+
+      // Silently refresh editors once if the selectorToken expired
+      if (
+        !isRetry &&
+        "errorCode" in data &&
+        data.errorCode === "SELECTOR_EXPIRED"
+      ) {
+        const isPm = isPmDesignation(selectedDesignation);
+        const apiDesignation = selectedDesignation === "ME" ? "M&E" : selectedDesignation;
+        const refreshRes = await fetch("/api/auth/editors", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            designation: apiDesignation,
+            state: isPm ? null : selectedState,
+          }),
+        });
+        const refreshData = (await refreshRes.json().catch(() => null)) as EditorsResponse | null;
+        if (refreshRes.ok && refreshData?.ok && refreshData.editors.length > 0) {
+          setEditors(refreshData.editors);
+          const fresh = refreshData.editors.find((e) => e.reconciled);
+          if (fresh) {
+            setSelectedSelectorToken(fresh.selectorToken);
+            setOtpSending(false);
+            return handleSendOtp(fresh.selectorToken, true);
+          }
+        }
+      }
+
+      setEditorsError(
+        ("message" in data && data.message) || "Unable to send OTP right now."
+      );
+      if ("retryAfterSec" in data && typeof data.retryAfterSec === "number") {
+        setOtpResendSec(data.retryAfterSec);
+      }
+    } catch {
+      setEditorsError("Network error while sending OTP.");
+    } finally {
+      setOtpSending(false);
     }
+  }, [otpResendSec, otpSending, selectedDesignation, selectedSelectorToken, selectedState]);
+
+  const handleSubmit = useCallback(async () => {
+    if (!otpChallengeId || passcode.length !== 6) return;
 
     dispatch({ type: "SUBMIT" });
 
     try {
-      const res = await fetch("/api/auth/unlock", {
+      const res = await fetch("/api/auth/otp/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          stateCode: submitStateCode,
-          designationCode: selectedDesignation,
-          passcode: passcode.trim(),
+          challengeId: otpChallengeId,
+          otp: passcode.trim(),
         }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = (await res.json().catch(() => ({}))) as
+        | OtpVerifyResponse
+        | { ok: false; errorCode?: string; message?: string; retryAfterSec?: number };
 
-      if (res.ok && data?.ok && data?.redirectUrl) {
+      if (res.ok && data.ok && data.redirectTo) {
         playGateUnlock();
         dispatch({
           type: "UNLOCK_OK",
-          redirectUrl: data.redirectUrl,
-          roleLabel: data.roleLabel,
+          redirectUrl: data.redirectTo,
+          roleLabel: data.session.designation,
         });
         return;
       }
@@ -256,14 +405,12 @@ export function LockupGateExperience() {
       playDeniedTone();
       dispatch({
         type: "UNLOCK_DENIED",
-        message: data?.error || "Invalid access code.",
-        remainingAttempts:
-          typeof data?.remainingAttempts === "number"
-            ? data.remainingAttempts
-            : null,
+        message:
+          ("message" in data && data.message) || "Invalid or expired OTP.",
+        remainingAttempts: null,
         retryAfterSeconds:
-          typeof data?.retryAfterSeconds === "number"
-            ? data.retryAfterSeconds
+          "retryAfterSec" in data && typeof data.retryAfterSec === "number"
+            ? data.retryAfterSec
             : 0,
       });
     } catch {
@@ -273,7 +420,46 @@ export function LockupGateExperience() {
         message: "Connection error. Please retry.",
       });
     }
-  }, [passcode, selectedDesignation, selectedState]);
+  }, [otpChallengeId, passcode]);
+
+  const handleSignupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSignupSubmitting(true);
+    setSignupError(null);
+    setSignupReceipt(null);
+
+    const apiDesignation = selectedDesignation === "ME" ? "M&E" : selectedDesignation;
+    try {
+      const res = await fetch("/api/auth/signup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fullName: signupName.trim(),
+          email: signupEmail.trim(),
+          designation: apiDesignation,
+          state: isPmDesignation(selectedDesignation) ? null : selectedState,
+          justification: signupJustification.trim(),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as
+        | SignupResponse
+        | { ok: false; message?: string };
+      if (res.ok && data.ok) {
+        setSignupReceipt(data);
+        setSignupName("");
+        setSignupEmail("");
+        setSignupJustification("");
+      } else {
+        setSignupError(
+          ("message" in data && data.message) || "Unable to submit request."
+        );
+      }
+    } catch {
+      setSignupError("Network error while submitting request.");
+    } finally {
+      setSignupSubmitting(false);
+    }
+  };
 
   const showTerminal =
     state.phase === "ZOOM_SETTLING" ||
@@ -288,10 +474,8 @@ export function LockupGateExperience() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="relative min-h-screen w-full overflow-hidden bg-white">
-        {/* Clean Swiss White Reveal Canvas Underneath the Sliding Iron Gate */}
         <div aria-hidden="true" className="absolute inset-0 bg-white z-0" />
 
-        {/* Sliding Iron Gate Container (Slides Cleanly Left on Unlock) */}
         <motion.div
           animate={
             isGateSliding && !prefersReducedMotion
@@ -301,7 +485,6 @@ export function LockupGateExperience() {
           transition={{ duration: 0.85, ease: [0.22, 1, 0.36, 1] }}
           className="relative z-10 min-h-screen w-full bg-[#0A0C10] overflow-hidden flex items-center justify-center"
         >
-          {/* Single Aspect-Locked 16:9 Cover Stage: pins video + still + keypad together */}
           <div
             className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 overflow-hidden"
             style={{
@@ -309,7 +492,6 @@ export function LockupGateExperience() {
               height: "max(100vh, calc(100vw * 9 / 16))",
             }}
           >
-            {/* Layer 1: Zoomed Final Lock Plate Still (always crisp underneath) */}
             <img
               src="/media/lockup-lock-still.webp"
               alt=""
@@ -317,7 +499,6 @@ export function LockupGateExperience() {
               className="absolute inset-0 w-full h-full object-cover select-none pointer-events-none"
             />
 
-            {/* Layer 2: 7.2s Lockup Video Intro (or Ken Burns Fallback) */}
             {state.phase === "INTRO_PLAYING" && !state.useFallbackZoom && (
               <video
                 ref={videoRef}
@@ -351,7 +532,7 @@ export function LockupGateExperience() {
               />
             )}
 
-            {/* Desktop Embedded Keypad: Seated Cleanly Between the 4 Corner Hex Bolts */}
+            {/* Desktop Embedded Keypad seated inside the 4 corner hex bolts */}
             {showTerminal && (
               <motion.div
                 initial={{ opacity: 0, scale: 0.96 }}
@@ -360,9 +541,9 @@ export function LockupGateExperience() {
                 className="hidden md:block absolute z-20"
                 style={{
                   left: "49.5%",
-                  top: "30.5%",
+                  top: "27.5%",
                   width: "28.5%",
-                  height: "60.5%",
+                  height: "65%",
                 }}
               >
                 <DiegeticLockTerminal
@@ -371,6 +552,13 @@ export function LockupGateExperience() {
                   designations={designations}
                   selectedState={selectedState}
                   selectedDesignation={selectedDesignation}
+                  editors={editors}
+                  editorsLoading={editorsLoading}
+                  editorsError={editorsError}
+                  selectedSelectorToken={selectedSelectorToken}
+                  otpChallengeId={otpChallengeId}
+                  otpSending={otpSending}
+                  otpResendSec={otpResendSec}
                   passcode={passcode}
                   errorMessage={state.errorMessage}
                   remainingAttempts={state.remainingAttempts}
@@ -380,6 +568,17 @@ export function LockupGateExperience() {
                     setPasscode("");
                   }}
                   onSelectDesignation={handleSelectDesignation}
+                  onSelectEditor={(tok) => {
+                    setSelectedSelectorToken(tok);
+                    setOtpChallengeId(null);
+                    setPasscode("");
+                  }}
+                  onSendOtp={() => void handleSendOtp()}
+                  onOpenSignup={() => {
+                    setSignupReceipt(null);
+                    setSignupError(null);
+                    setSignupOpen(true);
+                  }}
                   onChangePasscode={setPasscode}
                   onSubmit={handleSubmit}
                 />
@@ -387,13 +586,11 @@ export function LockupGateExperience() {
             )}
           </div>
 
-          {/* Subtle Atmospheric Vignette */}
           <div
             aria-hidden="true"
             className="absolute inset-0 bg-gradient-to-t from-black/35 via-transparent to-black/20 pointer-events-none"
           />
 
-          {/* Vertical Iron Bar Accent Overlay During Unlock Slide */}
           {isGateSliding && (
             <div
               aria-hidden="true"
@@ -401,7 +598,6 @@ export function LockupGateExperience() {
             />
           )}
 
-          {/* Discreet Corner Utility Controls (Audio Mute + Skip/Replay Intro) */}
           <div className="fixed top-4 right-4 z-30 flex items-center gap-2">
             {state.phase === "INTRO_PLAYING" ? (
               <button
@@ -439,7 +635,6 @@ export function LockupGateExperience() {
             </button>
           </div>
 
-          {/* Mobile Centered Fallback (< md) */}
           {showTerminal && (
             <motion.div
               initial={{ opacity: 0, scale: 0.96 }}
@@ -453,6 +648,13 @@ export function LockupGateExperience() {
                 designations={designations}
                 selectedState={selectedState}
                 selectedDesignation={selectedDesignation}
+                editors={editors}
+                editorsLoading={editorsLoading}
+                editorsError={editorsError}
+                selectedSelectorToken={selectedSelectorToken}
+                otpChallengeId={otpChallengeId}
+                otpSending={otpSending}
+                otpResendSec={otpResendSec}
                 passcode={passcode}
                 errorMessage={state.errorMessage}
                 remainingAttempts={state.remainingAttempts}
@@ -462,12 +664,137 @@ export function LockupGateExperience() {
                   setPasscode("");
                 }}
                 onSelectDesignation={handleSelectDesignation}
+                onSelectEditor={(tok) => {
+                  setSelectedSelectorToken(tok);
+                  setOtpChallengeId(null);
+                  setPasscode("");
+                }}
+                onSendOtp={() => void handleSendOtp()}
+                onOpenSignup={() => {
+                  setSignupReceipt(null);
+                  setSignupError(null);
+                  setSignupOpen(true);
+                }}
                 onChangePasscode={setPasscode}
                 onSubmit={handleSubmit}
               />
             </motion.div>
           )}
         </motion.div>
+
+        {/* Request Editor Access Modal (Pending-Approval Only — Never Auto-Grants ACL) */}
+        {signupOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Request Editor Access"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4"
+          >
+            <div className="w-full max-w-md rounded-[8px] border border-[#4a4230] bg-[#161812] p-5 text-[#e5d7ae] shadow-2xl font-mono">
+              <div className="flex items-center justify-between pb-3 border-b border-[#2e291e]">
+                <h2 className="text-xs font-bold uppercase tracking-[0.12em] text-[#f0b95b]">
+                  Request Editor Access
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setSignupOpen(false)}
+                  aria-label="Close request access modal"
+                  className="text-[#9b9074] hover:text-[#f0b95b] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {signupReceipt ? (
+                <div className="py-5 space-y-3 text-center">
+                  <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto" />
+                  <div className="text-xs font-bold uppercase tracking-[0.1em] text-emerald-300">
+                    {signupReceipt.status.replace("_", " ")}
+                  </div>
+                  <p className="text-[11px] text-[#cfc3a0] leading-relaxed">
+                    {signupReceipt.message}
+                  </p>
+                  <div className="text-[10px] text-[#9b9074]">
+                    Ref: {signupReceipt.requestId}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSignupOpen(false)}
+                    className="mt-2 h-8 px-4 rounded-[3px] border border-[#6b5e42] bg-[#2a2417] text-[#f0b95b] text-[11px] font-semibold uppercase tracking-[0.08em] cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleSignupSubmit} className="mt-4 space-y-3">
+                  <div>
+                    <label className="block text-[10px] uppercase tracking-[0.1em] text-[#9b9074] mb-1">
+                      Full Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      value={signupName}
+                      onChange={(e) => setSignupName(e.target.value)}
+                      placeholder="Enter your full name"
+                      className={`w-full h-8 px-2.5 rounded-[3px] text-xs ${styles.lcdSearchInput}`}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] uppercase tracking-[0.1em] text-[#9b9074] mb-1">
+                      Official Google Email
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={signupEmail}
+                      onChange={(e) => setSignupEmail(e.target.value)}
+                      placeholder="name@allianceindia.org"
+                      className={`w-full h-8 px-2.5 rounded-[3px] text-xs ${styles.lcdSearchInput}`}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] uppercase tracking-[0.1em] text-[#9b9074] mb-1">
+                      Justification (Optional)
+                    </label>
+                    <textarea
+                      rows={2}
+                      maxLength={500}
+                      value={signupJustification}
+                      onChange={(e) => setSignupJustification(e.target.value)}
+                      placeholder="Role & state sheet access reason"
+                      className={`w-full p-2 rounded-[3px] text-xs ${styles.lcdSearchInput}`}
+                    />
+                  </div>
+
+                  {signupError && (
+                    <div className="text-[11px] text-rose-400">{signupError}</div>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setSignupOpen(false)}
+                      className="h-8 px-3 rounded-[3px] border border-[#3e3829] text-[10.5px] text-[#b8ab87] hover:text-[#e5d7ae] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={signupSubmitting}
+                      className="h-8 px-4 rounded-[3px] border border-[#6b5e42] bg-[#2a2417] text-[#f0b95b] text-[10.5px] font-bold uppercase tracking-[0.08em] hover:bg-[#38301e] disabled:opacity-50 cursor-pointer"
+                    >
+                      {signupSubmitting ? "Submitting..." : "Submit Request"}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </MotionConfig>
   );

@@ -22,6 +22,39 @@ export default withAuth(
       return NextResponse.redirect(new URL(`/dashboard/${firstState}`, req.url));
     }
 
+    // Defense-in-depth PM-only guard for /vision pages
+    if (pathname === "/vision" || pathname.startsWith("/vision/")) {
+      if (!token?.role) {
+        const loginUrl = new URL("/login", req.url);
+        loginUrl.searchParams.set("next", pathname + req.nextUrl.search);
+        return NextResponse.redirect(loginUrl);
+      }
+      if (token.role !== "PM") {
+        const firstState = Array.isArray(token.states) && token.states[0] && token.states[0] !== "*"
+          ? token.states[0].toUpperCase()
+          : "MP";
+        return NextResponse.redirect(new URL(`/dashboard/${firstState}`, req.url));
+      }
+      return NextResponse.next();
+    }
+
+    // Defense-in-depth PM-only guard for /api/vision/* routes
+    if (pathname.startsWith("/api/vision/")) {
+      if (!token?.role) {
+        return NextResponse.json(
+          { error: "Authentication required. Please sign in as Program Manager (PM)." },
+          { status: 401 }
+        );
+      }
+      if (token.role !== "PM") {
+        return NextResponse.json(
+          { error: "Forbidden. VISION is strictly restricted to the Program Manager (PM) role." },
+          { status: 403 }
+        );
+      }
+      return NextResponse.next();
+    }
+
     // Enforce state scoping for SPM/ME users on /dashboard/<STATE>
     if (pathname.startsWith("/dashboard/") && token?.role && token.role !== "PM") {
       const seg = pathname.split("/")[2]?.toUpperCase();
@@ -51,7 +84,14 @@ export default withAuth(
     callbacks: {
       authorized: ({ req, token }) => {
         const { pathname } = req.nextUrl;
-        if (pathname === "/" || pathname === "/login" || pathname === "/unauthorized") {
+        if (
+          pathname === "/" ||
+          pathname === "/login" ||
+          pathname === "/unauthorized" ||
+          pathname.startsWith("/api/vision/") ||
+          pathname === "/vision" ||
+          pathname.startsWith("/vision/")
+        ) {
           return true;
         }
         if (pathname.startsWith("/dashboard/")) {
@@ -65,5 +105,12 @@ export default withAuth(
 );
 
 export const config = {
-  matcher: ["/", "/login", "/dashboard/:path*"],
+  matcher: [
+    "/",
+    "/login",
+    "/dashboard/:path*",
+    "/vision",
+    "/vision/:path*",
+    "/api/vision/:path*",
+  ],
 };

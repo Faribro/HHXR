@@ -18,6 +18,10 @@ build/
 *.key
 
 # Local caches / DBs / artifacts
+.hhxr-cache/
+.hhxr-auth-dev.json
+.hhxr-auth-dev.json.tmp
+.apps-script-backups/
 *.db
 *.db-*
 *.sqlite

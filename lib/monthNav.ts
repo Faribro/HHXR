@@ -517,6 +517,197 @@ export function computeMultiSeriesSparklineGeometry(
   return { baselineY, maxVal, colW, series };
 }
 
+export type WaveSeriesKey =
+  | "screened"
+  | "suspected"
+  | "referred"
+  | "diagnosed"
+  | "tbTreatment"
+  | "artInitiated";
+
+export interface MonthNavWaveBucket {
+  ym: string;
+  screened: number;
+  suspected: number;
+  referred: number;
+  diagnosed: number;
+  tbTreatment: number;
+  artInitiated: number;
+}
+
+export interface MonthNavWaveSpec {
+  key: WaveSeriesKey;
+  label: string;
+  color: string;
+  strokeWidth: number;
+  ceiling: number;
+  hasAreaFill: boolean;
+  nodeRadius: number;
+  activeNodeRadius: number;
+}
+
+/**
+ * Exact Pass 27C 6-car train palette & tiered ceilings for MonthNavBar wave curves.
+ * Render order: bottom -> top so Screened wash sits behind all downstream waves.
+ */
+export const MONTH_NAV_WAVE_SPECS: readonly MonthNavWaveSpec[] = [
+  {
+    key: "screened",
+    label: "Screened",
+    color: "#1E3A8A",
+    strokeWidth: 2.2,
+    ceiling: 0.92,
+    hasAreaFill: true,
+    nodeRadius: 3,
+    activeNodeRadius: 3.6,
+  },
+  {
+    key: "suspected",
+    label: "Suspected",
+    color: "#D97706",
+    strokeWidth: 1.7,
+    ceiling: 0.66,
+    hasAreaFill: false,
+    nodeRadius: 2.4,
+    activeNodeRadius: 3,
+  },
+  {
+    key: "referred",
+    label: "Referred",
+    color: "#6D28D9",
+    strokeWidth: 1.5,
+    ceiling: 0.52,
+    hasAreaFill: false,
+    nodeRadius: 2.4,
+    activeNodeRadius: 3,
+  },
+  {
+    key: "diagnosed",
+    label: "Diagnosed",
+    color: "#DC2626",
+    strokeWidth: 1.5,
+    ceiling: 0.4,
+    hasAreaFill: false,
+    nodeRadius: 2.4,
+    activeNodeRadius: 3,
+  },
+  {
+    key: "tbTreatment",
+    label: "TB Treatment",
+    color: "#0284C7",
+    strokeWidth: 1.4,
+    ceiling: 0.3,
+    hasAreaFill: false,
+    nodeRadius: 2.4,
+    activeNodeRadius: 3,
+  },
+  {
+    key: "artInitiated",
+    label: "ART Initiated",
+    color: "#16A34A",
+    strokeWidth: 1.4,
+    ceiling: 0.2,
+    hasAreaFill: false,
+    nodeRadius: 2.4,
+    activeNodeRadius: 3,
+  },
+];
+
+export interface MonthNavWaveGeometry {
+  baselineY: number;
+  hasAnyData: boolean;
+  colW: number;
+  series: Record<
+    WaveSeriesKey,
+    {
+      maxVal: number;
+      vertices: Array<SplinePoint & { count: number }>;
+      spline: MonotoneSplineResult;
+    }
+  >;
+}
+
+/**
+ * Computes all 6 cascade wave curves with independent per-series square-root normalization.
+ * - Keeps smaller non-zero downstream series clearly legible inside distinct ceiling tiers.
+ * - Honest zero floor: any val <= 0 sits strictly on baselineY.
+ * - Uses Fritsch–Carlson monotone cubic splines with flush edges (x = 0..width) and zero overshoot.
+ */
+export function buildMonthNavWavePaths(
+  monthlyBuckets: readonly Partial<MonthNavWaveBucket>[],
+  width: number,
+  height: number,
+  topPad = 6,
+  bottomPad = 8
+): MonthNavWaveGeometry {
+  const safeW = Math.max(120, width);
+  const safeH = Math.max(24, height);
+  const baselineY = Math.max(topPad + 1, safeH - bottomPad);
+  const usableH = Math.max(1, baselineY - topPad);
+  const colW = safeW / 12;
+
+  const normalized12: MonthNavWaveBucket[] = Array.from({ length: 12 }, (_, i) => {
+    const b = monthlyBuckets[i];
+    return {
+      ym: b?.ym ?? `month-${i + 1}`,
+      screened: Math.max(0, b?.screened ?? 0),
+      suspected: Math.max(0, b?.suspected ?? 0),
+      referred: Math.max(0, b?.referred ?? 0),
+      diagnosed: Math.max(0, b?.diagnosed ?? 0),
+      tbTreatment: Math.max(0, b?.tbTreatment ?? 0),
+      artInitiated: Math.max(0, b?.artInitiated ?? 0),
+    };
+  });
+
+  const flatLine = `M 0.00 ${baselineY.toFixed(2)} L ${safeW.toFixed(2)} ${baselineY.toFixed(2)}`;
+  const flatArea = `${flatLine} L ${safeW.toFixed(2)} ${baselineY.toFixed(2)} L 0.00 ${baselineY.toFixed(2)} Z`;
+
+  let hasAnyData = false;
+  const series = {} as MonthNavWaveGeometry["series"];
+
+  for (const spec of MONTH_NAV_WAVE_SPECS) {
+    const seriesMax = Math.max(...normalized12.map((m) => m[spec.key]), 0);
+    if (seriesMax > 0) hasAnyData = true;
+    const sqrtMax = seriesMax > 0 ? Math.sqrt(seriesMax) : 0;
+
+    const vertices = normalized12.map((m, i) => {
+      const count = m[spec.key];
+      const y =
+        count <= 0 || sqrtMax === 0
+          ? baselineY
+          : baselineY - (Math.sqrt(count) / sqrtMax) * usableH * spec.ceiling;
+      return {
+        x: (i + 0.5) * colW,
+        y: Math.min(baselineY, y),
+        count,
+      };
+    });
+
+    if (seriesMax === 0) {
+      series[spec.key] = {
+        maxVal: 0,
+        vertices,
+        spline: { linePath: flatLine, areaPath: flatArea },
+      };
+      continue;
+    }
+
+    const paddedPoints: SplinePoint[] = [
+      { x: 0, y: vertices[0].y },
+      ...vertices.map((v) => ({ x: v.x, y: v.y })),
+      { x: safeW, y: vertices[vertices.length - 1].y },
+    ];
+
+    series[spec.key] = {
+      maxVal: seriesMax,
+      vertices,
+      spline: buildMonotoneSpline(paddedPoints, baselineY),
+    };
+  }
+
+  return { baselineY, hasAnyData, colW, series };
+}
+
 /** Computes unique TB+HIV co-infected client count from totals. */
 export function computeCoInfected(
   diagnosedTotal: number,

@@ -12,6 +12,11 @@ import { CascadeKpiStrip } from "./CascadeKpiStrip";
 import { ConsistencyHeatmap } from "./ConsistencyHeatmap";
 import { LiquidCellCanvas } from "./liquid/LiquidCellCanvas";
 import type { DayLiquidCounts, LiquidStageKey } from "./liquid/liquidMath";
+import {
+  AquariumFishOverlay,
+  createAquariumRuntime,
+  type AquariumRuntimeRef,
+} from "./AquariumFishOverlay";
 
 interface StateMonthsClientProps {
   initialData: StateMonthsPayload;
@@ -56,6 +61,9 @@ interface MonthLiquidBoxProps {
   stateName: string;
   month: MonthSummaryCard;
   weightMaxCap: number;
+  row: number;
+  col: number;
+  aquariumRuntime: AquariumRuntimeRef;
 }
 
 function MonthLiquidBox({
@@ -63,6 +71,9 @@ function MonthLiquidBox({
   stateName,
   month,
   weightMaxCap,
+  row,
+  col,
+  aquariumRuntime,
 }: MonthLiquidBoxProps) {
   const pointerRef = useRef({
     active: false,
@@ -165,6 +176,10 @@ function MonthLiquidBox({
     <Link
       href={`/dashboard/${stateCode}/${month.yearMonth}`}
       aria-label={buildMonthAriaLabel(stateName, month)}
+      data-aquarium-cell={month.yearMonth}
+      data-is-wet={isActive ? "true" : "false"}
+      data-row={row}
+      data-col={col}
       onMouseEnter={handleMouseEnter}
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
@@ -175,7 +190,7 @@ function MonthLiquidBox({
       }`}
     >
       {/* Unified White Month Header Strip */}
-      <div className="px-3.5 pt-3 pb-2 bg-white flex items-center justify-between gap-2 shrink-0 relative z-10">
+      <div className="px-3.5 pt-3 pb-2 bg-white flex items-center justify-between gap-2 shrink-0 relative z-20">
         <span className="text-[14px] font-bold tracking-tight text-[#0A0A0A] whitespace-nowrap">
           {month.label}
         </span>
@@ -212,11 +227,13 @@ function MonthLiquidBox({
               reserveHeaderPx={0}
               weightMaxCap={weightMaxCap}
               customLabels={customLabels}
+              aquariumRuntime={aquariumRuntime}
+              aquariumCellKey={month.yearMonth}
             />
           </div>
 
           {(showPendingTbRibbon || showPendingArtRibbon) && (
-            <div className="shrink-0 flex flex-col">
+            <div className="relative z-20 shrink-0 flex flex-col">
               {showPendingTbRibbon && (
                 <div className="px-3 py-1.5 text-[11px] font-medium tabular-nums bg-[#F0F9FF] text-[#0369A1] border-t border-dashed border-[#7DD3FC] whitespace-nowrap truncate">
                   0/{fmt(diagnosedTb)} TB Tx · Pending
@@ -244,6 +261,8 @@ function MonthLiquidBox({
 export function StateMonthsClient({ initialData }: StateMonthsClientProps) {
   const [data, setData] = useState<StateMonthsPayload>(initialData);
   const [isSyncing, setIsSyncing] = useState(false);
+  const monthsGridRef = useRef<HTMLDivElement>(null);
+  const aquariumRuntimeRef = useRef(createAquariumRuntime(true));
 
   const handleSync = async () => {
     setIsSyncing(true);
@@ -371,15 +390,27 @@ export function StateMonthsClient({ initialData }: StateMonthsClientProps) {
               </nav>
             </div>
 
-            <div className="bg-white border-[1.5px] border-[#111111] rounded-[2px] overflow-hidden">
+            <div
+              ref={monthsGridRef}
+              className="relative bg-white border-[1.5px] border-[#111111] rounded-[2px] overflow-hidden"
+            >
+              <AquariumFishOverlay
+                gridRef={monthsGridRef}
+                runtimeRef={aquariumRuntimeRef}
+                enabled={activeMonthsCount > 0}
+                monthKey={`${data.stateCode}-${data.year}`}
+              />
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-[#1A1A1A]">
-                {data.months.map((m) => (
+                {data.months.map((m, idx) => (
                   <MonthLiquidBox
                     key={m.yearMonth}
                     stateCode={data.stateCode}
                     stateName={data.stateName}
                     month={m}
                     weightMaxCap={maxMonthScreened}
+                    row={Math.floor(idx / 4)}
+                    col={idx % 4}
+                    aquariumRuntime={aquariumRuntimeRef}
                   />
                 ))}
               </div>
