@@ -57,13 +57,36 @@ export function setAudioMuted(muted: boolean): void {
   }
 }
 
+export function unlockAudioContext(): void {
+  if (typeof window === "undefined" || isAudioMuted()) return;
+  try {
+    const ctx = getAudioContext();
+    if (ctx && ctx.state === "suspended") {
+      void ctx.resume().catch(() => {});
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export function preloadGateAudio(): void {
-  // Optional MP3 asset is not bundled locally; Web Audio synthesis handles unlock SFX
-  // without generating spurious /audio/prison-gate-unlock.mp3 404 console errors.
   if (typeof window === "undefined" || customGateAvailable !== null) return;
-  customGateAvailable = false;
-  customGateAudio = null;
-  void LOCAL_GATE_UNLOCK_MP3;
+  try {
+    const audio = new Audio();
+    audio.preload = "auto";
+    audio.src = LOCAL_GATE_UNLOCK_MP3;
+    audio.addEventListener("canplaythrough", () => {
+      customGateAvailable = true;
+      customGateAudio = audio;
+    });
+    audio.addEventListener("error", () => {
+      customGateAvailable = false;
+      customGateAudio = null;
+    });
+    audio.load();
+  } catch {
+    customGateAvailable = false;
+  }
 }
 
 export function playKeyClick(keyIndex = 0): void {
@@ -133,65 +156,125 @@ function synthesizeIronGateUnlock(): void {
   if (!ctx) return;
   const now = ctx.currentTime;
 
-  // Stage 1 (t = 0.00s): Solenoid latch release click
-  const latch = ctx.createBufferSource();
-  latch.buffer = getNoiseBuffer(ctx);
-  const latchBp = ctx.createBiquadFilter();
-  latchBp.type = "bandpass";
-  latchBp.frequency.setValueAtTime(3200, now);
-  latchBp.Q.setValueAtTime(2.5, now);
-  const latchGain = ctx.createGain();
-  latchGain.gain.setValueAtTime(0.18, now);
-  latchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
-  latch.connect(latchBp).connect(latchGain).connect(ctx.destination);
-  latch.start(now);
-  latch.stop(now + 0.05);
+  // Lightweight stone-corridor convolver reverb bus
+  const master = ctx.createGain();
+  master.gain.setValueAtTime(0.92, now);
+  master.connect(ctx.destination);
 
-  // Stage 2 (t = 0.09s): Heavy iron deadbolt clank
-  const clankStart = now + 0.09;
-  const thud = ctx.createOscillator();
-  thud.type = "triangle";
-  thud.frequency.setValueAtTime(140, clankStart);
-  thud.frequency.exponentialRampToValueAtTime(46, clankStart + 0.16);
-  const thudGain = ctx.createGain();
-  thudGain.gain.setValueAtTime(0.28, clankStart);
-  thudGain.gain.exponentialRampToValueAtTime(0.001, clankStart + 0.18);
-  thud.connect(thudGain).connect(ctx.destination);
-  thud.start(clankStart);
-  thud.stop(clankStart + 0.2);
+  const wet = ctx.createGain();
+  wet.gain.setValueAtTime(0.42, now);
+  try {
+    const convolver = ctx.createConvolver();
+    const irLen = Math.floor(ctx.sampleRate * 1.15);
+    const irBuf = ctx.createBuffer(2, irLen, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = irBuf.getChannelData(ch);
+      for (let i = 0; i < irLen; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.28)) * 0.35;
+      }
+    }
+    convolver.buffer = irBuf;
+    convolver.connect(wet).connect(master);
+    const feed = (node: AudioNode) => {
+      node.connect(master);
+      node.connect(convolver);
+    };
 
-  const ring = ctx.createOscillator();
-  ring.type = "square";
-  ring.frequency.setValueAtTime(610, clankStart);
-  ring.frequency.exponentialRampToValueAtTime(390, clankStart + 0.14);
-  const ringBp = ctx.createBiquadFilter();
-  ringBp.type = "bandpass";
-  ringBp.frequency.setValueAtTime(1100, clankStart);
-  ringBp.Q.setValueAtTime(4.0, clankStart);
-  const ringGain = ctx.createGain();
-  ringGain.gain.setValueAtTime(0.09, clankStart);
-  ringGain.gain.exponentialRampToValueAtTime(0.001, clankStart + 0.15);
-  ring.connect(ringBp).connect(ringGain).connect(ctx.destination);
-  ring.start(clankStart);
-  ring.stop(clankStart + 0.16);
+    // Stage 1 (0.00s - 0.14s): Crisp steel deadbolt / tumbler snap
+    const snap = ctx.createBufferSource();
+    snap.buffer = getNoiseBuffer(ctx);
+    const snapBp = ctx.createBiquadFilter();
+    snapBp.type = "bandpass";
+    snapBp.frequency.setValueAtTime(3400, now);
+    snapBp.Q.setValueAtTime(2.6, now);
+    const snapGain = ctx.createGain();
+    snapGain.gain.setValueAtTime(0.24, now);
+    snapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+    snap.connect(snapBp).connect(snapGain);
+    feed(snapGain);
+    snap.start(now);
+    snap.stop(now + 0.06);
 
-  // Stage 3 (t = 0.22s - 0.92s): Heavy iron gate sliding rail rumble
-  const slideStart = now + 0.22;
-  const slide = ctx.createBufferSource();
-  slide.buffer = getNoiseBuffer(ctx);
-  const slideBp = ctx.createBiquadFilter();
-  slideBp.type = "bandpass";
-  slideBp.frequency.setValueAtTime(620, slideStart);
-  slideBp.frequency.exponentialRampToValueAtTime(260, slideStart + 0.7);
-  slideBp.Q.setValueAtTime(1.4, slideStart);
-  const slideGain = ctx.createGain();
-  slideGain.gain.setValueAtTime(0.001, slideStart);
-  slideGain.gain.linearRampToValueAtTime(0.22, slideStart + 0.08);
-  slideGain.gain.linearRampToValueAtTime(0.14, slideStart + 0.52);
-  slideGain.gain.exponentialRampToValueAtTime(0.001, slideStart + 0.72);
-  slide.connect(slideBp).connect(slideGain).connect(ctx.destination);
-  slide.start(slideStart);
-  slide.stop(slideStart + 0.75);
+    // Stage 2 (0.14s - 0.58s): Heavy iron bolt retract (65-110 Hz thump + metallic scrape)
+    const boltT = now + 0.14;
+    const thump = ctx.createOscillator();
+    thump.type = "triangle";
+    thump.frequency.setValueAtTime(108, boltT);
+    thump.frequency.exponentialRampToValueAtTime(62, boltT + 0.22);
+    const thumpGain = ctx.createGain();
+    thumpGain.gain.setValueAtTime(0.36, boltT);
+    thumpGain.gain.exponentialRampToValueAtTime(0.001, boltT + 0.26);
+    thump.connect(thumpGain);
+    feed(thumpGain);
+    thump.start(boltT);
+    thump.stop(boltT + 0.28);
+
+    const scrape = ctx.createBufferSource();
+    scrape.buffer = getNoiseBuffer(ctx);
+    const scrapeBp = ctx.createBiquadFilter();
+    scrapeBp.type = "bandpass";
+    scrapeBp.frequency.setValueAtTime(1250, boltT);
+    scrapeBp.frequency.exponentialRampToValueAtTime(620, boltT + 0.4);
+    scrapeBp.Q.setValueAtTime(2.2, boltT);
+    const scrapeGain = ctx.createGain();
+    scrapeGain.gain.setValueAtTime(0.001, boltT);
+    scrapeGain.gain.linearRampToValueAtTime(0.18, boltT + 0.04);
+    scrapeGain.gain.exponentialRampToValueAtTime(0.001, boltT + 0.42);
+    scrape.connect(scrapeBp).connect(scrapeGain);
+    feed(scrapeGain);
+    scrape.start(boltT);
+    scrape.stop(boltT + 0.44);
+
+    // Stage 3 (0.55s - 2.00s): Weighty iron gate swing + hinge groan
+    const swingT = now + 0.55;
+    const swing = ctx.createBufferSource();
+    swing.buffer = getNoiseBuffer(ctx);
+    const swingBp = ctx.createBiquadFilter();
+    swingBp.type = "bandpass";
+    swingBp.frequency.setValueAtTime(240, swingT);
+    swingBp.frequency.exponentialRampToValueAtTime(140, swingT + 1.35);
+    swingBp.Q.setValueAtTime(1.1, swingT);
+    const swingGain = ctx.createGain();
+    swingGain.gain.setValueAtTime(0.001, swingT);
+    swingGain.gain.linearRampToValueAtTime(0.22, swingT + 0.14);
+    swingGain.gain.exponentialRampToValueAtTime(0.001, swingT + 1.45);
+    swing.connect(swingBp).connect(swingGain);
+    feed(swingGain);
+    swing.start(swingT);
+    swing.stop(swingT + 1.48);
+
+    const hinge = ctx.createOscillator();
+    hinge.type = "sawtooth";
+    hinge.frequency.setValueAtTime(165, swingT + 0.12);
+    hinge.frequency.exponentialRampToValueAtTime(122, swingT + 0.95);
+    const hingeBp = ctx.createBiquadFilter();
+    hingeBp.type = "bandpass";
+    hingeBp.frequency.setValueAtTime(520, swingT + 0.12);
+    hingeBp.Q.setValueAtTime(4.5, swingT + 0.12);
+    const hingeGain = ctx.createGain();
+    hingeGain.gain.setValueAtTime(0.001, swingT + 0.12);
+    hingeGain.gain.linearRampToValueAtTime(0.07, swingT + 0.35);
+    hingeGain.gain.exponentialRampToValueAtTime(0.001, swingT + 1.25);
+    hinge.connect(hingeBp).connect(hingeGain);
+    feed(hingeGain);
+    hinge.start(swingT + 0.12);
+    hinge.stop(swingT + 1.28);
+
+    // Stage 4 (1.55s - 2.35s): Soft airy daylight swell
+    const swellT = now + 1.55;
+    const swell = ctx.createOscillator();
+    swell.type = "sine";
+    swell.frequency.setValueAtTime(220, swellT);
+    const swellGain = ctx.createGain();
+    swellGain.gain.setValueAtTime(0.001, swellT);
+    swellGain.gain.linearRampToValueAtTime(0.045, swellT + 0.36);
+    swellGain.gain.exponentialRampToValueAtTime(0.001, swellT + 0.8);
+    swell.connect(swellGain).connect(master);
+    swell.start(swellT);
+    swell.stop(swellT + 0.82);
+  } catch {
+    // Graceful no-op on restricted audio contexts
+  }
 }
 
 export function playShadowCoughCue(): void {

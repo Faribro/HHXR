@@ -17,6 +17,11 @@ import {
   KEYPAD_BASE_WIDTH,
   sampleRawLockPlate,
 } from "../lib/lockPlateTrack.ts";
+import {
+  GATE_HANDOFF_TTL_MS,
+  getArrivalVeilConfig,
+  isGateHandoffFresh,
+} from "../lib/gateHandoff.ts";
 
 test("resolvePlaybackPhaseAction pauses at 6.917s intro IDR and plays/falls back cleanly on unlock", () => {
   assert.equal(INTRO_HOLD_TIME_SEC, 6.917);
@@ -183,4 +188,28 @@ test("computeKeypadAnchorTransform maps raw [0..1] plate coordinates accurately 
   // Clamping safety out-of-range
   assert.deepEqual(sampleRawLockPlate(-5), start);
   assert.deepEqual(sampleRawLockPlate(99), end);
+});
+
+test("isGateHandoffFresh enforces < 4000ms TTL and getArrivalVeilConfig honors reduced motion", () => {
+  const now = 1_700_000_000_000;
+  assert.equal(GATE_HANDOFF_TTL_MS, 4000);
+  assert.equal(isGateHandoffFresh(String(now - 500), now), true);
+  assert.equal(isGateHandoffFresh(String(now - 3999), now), true);
+  assert.equal(isGateHandoffFresh(String(now - 4000), now), false);
+  assert.equal(isGateHandoffFresh(String(now - 9000), now), false);
+  assert.equal(isGateHandoffFresh(String(now + 1000), now), false);
+  assert.equal(isGateHandoffFresh(null, now), false);
+  assert.equal(isGateHandoffFresh("not-a-number", now), false);
+
+  const normal = getArrivalVeilConfig(false);
+  assert.equal(normal.durationMs, 750);
+  assert.equal(normal.useZoomAndBlur, true);
+  assert.equal(normal.initialScale, 1.015);
+  assert.equal(normal.initialBlurPx, 2);
+
+  const reduced = getArrivalVeilConfig(true);
+  assert.equal(reduced.durationMs, 250);
+  assert.equal(reduced.useZoomAndBlur, false);
+  assert.equal(reduced.initialScale, 1);
+  assert.equal(reduced.initialBlurPx, 0);
 });

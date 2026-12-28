@@ -10,7 +10,10 @@ export async function POST() {
   if (!authCheck.ok) {
     return NextResponse.json(
       { error: authCheck.message, code: authCheck.code },
-      { status: authCheck.status }
+      {
+        status: authCheck.status,
+        headers: { "Cache-Control": "private, no-store" },
+      }
     );
   }
 

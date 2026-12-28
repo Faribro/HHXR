@@ -1,4 +1,5 @@
 import React from "react";
+import { GateArrivalVeil } from "@/components/hhxr/GateArrivalVeil";
 
 export default function DashboardLayout({
   children,
@@ -7,7 +8,7 @@ export default function DashboardLayout({
 }) {
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-slate-900">
-      {children}
+      <GateArrivalVeil>{children}</GateArrivalVeil>
     </div>
   );
 }

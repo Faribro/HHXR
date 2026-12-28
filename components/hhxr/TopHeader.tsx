@@ -12,6 +12,7 @@ import {
   ExternalLink,
   FileSpreadsheet,
   FolderOpen,
+  Globe,
   LogOut,
   RefreshCw,
   UserCircle2,
@@ -61,6 +62,10 @@ export function TopHeader({
 
   const isPmUser = session?.user?.role === "PM";
   const isVisionActive = pathname.startsWith("/vision");
+  const isMapActive = pathname.startsWith("/dashboard/map");
+  const mapScopeTooltip = isPmUser
+    ? "Open 3D GIS Map — All 8 States"
+    : `Open 3D GIS Map — ${stateName || stateCode || "Assigned State"}`;
   const effectiveBadge =
     roleBadge ||
     (mode === "pm"
@@ -181,6 +186,24 @@ export function TopHeader({
               <span>Medical Files</span>
             </Link>
           )}
+          <Link
+            href="/dashboard/map"
+            prefetch={true}
+            aria-current={isMapActive ? "page" : undefined}
+            aria-label="3D GIS Map"
+            title={mapScopeTooltip}
+            data-testid="top-header-gis-map-btn"
+            className={`group inline-flex items-center gap-1.5 px-2.5 sm:px-3 rounded-[2px] border-[1.5px] border-[#0F172A] text-[11px] sm:text-[12px] font-extrabold tracking-[0.03em] transition-colors motion-reduce:transition-none shrink-0 whitespace-nowrap ${
+              isCompact ? "h-7" : "h-9"
+            } ${
+              isMapActive
+                ? "bg-[#0F172A] text-white shadow-none"
+                : "bg-[#E0F2FE] text-[#0F172A] shadow-[2px_2px_0_#0F172A] hover:bg-[#BAE6FD] active:translate-x-[1px] active:translate-y-[1px] active:shadow-[1px_1px_0_#0F172A]"
+            }`}
+          >
+            <Globe className={isCompact ? "w-3.5 h-3.5 shrink-0" : "w-4 h-4 shrink-0"} aria-hidden="true" />
+            <span className="hidden sm:inline">3D GIS MAP</span>
+          </Link>
           <div
             className={`inline-flex items-stretch border-[1.5px] border-[#0A0A0A] rounded-[2px] bg-white divide-x divide-[#111111] overflow-hidden transition-[height] duration-200 ease-out motion-reduce:transition-none ${
               isCompact ? "h-7" : "h-9"

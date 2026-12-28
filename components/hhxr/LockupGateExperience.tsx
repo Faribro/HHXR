@@ -29,7 +29,9 @@ import {
   playGateUnlock,
   preloadGateAudio,
   stopShadowCoughCue,
+  unlockAudioContext,
 } from "@/lib/lockAudioEngine";
+import { GATE_HANDOFF_STORAGE_KEY } from "@/lib/gateHandoff";
 import {
   computeKeypadAnchorTransform,
   computeObjectCoverRect,
@@ -588,6 +590,11 @@ export function LockupGateExperience() {
     const finish = () => {
       if (navigated) return;
       navigated = true;
+      try {
+        window.sessionStorage.setItem(GATE_HANDOFF_STORAGE_KEY, String(Date.now()));
+      } catch {
+        // ignore storage errors
+      }
       dispatch({ type: "GATE_OPENED" });
       router.replace(targetUrl);
     };
@@ -735,6 +742,8 @@ export function LockupGateExperience() {
   const handleSubmit = useCallback(async () => {
     if (!otpChallengeId || passcode.length !== 6) return;
 
+    // Resume AudioContext synchronously inside the user's OTP verify click/Enter gesture
+    unlockAudioContext();
     dispatch({ type: "SUBMIT" });
 
     try {
@@ -751,6 +760,12 @@ export function LockupGateExperience() {
         | { ok: false; errorCode?: string; message?: string; retryAfterSec?: number };
 
       if (res.ok && data.ok && data.redirectTo) {
+        // Prefetch destination immediately so arrival feels instant as daylight peaks
+        try {
+          router.prefetch(data.redirectTo);
+        } catch {
+          // ignore
+        }
         playGateUnlock();
         dispatch({
           type: "UNLOCK_OK",
@@ -778,7 +793,7 @@ export function LockupGateExperience() {
         message: "Connection error. Please retry.",
       });
     }
-  }, [otpChallengeId, passcode]);
+  }, [otpChallengeId, passcode, router]);
 
   const showTerminal =
     state.phase === "ZOOM_SETTLING" ||
@@ -841,23 +856,77 @@ export function LockupGateExperience() {
               </video>
             )}
 
-            {/* Layer 2B: Pre-buffered Silent 10s Unlock Clip (Option A: sparkle crop isolated to unlock layer ONLY) */}
+            {/* Layer 2B: Pre-buffered Silent 10s Unlock Clip with dramatic GPU push-through */}
             {!state.useFallbackZoom && !prefersReducedMotion && (
-              <video
-                ref={unlockVideoRef}
-                data-role="gate-unlock-video"
-                muted
-                playsInline
-                loop={false}
-                preload="auto"
-                poster="/media/lockup-gate-hold.webp"
-                className={`absolute inset-0 w-full h-full object-cover scale-[1.08] origin-[45%_42%] pointer-events-none transition-opacity duration-300 ${
-                  state.otpVerifySucceeded ? "opacity-100" : "opacity-0"
-                }`}
+              <motion.div
+                initial={false}
+                animate={
+                  state.otpVerifySucceeded
+                    ? { scale: 1.22, opacity: 1 }
+                    : { scale: 1.04, opacity: 0 }
+                }
+                transition={{
+                  scale: { duration: 2.35, ease: [0.22, 1, 0.36, 1] },
+                  opacity: { duration: 0.3, ease: "easeOut" },
+                }}
+                className="absolute inset-0 origin-[45%_45%] pointer-events-none will-change-transform"
               >
-                <source src="/media/lockup-gate-primary.mp4" type="video/mp4" />
-                <source src="/media/lockup-gate-secondary.mp4" type="video/mp4" />
-              </video>
+                <video
+                  ref={unlockVideoRef}
+                  data-role="gate-unlock-video"
+                  muted
+                  playsInline
+                  loop={false}
+                  preload="auto"
+                  poster="/media/lockup-gate-hold.webp"
+                  className="absolute inset-0 w-full h-full object-cover scale-[1.04] origin-[45%_42%] pointer-events-none"
+                >
+                  <source src="/media/lockup-gate-primary.mp4" type="video/mp4" />
+                  <source src="/media/lockup-gate-secondary.mp4" type="video/mp4" />
+                </video>
+              </motion.div>
+            )}
+
+            {/* Dramatic "Step Into Daylight" exposure bloom peaking right as doors swing open (~2.1s) */}
+            {state.otpVerifySucceeded && (
+              <motion.div
+                aria-hidden="true"
+                data-role="gate-daylight-bloom"
+                initial={
+                  prefersReducedMotion
+                    ? { opacity: 0 }
+                    : { opacity: 0, scale: 0.72 }
+                }
+                animate={
+                  prefersReducedMotion
+                    ? { opacity: 1 }
+                    : { opacity: [0, 0.16, 0.85, 1], scale: [0.72, 1.05, 1.85, 2.35] }
+                }
+                transition={
+                  prefersReducedMotion
+                    ? { duration: 0.25, ease: "easeOut" }
+                    : {
+                        duration: 2.1,
+                        times: [0, 0.28, 0.78, 1],
+                        ease: [0.22, 1, 0.36, 1],
+                      }
+                }
+                className="fixed inset-0 z-30 pointer-events-none will-change-transform"
+                style={{
+                  background: prefersReducedMotion
+                    ? "#ffffff"
+                    : "radial-gradient(circle at 50% 48%, #ffffff 0%, #ffe8b9 42%, rgba(255, 232, 185, 0) 74%)",
+                }}
+              />
+            )}
+            {state.otpVerifySucceeded && !prefersReducedMotion && (
+              <motion.div
+                aria-hidden="true"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ delay: 1.55, duration: 0.6, ease: "easeOut" }}
+                className="fixed inset-0 z-[31] bg-white pointer-events-none"
+              />
             )}
 
             {state.phase === "INTRO_PLAYING" && state.useFallbackZoom && (
