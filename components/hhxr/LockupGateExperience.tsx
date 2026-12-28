@@ -12,7 +12,6 @@ import type {
 } from "@/lib/accessCodesService";
 import type { EditorDropdownOption, EditorsResponse, OtpSendResponse, OtpVerifyResponse, SignupResponse } from "@/lib/auth/types";
 import {
-  DEFAULT_DESIGNATION_CODE,
   getWorkspaceStates,
   isPmDesignation,
 } from "@/lib/lockTerminalModel";
@@ -64,8 +63,8 @@ export function LockupGateExperience() {
   const [states, setStates] = useState<PublicStateLockOption[]>(FALLBACK_OPTIONS);
   const [designations, setDesignations] = useState<DesignationOption[]>(FALLBACK_DESIGNATIONS);
   const [selectedDesignation, setSelectedDesignation] =
-    useState<AllowedDesignationCode>(DEFAULT_DESIGNATION_CODE);
-  const [selectedState, setSelectedState] = useState<string>("GA");
+    useState<AllowedDesignationCode | "">("");
+  const [selectedState, setSelectedState] = useState<string>("");
   const [passcode, setPasscode] = useState<string>("");
   const [muted, setMuted] = useState<boolean>(false);
 
@@ -109,12 +108,6 @@ export function LockupGateExperience() {
         if (!active || !data) return;
         if (Array.isArray(data.states) && data.states.length > 0) {
           setStates(data.states);
-          const workspace = getWorkspaceStates(data.states);
-          setSelectedState((prev) => {
-            if (prev === "ALL") return "ALL";
-            if (workspace.some((s) => s.stateCode === prev)) return prev;
-            return workspace[0]?.stateCode || "";
-          });
         }
         if (Array.isArray(data.designations) && data.designations.length > 0) {
           setDesignations(data.designations);
@@ -130,9 +123,16 @@ export function LockupGateExperience() {
 
   // Load authorized editors from dual-sheet ACL resolver whenever role/state changes
   useEffect(() => {
+    if (!selectedDesignation) {
+      setEditors([]);
+      setEditorsError(null);
+      setSelectedSelectorToken("");
+      return;
+    }
     const isPm = isPmDesignation(selectedDesignation);
     if (!isPm && (!selectedState || selectedState === "ALL")) {
       setEditors([]);
+      setEditorsError(null);
       setSelectedSelectorToken("");
       return;
     }
@@ -161,10 +161,8 @@ export function LockupGateExperience() {
         if (!active) return;
         if (res.ok && json && json.ok) {
           setEditors(json.editors);
-          const firstReconciled = json.editors.find((e) => e.reconciled);
-          if (firstReconciled) {
-            setSelectedSelectorToken(firstReconciled.selectorToken);
-          }
+          // Pass 38: Keep explicit "Select authorized editor" placeholder (never auto-select editors[0])
+          setSelectedSelectorToken("");
         } else {
           setEditors([]);
           const errCode =
@@ -297,17 +295,15 @@ export function LockupGateExperience() {
       setSelectedDesignation(code);
       setPasscode("");
       setOtpChallengeId(null);
+      setSelectedSelectorToken("");
+      setEditors([]);
       if (isPmDesignation(code)) {
         setSelectedState("ALL");
       } else {
-        setSelectedState((prev) => {
-          if (prev && prev !== "ALL") return prev;
-          const workspace = getWorkspaceStates(states);
-          return workspace[0]?.stateCode || "";
-        });
+        setSelectedState("");
       }
     },
-    [states]
+    []
   );
 
   const handleSendOtp = useCallback(async (overrideToken?: string, isRetry = false) => {

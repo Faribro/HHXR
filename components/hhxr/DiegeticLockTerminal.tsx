@@ -26,7 +26,7 @@ interface DiegeticLockTerminalProps {
   states: PublicStateLockOption[];
   designations: DesignationOption[];
   selectedState: string;
-  selectedDesignation: AllowedDesignationCode;
+  selectedDesignation: AllowedDesignationCode | "";
   editors: EditorDropdownOption[];
   editorsLoading: boolean;
   editorsError: string | null;
@@ -67,7 +67,7 @@ function DesignationDropdown({
   setOpenMenuId,
   onChange,
 }: {
-  value: AllowedDesignationCode;
+  value: AllowedDesignationCode | "";
   options: DesignationOption[];
   disabled: boolean;
   openMenuId: string | null;
@@ -79,7 +79,7 @@ function DesignationDropdown({
   const wrapRef = useRef<HTMLDivElement>(null);
   const [focusedIdx, setFocusedIdx] = useState(0);
 
-  const selectedOption = options.find((o) => o.code === value) || options[0];
+  const selectedOption = value ? options.find((o) => o.code === value) || null : null;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -137,7 +137,9 @@ function DesignationDropdown({
         onKeyDown={handleKeyDown}
         className={`w-full h-6 px-2 rounded-[3px] flex items-center justify-between gap-1.5 text-left text-[10.5px] font-medium cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f0b95b] ${styles.lcdFieldTrigger}`}
       >
-        <span className="truncate">{selectedOption?.label || "Select designation"}</span>
+        <span className={`truncate ${selectedOption ? "" : "text-[#9b9074]"}`}>
+          {selectedOption?.label || "Select designation"}
+        </span>
         <ChevronDown
           className={`w-3 h-3 text-[#b8ab87] shrink-0 transition-transform ${
             isOpen ? "rotate-180" : ""
@@ -604,12 +606,14 @@ export function DiegeticLockTerminal({
     phase === "NAVIGATING" ||
     isLockedOut;
 
-  const isPm = isPmDesignation(selectedDesignation);
+  const hasDesignation = Boolean(selectedDesignation);
+  const isPm = hasDesignation && isPmDesignation(selectedDesignation);
   const roleOptions = useMemo(() => getRoleDesignations(designations), [designations]);
 
   const expectedLength = 6;
   const effectiveStateCode = isPm ? "ALL" : selectedState;
-  const hasValidScope = isPm || (Boolean(selectedState) && selectedState !== "ALL");
+  const hasValidScope =
+    isPm || (hasDesignation && Boolean(selectedState) && selectedState !== "ALL");
 
   const selectedEditor = useMemo(
     () => editors.find((e) => e.selectorToken === selectedSelectorToken) || null,
@@ -845,7 +849,7 @@ export function DiegeticLockTerminal({
           />
 
           <AnimatePresence initial={false}>
-            {!isPm && (
+            {hasDesignation && !isPm && (
               <motion.div
                 key="state-scope-field"
                 initial={{ opacity: 0, height: 0 }}

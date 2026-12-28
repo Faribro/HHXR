@@ -17,9 +17,19 @@ export interface OtpDispatchResult {
   remainingQuota: number | null;
 }
 
+export type MailerFailureCode =
+  | "MAILER_NOT_CONFIGURED"
+  | "MAILER_AUTH_REQUIRED"
+  | "MAILER_SIGNATURE_MISMATCH"
+  | "MAILER_QUOTA"
+  | "MAILER_UNREACHABLE";
+
 export interface OtpDispatchError {
   ok: false;
   errorCode: "NO_ENDPOINTS" | "ALL_ENDPOINTS_FAILED";
+  reasonCode: MailerFailureCode;
+  lastHttpStatus?: number;
+  lastContentType?: string;
   message: string;
   attemptedSlots: string[];
 }
@@ -114,6 +124,7 @@ export async function dispatchOtpEmail(
     return {
       ok: false,
       errorCode: "NO_ENDPOINTS",
+      reasonCode: "MAILER_NOT_CONFIGURED",
       message: "OTP delivery service is not configured.",
       attemptedSlots: [],
     };
@@ -125,6 +136,9 @@ export async function dispatchOtpEmail(
   const nowMs = deps?.nowMs ?? (() => Date.now());
   const now = nowMs();
   const attemptedSlots: string[] = [];
+  let lastReasonCode: MailerFailureCode = "MAILER_UNREACHABLE";
+  let lastHttpStatus: number | undefined;
+  let lastContentType: string | undefined;
 
   for (const endpoint of endpoints) {
     if (isSlotCircuitOpen(endpoint.slotId, now)) {
@@ -176,13 +190,30 @@ export async function dispatchOtpEmail(
       });
 
       const contentType = (res.headers.get("content-type") || "").toLowerCase();
-      if (!contentType.includes("application/json")) {
-        // Reject Google Sign-In HTML 302 traps
+      lastHttpStatus = res.status;
+      lastContentType = contentType.split(";")[0]?.trim() || "unknown";
+
+      if (res.status === 401 || res.status === 403) {
+        lastReasonCode = "MAILER_AUTH_REQUIRED";
         tripSlotCircuit(endpoint.slotId, nowMs(), circuitOpenMs);
         continue;
       }
 
-      if (res.status === 429 || res.status >= 500) {
+      if (res.status === 429) {
+        lastReasonCode = "MAILER_QUOTA";
+        tripSlotCircuit(endpoint.slotId, nowMs(), circuitOpenMs);
+        continue;
+      }
+
+      if (res.status >= 500) {
+        lastReasonCode = "MAILER_UNREACHABLE";
+        tripSlotCircuit(endpoint.slotId, nowMs(), circuitOpenMs);
+        continue;
+      }
+
+      if (!contentType.includes("application/json")) {
+        // Google Sign-In / OAuth consent HTML redirect trap
+        lastReasonCode = "MAILER_AUTH_REQUIRED";
         tripSlotCircuit(endpoint.slotId, nowMs(), circuitOpenMs);
         continue;
       }
@@ -204,18 +235,26 @@ export async function dispatchOtpEmail(
         };
       }
 
-      if (
-        data?.errorCode === "QUOTA_EXHAUSTED" ||
-        data?.errorCode === "MAIL_SEND_FAILED" ||
-        data?.retryable === true
-      ) {
+      if (data?.errorCode === "QUOTA_EXHAUSTED") {
+        lastReasonCode = "MAILER_QUOTA";
         tripSlotCircuit(endpoint.slotId, nowMs(), circuitOpenMs);
         continue;
       }
 
-      // Non-retryable signature/skew/replay error: fail over to next slot in case secret rotated
-      tripSlotCircuit(endpoint.slotId, nowMs(), Math.min(circuitOpenMs, 15_000));
+      if (
+        data?.errorCode === "INVALID_SIGNATURE" ||
+        data?.errorCode === "CLOCK_SKEW" ||
+        data?.errorCode === "REPLAY_DETECTED"
+      ) {
+        lastReasonCode = "MAILER_SIGNATURE_MISMATCH";
+        tripSlotCircuit(endpoint.slotId, nowMs(), Math.min(circuitOpenMs, 15_000));
+        continue;
+      }
+
+      lastReasonCode = "MAILER_UNREACHABLE";
+      tripSlotCircuit(endpoint.slotId, nowMs(), circuitOpenMs);
     } catch {
+      lastReasonCode = "MAILER_UNREACHABLE";
       tripSlotCircuit(endpoint.slotId, nowMs(), circuitOpenMs);
     } finally {
       clearTimeout(timer);
@@ -225,6 +264,9 @@ export async function dispatchOtpEmail(
   return {
     ok: false,
     errorCode: "ALL_ENDPOINTS_FAILED",
+    reasonCode: lastReasonCode,
+    lastHttpStatus,
+    lastContentType,
     message: "Unable to dispatch verification code. Please retry shortly.",
     attemptedSlots,
   };

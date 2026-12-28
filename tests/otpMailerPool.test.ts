@@ -89,3 +89,59 @@ test("dispatchOtpEmail devDryRun sink succeeds without leaking OTP", async () =>
     assert.equal(res.senderSlotId, "dev-local-sink");
   }
 });
+
+test("dispatchOtpEmail classifies non-PII reasonCode for auth, signature, and quota failures", async () => {
+  resetMailerCircuitBreakers();
+  const basePayload = {
+    toEmail: "editor@allianceindia.org",
+    otp: "112233",
+    designation: "PM" as const,
+    stateLabel: "ALL",
+    expiresMinutes: 5,
+  };
+
+  // 403 HTML -> MAILER_AUTH_REQUIRED
+  const authFail = await dispatchOtpEmail(basePayload, {
+    devDryRun: false,
+    endpoints: [{ slotId: "a1", url: "https://example.com/a1", secret: "s1" }],
+    fetchFn: async () =>
+      new Response("<html>forbidden</html>", {
+        status: 403,
+        headers: { "content-type": "text/html" },
+      }),
+  });
+  assert.equal(authFail.ok, false);
+  if (!authFail.ok) {
+    assert.equal(authFail.reasonCode, "MAILER_AUTH_REQUIRED");
+  }
+
+  // INVALID_SIGNATURE -> MAILER_SIGNATURE_MISMATCH
+  const sigFail = await dispatchOtpEmail(basePayload, {
+    devDryRun: false,
+    endpoints: [{ slotId: "a2", url: "https://example.com/a2", secret: "s2" }],
+    fetchFn: async () =>
+      new Response(
+        JSON.stringify({ ok: false, errorCode: "INVALID_SIGNATURE", retryable: false }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      ),
+  });
+  assert.equal(sigFail.ok, false);
+  if (!sigFail.ok) {
+    assert.equal(sigFail.reasonCode, "MAILER_SIGNATURE_MISMATCH");
+  }
+
+  // QUOTA_EXHAUSTED -> MAILER_QUOTA
+  const quotaFail = await dispatchOtpEmail(basePayload, {
+    devDryRun: false,
+    endpoints: [{ slotId: "a3", url: "https://example.com/a3", secret: "s3" }],
+    fetchFn: async () =>
+      new Response(
+        JSON.stringify({ ok: false, errorCode: "QUOTA_EXHAUSTED", retryable: true }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      ),
+  });
+  assert.equal(quotaFail.ok, false);
+  if (!quotaFail.ok) {
+    assert.equal(quotaFail.reasonCode, "MAILER_QUOTA");
+  }
+});

@@ -124,6 +124,11 @@ export type AuthErrorCode =
   | "SELECTOR_EXPIRED"
   | "SELECTOR_INVALID_SIGNATURE"
   | "OTP_DISPATCH_FAILED"
+  | "MAILER_AUTH_REQUIRED"
+  | "MAILER_SIGNATURE_MISMATCH"
+  | "MAILER_QUOTA"
+  | "MAILER_UNREACHABLE"
+  | "MAILER_NOT_CONFIGURED"
   | "OTP_INVALID_OR_EXPIRED"
   | "OTP_LOCKED_OUT"
   | "SIGNUP_DOMAIN_NOT_ALLOWLISTED";
@@ -132,6 +137,7 @@ export type AuthErrorCode =
 export interface AuthErrorResponse {
   ok: false;
   errorCode: AuthErrorCode;
+  code?: AuthErrorCode;
   message: string;
   retryAfterSec?: number;
 }

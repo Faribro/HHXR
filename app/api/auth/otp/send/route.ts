@@ -141,13 +141,20 @@ export async function POST(req: NextRequest) {
 
   if (!dispatch.ok) {
     console.warn(
-      `[HHXR_OTP_SEND] Dispatch failed (${dispatch.errorCode}) slots=${dispatch.attemptedSlots.join(",")}`
+      `[HHXR_OTP_SEND] Dispatch failed (${dispatch.reasonCode}) status=${dispatch.lastHttpStatus ?? "none"} ct=${dispatch.lastContentType ?? "none"} slots=${dispatch.attemptedSlots.join(",")}`
     );
-    const message =
-      dispatch.errorCode === "NO_ENDPOINTS"
-        ? "OTP mailer not configured yet. Add APPS_SCRIPT_OTP_ENDPOINTS_JSON to .env.local."
-        : "Unable to send verification code right now. Please try again shortly.";
-    return jsonAuthError("OTP_DISPATCH_FAILED", message, 503);
+    const messages: Record<typeof dispatch.reasonCode, string> = {
+      MAILER_NOT_CONFIGURED: "OTP mailer not configured.",
+      MAILER_AUTH_REQUIRED: "Apps Script needs OAuth consent / Anyone access.",
+      MAILER_SIGNATURE_MISMATCH: "Mailer secret mismatch (check HHXR_HMAC_SECRET).",
+      MAILER_QUOTA: "Daily OTP mail quota reached. Try later.",
+      MAILER_UNREACHABLE: "OTP mailer unreachable. Please retry.",
+    };
+    return jsonAuthError(
+      dispatch.reasonCode,
+      messages[dispatch.reasonCode],
+      503
+    );
   }
 
   await store.putChallenge({
