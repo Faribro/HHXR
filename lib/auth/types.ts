@@ -108,8 +108,12 @@ export interface OtpVerifyResponse {
 /** POST /api/auth/signup */
 export interface SignupRequest {
   email: string;
-  designation: Designation;
+  designation?: Designation;
+  role?: Designation;
   state?: string | null;
+  stateCode?: string | null;
+  requestedSheets: Array<"SPM_ME" | "PC">;
+  accessLevel: "Editor" | "Viewer";
   fullName: string;
   justification?: string;
 }
@@ -118,6 +122,11 @@ export interface SignupResponse {
   ok: true;
   requestId: string;
   status: "PENDING_APPROVAL";
+  role: Designation;
+  stateCode: string;
+  requestedSheets: Array<"SPM_ME" | "PC">;
+  accessLevel: "Editor" | "Viewer";
+  sheetSummary: string;
   message: string;
 }
 
@@ -170,7 +179,12 @@ export interface SignupAuditRecord {
   requestId: string;
   email: string;
   designation: Designation;
+  role?: Designation;
   state: string | null;
+  stateCode?: string;
+  requestedSheets?: Array<"SPM_ME" | "PC">;
+  accessLevel?: "Editor" | "Viewer";
+  sheetSummary?: string;
   fullName: string;
   justification: string;
   status: "PENDING_APPROVAL";

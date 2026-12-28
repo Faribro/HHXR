@@ -1,33 +1,52 @@
 "use client";
 
-import React, { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { MotionConfig, motion, useReducedMotion } from "framer-motion";
-import { CheckCircle2, RotateCcw, SkipForward, Volume2, VolumeX, X } from "lucide-react";
 import type {
   AllowedDesignationCode,
   DesignationOption,
   PublicLockOptionsPayload,
   PublicStateLockOption,
 } from "@/lib/accessCodesService";
-import type { EditorDropdownOption, EditorsResponse, OtpSendResponse, OtpVerifyResponse, SignupResponse } from "@/lib/auth/types";
+import type { EditorDropdownOption, EditorsResponse, OtpSendResponse, OtpVerifyResponse } from "@/lib/auth/types";
 import {
   getWorkspaceStates,
   isPmDesignation,
 } from "@/lib/lockTerminalModel";
 import {
   createInitialLockGateState,
+  deriveGatePhase,
+  GATE_HOLD_TIME_SEC,
+  GATE_HOLD_WATCHDOG_MS,
+  GATE_UNLOCK_FALLBACK_MS,
+  INTRO_HOLD_TIME_SEC,
   lockGateReducer,
+  resolvePlaybackPhaseAction,
 } from "@/lib/lockGateMachine";
 import {
-  isAudioMuted,
   playDeniedTone,
   playGateUnlock,
   preloadGateAudio,
-  setAudioMuted,
+  stopShadowCoughCue,
 } from "@/lib/lockAudioEngine";
+import {
+  computeKeypadAnchorTransform,
+  computeObjectCoverRect,
+  formatKeypadAnchorCssTransform,
+  KEYPAD_BASE_HEIGHT,
+  KEYPAD_BASE_WIDTH,
+  LOCK_INTRO_NATIVE_HEIGHT,
+  LOCK_INTRO_NATIVE_WIDTH,
+  sampleRawLockPlate,
+  type CoverRect,
+  type KeypadAnchorTransform,
+} from "@/lib/lockPlateTrack";
 import { DiegeticLockTerminal } from "./DiegeticLockTerminal";
+import { RequestAccessModal } from "./RequestAccessModal";
 import styles from "./DiegeticLockTerminal.module.css";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 const INTRO_SEEN_KEY = "hhxr_intro_seen";
 
@@ -52,7 +71,28 @@ const FALLBACK_DESIGNATIONS: DesignationOption[] = [
 export function LockupGateExperience() {
   const router = useRouter();
   const prefersReducedMotion = Boolean(useReducedMotion());
+  const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const unlockVideoRef = useRef<HTMLVideoElement>(null);
+  const keypadAnchorRef = useRef<HTMLDivElement>(null);
+  const debugCoverRef = useRef<HTMLDivElement>(null);
+  const debugPlateRef = useRef<HTMLDivElement>(null);
+  const debugAnchorRef = useRef<HTMLDivElement>(null);
+  const debugHudRef = useRef<HTMLDivElement>(null);
+  const isClampingHoldRef = useRef<boolean>(false);
+  const coverRectRef = useRef<CoverRect>(
+    computeObjectCoverRect(
+      LOCK_INTRO_NATIVE_WIDTH,
+      LOCK_INTRO_NATIVE_HEIGHT,
+      LOCK_INTRO_NATIVE_WIDTH,
+      LOCK_INTRO_NATIVE_HEIGHT
+    )
+  );
+  const videoDimsRef = useRef<{ w: number; h: number }>({
+    w: LOCK_INTRO_NATIVE_WIDTH,
+    h: LOCK_INTRO_NATIVE_HEIGHT,
+  });
+  const [debugTrackEnabled, setDebugTrackEnabled] = useState<boolean>(false);
 
   const [state, dispatch] = useReducer(
     lockGateReducer,
@@ -66,7 +106,6 @@ export function LockupGateExperience() {
     useState<AllowedDesignationCode | "">("");
   const [selectedState, setSelectedState] = useState<string>("");
   const [passcode, setPasscode] = useState<string>("");
-  const [muted, setMuted] = useState<boolean>(false);
 
   // Pass 36 Sheet-ACL OTP state
   const [editors, setEditors] = useState<EditorDropdownOption[]>([]);
@@ -79,24 +118,19 @@ export function LockupGateExperience() {
 
   // Request Access modal state
   const [signupOpen, setSignupOpen] = useState<boolean>(false);
-  const [signupName, setSignupName] = useState<string>("");
-  const [signupEmail, setSignupEmail] = useState<string>("");
-  const [signupJustification, setSignupJustification] = useState<string>("");
-  const [signupSubmitting, setSignupSubmitting] = useState<boolean>(false);
-  const [signupError, setSignupError] = useState<string | null>(null);
-  const [signupReceipt, setSignupReceipt] = useState<SignupResponse | null>(null);
 
   useEffect(() => {
-    setMuted(isAudioMuted());
     preloadGateAudio();
-
-    try {
-      const seen = window.sessionStorage.getItem(INTRO_SEEN_KEY) === "1";
-      if (prefersReducedMotion || seen) {
-        dispatch({ type: "INIT_SKIP" });
-      }
-    } catch {
-      if (prefersReducedMotion) dispatch({ type: "INIT_SKIP" });
+    if (
+      process.env.NODE_ENV !== "production" &&
+      typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).get("debugTrack") === "1"
+    ) {
+      setDebugTrackEnabled(true);
+    }
+    // Always show the 0s->6.917s coughing-inmate intro on /login load unless reduced-motion is active.
+    if (prefersReducedMotion) {
+      dispatch({ type: "INIT_SKIP" });
     }
   }, [prefersReducedMotion]);
 
@@ -201,41 +235,307 @@ export function LockupGateExperience() {
     return () => clearInterval(t);
   }, [otpResendSec]);
 
-  useEffect(() => {
-    if (state.phase !== "INTRO_PLAYING") return;
+  const gatePhase = deriveGatePhase(state);
 
-    const watchdog = setTimeout(() => {
+  const applyTrackedTransform = useCallback(
+    (timeSec: number) => {
+      const track = sampleRawLockPlate(timeSec);
+      const cover = coverRectRef.current;
+      const tf: KeypadAnchorTransform = computeKeypadAnchorTransform(
+        track,
+        cover,
+        KEYPAD_BASE_WIDTH,
+        KEYPAD_BASE_HEIGHT
+      );
+      if (keypadAnchorRef.current) {
+        keypadAnchorRef.current.style.transform = formatKeypadAnchorCssTransform(tf);
+        keypadAnchorRef.current.style.visibility = "visible";
+      }
+      if (debugTrackEnabled) {
+        if (debugCoverRef.current) {
+          debugCoverRef.current.style.left = `${cover.left}px`;
+          debugCoverRef.current.style.top = `${cover.top}px`;
+          debugCoverRef.current.style.width = `${cover.width}px`;
+          debugCoverRef.current.style.height = `${cover.height}px`;
+        }
+        if (debugPlateRef.current) {
+          debugPlateRef.current.style.left = `${tf.plateBox.left}px`;
+          debugPlateRef.current.style.top = `${tf.plateBox.top}px`;
+          debugPlateRef.current.style.width = `${tf.plateBox.width}px`;
+          debugPlateRef.current.style.height = `${tf.plateBox.height}px`;
+        }
+        if (debugAnchorRef.current) {
+          debugAnchorRef.current.style.left = `${tf.anchorBox.left}px`;
+          debugAnchorRef.current.style.top = `${tf.anchorBox.top}px`;
+          debugAnchorRef.current.style.width = `${tf.anchorBox.width}px`;
+          debugAnchorRef.current.style.height = `${tf.anchorBox.height}px`;
+        }
+        if (debugHudRef.current) {
+          const v = videoRef.current;
+          debugHudRef.current.textContent =
+            `debugTrack=1 | phase=${gatePhase} | otpVerified=${String(state.otpVerifySucceeded)} | ` +
+            `t=${timeSec.toFixed(3)}s | paused=${String(v?.paused ?? true)} | ` +
+            `video=${videoDimsRef.current.w}x${videoDimsRef.current.h} | ` +
+            `cover=${Math.round(cover.width)}x${Math.round(cover.height)}@${Math.round(cover.left)},${Math.round(cover.top)} s=${cover.scale.toFixed(3)} | ` +
+            `anchorScale=${tf.scale.toFixed(3)}`;
+        }
+      }
+    },
+    [debugTrackEnabled, gatePhase, state.otpVerifySucceeded]
+  );
+
+  // Measure the exact viewport stage BEFORE first paint so the keypad never flashes at (0,0)
+  useIsomorphicLayoutEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+
+    const recompute = () => {
+      const rect = stage.getBoundingClientRect();
+      const v = videoRef.current;
+      if (v && v.videoWidth > 0 && v.videoHeight > 0) {
+        videoDimsRef.current = { w: v.videoWidth, h: v.videoHeight };
+      }
+      coverRectRef.current = computeObjectCoverRect(
+        rect.width,
+        rect.height,
+        videoDimsRef.current.w,
+        videoDimsRef.current.h
+      );
+      const t =
+        state.phase === "INTRO_PLAYING" && !prefersReducedMotion && !state.useFallbackZoom && v
+          ? v.currentTime
+          : INTRO_HOLD_TIME_SEC;
+      applyTrackedTransform(t);
+    };
+
+    recompute();
+    const ro = new ResizeObserver(recompute);
+    ro.observe(stage);
+    const v = videoRef.current;
+    if (v) v.addEventListener("loadedmetadata", recompute);
+    return () => {
+      ro.disconnect();
+      if (v) v.removeEventListener("loadedmetadata", recompute);
+    };
+  }, [applyTrackedTransform, prefersReducedMotion, state.phase, state.useFallbackZoom]);
+
+  // Strict unauthenticated 0.0s -> INTRO_HOLD_TIME_SEC (6.917s IDR) pause clamp
+  useEffect(() => {
+    if (state.otpVerifySucceeded) return;
+    const v = videoRef.current;
+
+    let stopped = false;
+    let rvfcId: number | null = null;
+
+    const clampAndPauseAtHold = () => {
+      if (stopped) return;
+      if (v) {
+        try {
+          if (v.readyState >= 1 && (v.ended || Math.abs(v.currentTime - INTRO_HOLD_TIME_SEC) > 0.15)) {
+            if (state.phase !== "INTRO_PLAYING" || v.ended || v.currentTime > INTRO_HOLD_TIME_SEC) {
+              isClampingHoldRef.current = true;
+              v.currentTime = INTRO_HOLD_TIME_SEC;
+            }
+          }
+          if (!v.paused) v.pause();
+        } catch {
+          // ignore seek errors; still hold on static frame
+        }
+      }
+      applyTrackedTransform(INTRO_HOLD_TIME_SEC);
       try {
         window.sessionStorage.setItem(INTRO_SEEN_KEY, "1");
       } catch {
         // ignore
       }
-      dispatch({ type: "VIDEO_SETTLE" });
-    }, 7600);
+      if (state.phase === "INTRO_PLAYING") {
+        dispatch({ type: "VIDEO_SETTLE" });
+      }
+    };
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+    const checkTime = () => {
+      if (stopped || !v || isClampingHoldRef.current) return;
+      if (state.phase !== "INTRO_PLAYING") {
+        if (!v.paused) clampAndPauseAtHold();
+        return;
+      }
+      const action = resolvePlaybackPhaseAction({
+        phase: "INTRO_PLAYING",
+        currentTimeSec: v.currentTime,
+        ended: v.ended,
+        readyState: v.readyState,
+        reducedMotion: prefersReducedMotion,
+      });
+      if (action === "PAUSE_AT_HOLD" || action === "FALLBACK_STATIC") {
+        clampAndPauseAtHold();
+      }
+    };
+
+    const onLoadedMetadata = () => {
+      if (state.phase !== "INTRO_PLAYING") {
+        clampAndPauseAtHold();
+      } else {
+        checkTime();
+      }
+    };
+
+    const onPlaying = () => {
+      if (state.phase !== "INTRO_PLAYING") {
+        clampAndPauseAtHold();
+      } else {
+        checkTime();
+      }
+    };
+
+    const onSeeked = () => {
+      isClampingHoldRef.current = false;
+      if (v && v.currentTime >= INTRO_HOLD_TIME_SEC - 0.08 && !v.paused) {
         try {
-          window.sessionStorage.setItem(INTRO_SEEN_KEY, "1");
+          v.pause();
         } catch {
           // ignore
         }
+      }
+    };
+
+    const onEnded = () => {
+      // NEVER unlock or redirect when unauthenticated — hold at 6.917s
+      clampAndPauseAtHold();
+    };
+
+    if (v) {
+      v.addEventListener("loadedmetadata", onLoadedMetadata);
+      v.addEventListener("playing", onPlaying);
+      v.addEventListener("timeupdate", checkTime);
+      v.addEventListener("seeked", onSeeked);
+      v.addEventListener("ended", onEnded);
+
+      if (state.phase !== "INTRO_PLAYING" && v.readyState >= 1) {
+        clampAndPauseAtHold();
+      } else if (typeof (v as HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number }).requestVideoFrameCallback === "function") {
+        const scheduleFrame = () => {
+          if (stopped || !v) return;
+          rvfcId = (v as HTMLVideoElement & { requestVideoFrameCallback: (cb: () => void) => number }).requestVideoFrameCallback(() => {
+            checkTime();
+            if (!stopped && state.phase === "INTRO_PLAYING") {
+              scheduleFrame();
+            }
+          });
+        };
+        scheduleFrame();
+      }
+    }
+
+    const watchdog =
+      state.phase === "INTRO_PLAYING"
+        ? setTimeout(clampAndPauseAtHold, GATE_HOLD_WATCHDOG_MS)
+        : null;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && state.phase === "INTRO_PLAYING") {
+        clampAndPauseAtHold();
         dispatch({ type: "SKIP_INTRO" });
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => {
-      clearTimeout(watchdog);
+      stopped = true;
+      if (watchdog) clearTimeout(watchdog);
+      if (
+        v &&
+        rvfcId !== null &&
+        typeof (v as HTMLVideoElement & { cancelVideoFrameCallback?: (id: number) => void }).cancelVideoFrameCallback === "function"
+      ) {
+        (v as HTMLVideoElement & { cancelVideoFrameCallback: (id: number) => void }).cancelVideoFrameCallback(rvfcId);
+      }
+      if (v) {
+        v.removeEventListener("loadedmetadata", onLoadedMetadata);
+        v.removeEventListener("playing", onPlaying);
+        v.removeEventListener("timeupdate", checkTime);
+        v.removeEventListener("seeked", onSeeked);
+        v.removeEventListener("ended", onEnded);
+      }
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [state.phase]);
+  }, [applyTrackedTransform, prefersReducedMotion, state.otpVerifySucceeded, state.phase]);
 
   useEffect(() => {
     if (state.phase !== "ZOOM_SETTLING") return;
-    const t = setTimeout(() => dispatch({ type: "SETTLE_DONE" }), 550);
+    const t = setTimeout(() => dispatch({ type: "SETTLE_DONE" }), 180);
     return () => clearTimeout(t);
   }, [state.phase]);
+
+  // Single 60fps rAF loop driving the inner keypad anchor node ONLY (zero CSS scale conflicts)
+  useEffect(() => {
+    if (prefersReducedMotion || state.useFallbackZoom || state.phase !== "INTRO_PLAYING") {
+      applyTrackedTransform(INTRO_HOLD_TIME_SEC);
+      return;
+    }
+
+    let rafId = 0;
+    const syncFrame = () => {
+      const v = videoRef.current;
+      const t = v ? Math.min(v.currentTime, INTRO_HOLD_TIME_SEC) : 0;
+      applyTrackedTransform(t);
+      rafId = requestAnimationFrame(syncFrame);
+    };
+    syncFrame();
+    return () => cancelAnimationFrame(rafId);
+  }, [applyTrackedTransform, prefersReducedMotion, state.phase, state.useFallbackZoom]);
+
+  // Play intro video WITH baked distant-cough audio; if browser blocks unmuted autoplay,
+  // fall back silently to muted playback and unmute on the first user gesture (zero errors/404s).
+  useEffect(() => {
+    if (prefersReducedMotion || state.useFallbackZoom || state.phase !== "INTRO_PLAYING") {
+      stopShadowCoughCue();
+      return;
+    }
+    const v = videoRef.current;
+    if (!v) return;
+
+    let disposed = false;
+    const unmuteOnGesture = () => {
+      if (disposed || !v) return;
+      try {
+        v.muted = false;
+        if (v.paused && state.phase === "INTRO_PLAYING") {
+          void v.play().catch(() => {});
+        }
+      } catch {
+        // ignore
+      }
+      window.removeEventListener("pointerdown", unmuteOnGesture);
+      window.removeEventListener("keydown", unmuteOnGesture);
+    };
+
+    try {
+      v.muted = false;
+      const p = v.play();
+      if (p && typeof p.catch === "function") {
+        p.catch(() => {
+          if (disposed) return;
+          try {
+            v.muted = true;
+            void v.play().catch(() => {});
+          } catch {
+            // ignore
+          }
+          window.addEventListener("pointerdown", unmuteOnGesture, { once: true, passive: true });
+          window.addEventListener("keydown", unmuteOnGesture, { once: true, passive: true });
+        });
+      }
+    } catch {
+      // ignore
+    }
+
+    return () => {
+      disposed = true;
+      window.removeEventListener("pointerdown", unmuteOnGesture);
+      window.removeEventListener("keydown", unmuteOnGesture);
+      stopShadowCoughCue();
+    };
+  }, [prefersReducedMotion, state.phase, state.useFallbackZoom]);
 
   useEffect(() => {
     if (state.phase !== "DENIED_SHAKE") return;
@@ -252,43 +552,105 @@ export function LockupGateExperience() {
     return () => clearInterval(t);
   }, [state.retryAfterSeconds]);
 
+  // Pre-buffer the 10s unlock video parked at 7.0s so UNLOCK_OK has zero stall/flash
   useEffect(() => {
-    if (state.phase !== "UNLOCKING_GATE" || !state.redirectUrl) return;
-    const delay = prefersReducedMotion ? 260 : 920;
-    const t = setTimeout(() => {
-      dispatch({ type: "GATE_OPENED" });
-      router.replace(state.redirectUrl!);
-    }, delay);
-    return () => clearTimeout(t);
-  }, [prefersReducedMotion, router, state.phase, state.redirectUrl]);
-
-  const handleSkipIntro = useCallback(() => {
-    try {
-      window.sessionStorage.setItem(INTRO_SEEN_KEY, "1");
-    } catch {
-      // ignore
-    }
-    dispatch({ type: "SKIP_INTRO" });
-  }, []);
-
-  const handleReplayIntro = useCallback(() => {
-    dispatch({ type: "REPLAY_INTRO" });
-    requestAnimationFrame(() => {
-      const v = videoRef.current;
-      if (v) {
-        v.currentTime = 0;
-        void v.play().catch(() => dispatch({ type: "VIDEO_ERROR" }));
+    if (prefersReducedMotion || state.useFallbackZoom) return;
+    const uv = unlockVideoRef.current;
+    if (!uv || state.otpVerifySucceeded) return;
+    const parkAtHold = () => {
+      try {
+        if (uv.readyState >= 1 && Math.abs(uv.currentTime - GATE_HOLD_TIME_SEC) > 0.1) {
+          uv.currentTime = GATE_HOLD_TIME_SEC;
+        }
+        uv.pause();
+      } catch {
+        // ignore seek errors
       }
-    });
-  }, []);
+    };
+    uv.addEventListener("loadedmetadata", parkAtHold);
+    if (uv.readyState >= 1) parkAtHold();
+    return () => {
+      uv.removeEventListener("loadedmetadata", parkAtHold);
+    };
+  }, [prefersReducedMotion, state.otpVerifySucceeded, state.useFallbackZoom]);
 
-  const toggleMute = useCallback(() => {
-    setMuted((prev) => {
-      const next = !prev;
-      setAudioMuted(next);
-      return next;
-    });
-  }, []);
+  // Post-OTP unlock ONLY (strictly gated behind state.otpVerifySucceeded === true)
+  useEffect(() => {
+    if (
+      state.phase !== "UNLOCKING_GATE" ||
+      !state.otpVerifySucceeded ||
+      !state.redirectUrl
+    ) {
+      return;
+    }
+    const targetUrl = state.redirectUrl;
+    let navigated = false;
+    const finish = () => {
+      if (navigated) return;
+      navigated = true;
+      dispatch({ type: "GATE_OPENED" });
+      router.replace(targetUrl);
+    };
+
+    if (prefersReducedMotion || state.useFallbackZoom) {
+      const t = setTimeout(finish, prefersReducedMotion ? 160 : 820);
+      return () => clearTimeout(t);
+    }
+
+    const uv = unlockVideoRef.current;
+    if (!uv) {
+      const t = setTimeout(finish, 820);
+      return () => clearTimeout(t);
+    }
+
+    const onEnded = () => finish();
+    const onError = () => setTimeout(finish, 300);
+    uv.addEventListener("ended", onEnded);
+    uv.addEventListener("error", onError);
+
+    const startTailPlay = () => {
+      try {
+        void uv.play().catch(() => setTimeout(finish, 400));
+      } catch {
+        setTimeout(finish, 400);
+      }
+    };
+
+    if (Math.abs(uv.currentTime - GATE_HOLD_TIME_SEC) <= 0.15 && uv.readyState >= 2) {
+      startTailPlay();
+    } else {
+      let seekFallback: ReturnType<typeof setTimeout> | null = null;
+      const onSeeked = () => {
+        if (seekFallback) clearTimeout(seekFallback);
+        startTailPlay();
+      };
+      uv.addEventListener("seeked", onSeeked, { once: true });
+      seekFallback = setTimeout(() => {
+        uv.removeEventListener("seeked", onSeeked);
+        startTailPlay();
+      }, 250);
+      try {
+        uv.currentTime = GATE_HOLD_TIME_SEC;
+      } catch {
+        startTailPlay();
+      }
+      const safetyTimer = setTimeout(finish, GATE_UNLOCK_FALLBACK_MS);
+      return () => {
+        clearTimeout(safetyTimer);
+        if (seekFallback) clearTimeout(seekFallback);
+        uv.removeEventListener("ended", onEnded);
+        uv.removeEventListener("error", onError);
+        uv.removeEventListener("seeked", onSeeked);
+      };
+    }
+
+    const safetyTimer = setTimeout(finish, GATE_UNLOCK_FALLBACK_MS);
+    return () => {
+      clearTimeout(safetyTimer);
+      uv.removeEventListener("ended", onEnded);
+      uv.removeEventListener("error", onError);
+    };
+  }, [prefersReducedMotion, router, state.otpVerifySucceeded, state.phase, state.redirectUrl, state.useFallbackZoom]);
 
   const handleSelectDesignation = useCallback(
     (code: AllowedDesignationCode) => {
@@ -418,45 +780,6 @@ export function LockupGateExperience() {
     }
   }, [otpChallengeId, passcode]);
 
-  const handleSignupSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSignupSubmitting(true);
-    setSignupError(null);
-    setSignupReceipt(null);
-
-    const apiDesignation = selectedDesignation === "ME" ? "M&E" : selectedDesignation;
-    try {
-      const res = await fetch("/api/auth/signup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fullName: signupName.trim(),
-          email: signupEmail.trim(),
-          designation: apiDesignation,
-          state: isPmDesignation(selectedDesignation) ? null : selectedState,
-          justification: signupJustification.trim(),
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as
-        | SignupResponse
-        | { ok: false; message?: string };
-      if (res.ok && data.ok) {
-        setSignupReceipt(data);
-        setSignupName("");
-        setSignupEmail("");
-        setSignupJustification("");
-      } else {
-        setSignupError(
-          ("message" in data && data.message) || "Unable to submit request."
-        );
-      }
-    } catch {
-      setSignupError("Network error while submitting request.");
-    } finally {
-      setSignupSubmitting(false);
-    }
-  };
-
   const showTerminal =
     state.phase === "ZOOM_SETTLING" ||
     state.phase === "LOCK_READY" ||
@@ -469,25 +792,28 @@ export function LockupGateExperience() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="relative min-h-screen w-full overflow-hidden bg-white">
+      <div
+        data-gate-phase={gatePhase}
+        data-otp-verified={String(state.otpVerifySucceeded)}
+        className="relative min-h-screen w-full overflow-hidden bg-white"
+      >
         <div aria-hidden="true" className="absolute inset-0 bg-white z-0" />
 
         <motion.div
+          data-sliding={isGateSliding ? "true" : "false"}
           animate={
-            isGateSliding && !prefersReducedMotion
-              ? { x: "-100%" }
-              : { x: "0%" }
+            state.phase === "NAVIGATING" && !prefersReducedMotion
+              ? { opacity: 0 }
+              : { opacity: 1 }
           }
-          transition={{ duration: 0.85, ease: [0.22, 1, 0.36, 1] }}
+          transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
           className="relative z-10 min-h-screen w-full bg-[#0A0C10] overflow-hidden flex items-center justify-center"
         >
           <div
-            className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 overflow-hidden"
-            style={{
-              width: "max(100vw, calc(100vh * 16 / 9))",
-              height: "max(100vh, calc(100vw * 9 / 16))",
-            }}
+            ref={stageRef}
+            className="fixed inset-0 overflow-hidden bg-[#0A0C10]"
           >
+            {/* Layer 1: Repaired 1280x720 lock-plate still (exact object-cover, ZERO extra scale) */}
             <img
               src="/media/lockup-lock-still.webp"
               alt=""
@@ -495,27 +821,42 @@ export function LockupGateExperience() {
               className="absolute inset-0 w-full h-full object-cover select-none pointer-events-none"
             />
 
-            {state.phase === "INTRO_PLAYING" && !state.useFallbackZoom && (
+            {/* Layer 2A: FIRST/INITIAL Gate Video WITH coughing inmates & baked -26 LUFS cough audio */}
+            {!state.useFallbackZoom && !prefersReducedMotion && (
               <video
                 ref={videoRef}
+                data-role="gate-locked-video"
                 autoPlay
-                muted
                 playsInline
+                loop={false}
                 preload="auto"
                 poster="/media/lockup-poster.webp"
-                onEnded={() => {
-                  try {
-                    window.sessionStorage.setItem(INTRO_SEEN_KEY, "1");
-                  } catch {
-                    // ignore
-                  }
-                  dispatch({ type: "VIDEO_SETTLE" });
-                }}
                 onError={() => dispatch({ type: "VIDEO_ERROR" })}
-                className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+                className={`absolute inset-0 w-full h-full object-cover pointer-events-none transition-opacity duration-300 ${
+                  state.otpVerifySucceeded ? "opacity-0" : "opacity-100"
+                }`}
               >
-                <source src="/media/lockup-intro.webm" type="video/webm" />
                 <source src="/media/lockup-intro.mp4" type="video/mp4" />
+                <source src="/media/lockup-intro.webm" type="video/webm" />
+              </video>
+            )}
+
+            {/* Layer 2B: Pre-buffered Silent 10s Unlock Clip (Option A: sparkle crop isolated to unlock layer ONLY) */}
+            {!state.useFallbackZoom && !prefersReducedMotion && (
+              <video
+                ref={unlockVideoRef}
+                data-role="gate-unlock-video"
+                muted
+                playsInline
+                loop={false}
+                preload="auto"
+                poster="/media/lockup-gate-hold.webp"
+                className={`absolute inset-0 w-full h-full object-cover scale-[1.08] origin-[45%_42%] pointer-events-none transition-opacity duration-300 ${
+                  state.otpVerifySucceeded ? "opacity-100" : "opacity-0"
+                }`}
+              >
+                <source src="/media/lockup-gate-primary.mp4" type="video/mp4" />
+                <source src="/media/lockup-gate-secondary.mp4" type="video/mp4" />
               </video>
             )}
 
@@ -528,18 +869,27 @@ export function LockupGateExperience() {
               />
             )}
 
-            {/* Desktop Embedded Keypad seated inside the 4 corner hex bolts */}
-            {showTerminal && (
-              <motion.div
-                initial={{ opacity: 0, scale: 0.96 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
-                className="hidden md:block absolute z-20"
+            {/* Outer keypad shell: owns ONLY opacity & pointer-events (NEVER touches transform) */}
+            <div
+              data-role="gate-keypad-shell"
+              className={`hidden md:block fixed inset-0 z-20 transition-opacity duration-[250ms] ease-out ${
+                state.phase === "UNLOCKING_GATE" || state.phase === "NAVIGATING"
+                  ? "opacity-0 pointer-events-none"
+                  : state.phase === "INTRO_PLAYING"
+                  ? "opacity-100 pointer-events-none"
+                  : "opacity-100 pointer-events-auto"
+              }`}
+            >
+              {/* Inner keypad anchor: EXCLUSIVELY owned by rAF + ResizeObserver object-cover math (ZERO CSS scale classes) */}
+              <div
+                ref={keypadAnchorRef}
+                data-role="gate-keypad-anchor"
+                className="absolute left-0 top-0 will-change-transform"
                 style={{
-                  left: "49.5%",
-                  top: "27.5%",
-                  width: "28.5%",
-                  height: "65%",
+                  width: `${KEYPAD_BASE_WIDTH}px`,
+                  height: `${KEYPAD_BASE_HEIGHT}px`,
+                  transformOrigin: "center center",
+                  visibility: "hidden",
                 }}
               >
                 <DiegeticLockTerminal
@@ -570,66 +920,49 @@ export function LockupGateExperience() {
                     setPasscode("");
                   }}
                   onSendOtp={() => void handleSendOtp()}
-                  onOpenSignup={() => {
-                    setSignupReceipt(null);
-                    setSignupError(null);
-                    setSignupOpen(true);
-                  }}
+                  onOpenSignup={() => setSignupOpen(true)}
                   onChangePasscode={setPasscode}
                   onSubmit={handleSubmit}
                 />
-              </motion.div>
+              </div>
+            </div>
+
+            {/* Dev-only ?debugTrack=1 wireframe overlay (strictly stripped in production) */}
+            {debugTrackEnabled && (
+              <div aria-hidden="true" className="fixed inset-0 z-40 pointer-events-none">
+                <div
+                  ref={debugCoverRef}
+                  className="absolute border-2 border-cyan-400/90 box-border"
+                />
+                <div
+                  ref={debugPlateRef}
+                  className="absolute border-2 border-lime-400 box-border"
+                />
+                <div
+                  ref={debugAnchorRef}
+                  className="absolute border-2 border-dashed border-amber-400 box-border"
+                />
+                <div
+                  ref={debugHudRef}
+                  className="fixed bottom-3 left-3 max-w-[95vw] rounded bg-black/85 px-2.5 py-1.5 font-mono text-[11px] text-cyan-200 border border-cyan-400/50"
+                />
+              </div>
             )}
           </div>
 
+          {/* Non-destructive diegetic vignette & bottom-bar edge scrim */}
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-t from-black/35 via-transparent to-black/20 pointer-events-none"
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              background:
+                "radial-gradient(ellipse 88% 82% at 50% 48%, transparent 56%, rgba(8,10,14,0.68) 100%)",
+            }}
           />
-
-          {isGateSliding && (
-            <div
-              aria-hidden="true"
-              className={`absolute inset-0 opacity-60 pointer-events-none ${styles.ironGatePattern}`}
-            />
-          )}
-
-          <div className="fixed top-4 right-4 z-30 flex items-center gap-2">
-            {state.phase === "INTRO_PLAYING" ? (
-              <button
-                type="button"
-                onClick={handleSkipIntro}
-                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-[2px] bg-[#0B1220]/85 border border-white/25 text-white text-[11px] font-bold uppercase tracking-[0.08em] hover:bg-[#0B1220] transition-colors cursor-pointer"
-              >
-                <span>Skip Intro</span>
-                <SkipForward className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handleReplayIntro}
-                aria-label="Replay intro video"
-                title="Replay intro"
-                className="inline-flex items-center justify-center w-9 h-9 rounded-[2px] bg-[#0B1220]/80 border border-white/20 text-slate-200 hover:text-white hover:bg-[#0B1220] transition-colors cursor-pointer"
-              >
-                <RotateCcw className="w-4 h-4" aria-hidden="true" />
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={toggleMute}
-              aria-label={muted ? "Unmute sound effects" : "Mute sound effects"}
-              title={muted ? "Unmute" : "Mute"}
-              className="inline-flex items-center justify-center w-9 h-9 rounded-[2px] bg-[#0B1220]/80 border border-white/20 text-slate-200 hover:text-white hover:bg-[#0B1220] transition-colors cursor-pointer"
-            >
-              {muted ? (
-                <VolumeX className="w-4 h-4" aria-hidden="true" />
-              ) : (
-                <Volume2 className="w-4 h-4" aria-hidden="true" />
-              )}
-            </button>
-          </div>
+          <div
+            aria-hidden="true"
+            className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/75 via-black/30 to-transparent pointer-events-none"
+          />
 
           {showTerminal && (
             <motion.div
@@ -666,11 +999,7 @@ export function LockupGateExperience() {
                   setPasscode("");
                 }}
                 onSendOtp={() => void handleSendOtp()}
-                onOpenSignup={() => {
-                  setSignupReceipt(null);
-                  setSignupError(null);
-                  setSignupOpen(true);
-                }}
+                onOpenSignup={() => setSignupOpen(true)}
                 onChangePasscode={setPasscode}
                 onSubmit={handleSubmit}
               />
@@ -679,118 +1008,18 @@ export function LockupGateExperience() {
         </motion.div>
 
         {/* Request Editor Access Modal (Pending-Approval Only — Never Auto-Grants ACL) */}
-        {signupOpen && (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Request Editor Access"
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4"
-          >
-            <div className="w-full max-w-md rounded-[8px] border border-[#4a4230] bg-[#161812] p-5 text-[#e5d7ae] shadow-2xl font-mono">
-              <div className="flex items-center justify-between pb-3 border-b border-[#2e291e]">
-                <h2 className="text-xs font-bold uppercase tracking-[0.12em] text-[#f0b95b]">
-                  Request Editor Access
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => setSignupOpen(false)}
-                  aria-label="Close request access modal"
-                  className="text-[#9b9074] hover:text-[#f0b95b] cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              {signupReceipt ? (
-                <div className="py-5 space-y-3 text-center">
-                  <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto" />
-                  <div className="text-xs font-bold uppercase tracking-[0.1em] text-emerald-300">
-                    {signupReceipt.status.replace("_", " ")}
-                  </div>
-                  <p className="text-[11px] text-[#cfc3a0] leading-relaxed">
-                    {signupReceipt.message}
-                  </p>
-                  <div className="text-[10px] text-[#9b9074]">
-                    Ref: {signupReceipt.requestId}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setSignupOpen(false)}
-                    className="mt-2 h-8 px-4 rounded-[3px] border border-[#6b5e42] bg-[#2a2417] text-[#f0b95b] text-[11px] font-semibold uppercase tracking-[0.08em] cursor-pointer"
-                  >
-                    Done
-                  </button>
-                </div>
-              ) : (
-                <form onSubmit={handleSignupSubmit} className="mt-4 space-y-3">
-                  <div>
-                    <label className="block text-[10px] uppercase tracking-[0.1em] text-[#9b9074] mb-1">
-                      Full Name
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      minLength={2}
-                      value={signupName}
-                      onChange={(e) => setSignupName(e.target.value)}
-                      placeholder="Enter your full name"
-                      className={`w-full h-8 px-2.5 rounded-[3px] text-xs ${styles.lcdSearchInput}`}
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] uppercase tracking-[0.1em] text-[#9b9074] mb-1">
-                      Official Google Email
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      value={signupEmail}
-                      onChange={(e) => setSignupEmail(e.target.value)}
-                      placeholder="name@allianceindia.org"
-                      className={`w-full h-8 px-2.5 rounded-[3px] text-xs ${styles.lcdSearchInput}`}
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] uppercase tracking-[0.1em] text-[#9b9074] mb-1">
-                      Justification (Optional)
-                    </label>
-                    <textarea
-                      rows={2}
-                      maxLength={500}
-                      value={signupJustification}
-                      onChange={(e) => setSignupJustification(e.target.value)}
-                      placeholder="Role & state sheet access reason"
-                      className={`w-full p-2 rounded-[3px] text-xs ${styles.lcdSearchInput}`}
-                    />
-                  </div>
-
-                  {signupError && (
-                    <div className="text-[11px] text-rose-400">{signupError}</div>
-                  )}
-
-                  <div className="flex items-center justify-end gap-2 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setSignupOpen(false)}
-                      className="h-8 px-3 rounded-[3px] border border-[#3e3829] text-[10.5px] text-[#b8ab87] hover:text-[#e5d7ae] cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={signupSubmitting}
-                      className="h-8 px-4 rounded-[3px] border border-[#6b5e42] bg-[#2a2417] text-[#f0b95b] text-[10.5px] font-bold uppercase tracking-[0.08em] hover:bg-[#38301e] disabled:opacity-50 cursor-pointer"
-                    >
-                      {signupSubmitting ? "Submitting..." : "Submit Request"}
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
-          </div>
-        )}
+        <RequestAccessModal
+          open={signupOpen}
+          initialRole={
+            selectedDesignation === "ME"
+              ? "M&E"
+              : selectedDesignation === "PM" || selectedDesignation === "SPM"
+              ? selectedDesignation
+              : ""
+          }
+          initialState={selectedState}
+          onClose={() => setSignupOpen(false)}
+        />
       </div>
     </MotionConfig>
   );

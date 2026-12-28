@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { z } from "zod";
+import { validateAccessRequestPayload } from "@/lib/auth/accessRequest";
 import { generateHexToken, sha256Hex } from "@/lib/auth/crypto";
 import {
   assertSameOrigin,
@@ -8,19 +8,12 @@ import {
   jsonAuthOk,
 } from "@/lib/auth/httpGuards";
 import { getAuthStore } from "@/lib/auth/store";
-import { normalizeDesignation, type SignupResponse } from "@/lib/auth/types";
-
-const signupSchema = z.object({
-  email: z.string().trim().email().max(160),
-  designation: z.string().trim().min(1).max(16),
-  state: z.string().trim().max(16).nullable().optional(),
-  fullName: z.string().trim().min(2).max(120),
-  justification: z.string().trim().max(500).optional(),
-});
+import type { SignupAuditRecord, SignupResponse } from "@/lib/auth/types";
 
 function isAllowlistedForSignup(email: string): boolean {
   const normalized = email.trim().toLowerCase();
   const domain = normalized.split("@")[1] || "";
+  if (!domain || !domain.includes(".")) return false;
 
   const allowEmails = (process.env.AUTH_SIGNUP_ALLOWLIST_EMAILS || "")
     .split(",")
@@ -33,15 +26,43 @@ function isAllowlistedForSignup(email: string): boolean {
     .map((s) => s.trim().toLowerCase().replace(/^@/, ""))
     .filter(Boolean);
 
-  // In non-production dev without explicit config, default to allianceindia.org
-  const allowDomains =
-    allowDomainsRaw.length > 0
-      ? allowDomainsRaw
-      : process.env.NODE_ENV !== "production"
-      ? ["allianceindia.org"]
-      : [];
+  if (allowDomainsRaw.length > 0) {
+    return allowDomainsRaw.includes(domain);
+  }
 
-  return allowDomains.includes(domain);
+  // When AUTH_SIGNUP_ALLOWED_DOMAINS is unset, allow valid non-SA emails
+  // (service accounts are rejected in validateAccessRequestPayload; manual admin approval is required).
+  return true;
+}
+
+async function forwardAccessRequestAuditWebhook(record: SignupAuditRecord): Promise<void> {
+  const webhookUrl = (process.env.APPS_SCRIPT_ACCESS_REQUEST_WEBHOOK_URL || "").trim();
+  if (!webhookUrl) return;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    await fetch(webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        event: "HHXR_ACCESS_REQUEST",
+        requestId: record.requestId,
+        email: record.email,
+        fullName: record.fullName,
+        role: record.role || record.designation,
+        stateCode: record.stateCode || record.state || "ALL",
+        requestedSheets: record.requestedSheets || [],
+        accessLevel: record.accessLevel || "Editor",
+        sheetSummary: record.sheetSummary || "",
+        justification: record.justification,
+        status: record.status,
+        createdAtIso: record.createdAtIso,
+      }),
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+  } catch {
+    // Best-effort audit forwarding; never auto-grant permissions or fail request recording.
+  }
 }
 
 export async function POST(req: NextRequest) {
@@ -56,35 +77,27 @@ export async function POST(req: NextRequest) {
     return jsonAuthError("INVALID_INPUT", "Invalid JSON payload.", 400);
   }
 
-  const parsed = signupSchema.safeParse(body);
-  if (!parsed.success) {
-    return jsonAuthError(
-      "INVALID_INPUT",
-      "Valid full name, email address, and designation are required.",
-      400
-    );
+  const validated = validateAccessRequestPayload(body);
+  if (!validated.ok) {
+    return jsonAuthError("INVALID_INPUT", validated.message, 400);
   }
 
-  const designation = normalizeDesignation(parsed.data.designation);
-  if (!designation) {
-    return jsonAuthError("INVALID_INPUT", "Designation must be PM, SPM, or M&E.", 400);
-  }
-
-  const email = parsed.data.email.trim().toLowerCase();
-  const state =
-    designation === "PM"
-      ? null
-      : (parsed.data.state || "").trim().toUpperCase() || null;
-
-  if (designation !== "PM" && (!state || state === "ALL")) {
-    return jsonAuthError("INVALID_INPUT", "State code is required for SPM and M&E.", 400);
-  }
+  const {
+    fullName,
+    email,
+    role,
+    stateCode,
+    requestedSheets,
+    accessLevel,
+    sheetSummary,
+    justification,
+  } = validated.data;
 
   const store = getAuthStore();
   const ipHash = sha256Hex(getClientIp(req));
   const emailHash = sha256Hex(email);
 
-  const ipRate = await store.checkAndIncrementRateLimit(`signup-ip:${ipHash}`, 3, 3_600_000);
+  const ipRate = await store.checkAndIncrementRateLimit(`signup-ip:${ipHash}`, 5, 3_600_000);
   if (!ipRate.allowed) {
     return jsonAuthError(
       "RATE_LIMITED",
@@ -111,29 +124,55 @@ export async function POST(req: NextRequest) {
   if (!isAllowlistedForSignup(email)) {
     return jsonAuthError(
       "SIGNUP_DOMAIN_NOT_ALLOWLISTED",
-      "This email domain is not authorized to request HHXR editor access.",
+      "This email domain is not authorized to request HHXR access.",
       403
     );
   }
 
   const requestId = `req_signup_${generateHexToken(6)}`;
-  await store.saveSignupRequest({
+  const record: SignupAuditRecord = {
     requestId,
     email,
-    designation,
-    state,
-    fullName: parsed.data.fullName,
-    justification: parsed.data.justification || "",
+    designation: role,
+    role,
+    state: role === "PM" ? null : stateCode,
+    stateCode,
+    requestedSheets,
+    accessLevel,
+    sheetSummary,
+    fullName,
+    justification,
     status: "PENDING_APPROVAL",
     createdAtIso: new Date().toISOString(),
-  });
+  };
+
+  await store.saveSignupRequest(record);
+  void forwardAccessRequestAuditWebhook(record);
+
+  // Structured non-secret audit log (never mutates Google Sheet ACLs automatically)
+  console.info(
+    JSON.stringify({
+      tag: "HHXR_ACCESS_REQUEST",
+      requestId,
+      role,
+      stateCode,
+      requestedSheets,
+      accessLevel,
+      sheetSummary,
+      status: "PENDING_APPROVAL",
+    })
+  );
 
   const response: SignupResponse = {
     ok: true,
     requestId,
     status: "PENDING_APPROVAL",
-    message:
-      "Access request recorded. An administrator must grant editor permission on both state sheets before OTP sign-in is enabled.",
+    role,
+    stateCode,
+    requestedSheets,
+    accessLevel,
+    sheetSummary,
+    message: `Access request recorded (${role} · ${stateCode} · ${sheetSummary} · ${accessLevel}). An administrator must manually grant sheet permission before OTP sign-in is enabled.`,
   };
 
   return jsonAuthOk(response, 202);

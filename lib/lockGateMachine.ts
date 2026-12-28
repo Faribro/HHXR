@@ -7,14 +7,34 @@ export type LockGatePhase =
   | "UNLOCKING_GATE"
   | "NAVIGATING";
 
+export type GatePhase =
+  | "INTRO_PLAYING"
+  | "LOCKED_HOLD"
+  | "UNLOCKING"
+  | "REDIRECTING";
+
 export interface LockGateState {
   phase: LockGatePhase;
+  otpVerifySucceeded: boolean;
   useFallbackZoom: boolean;
   errorMessage: string | null;
   remainingAttempts: number | null;
   retryAfterSeconds: number;
   redirectUrl: string | null;
   roleLabel: string | null;
+}
+
+export function deriveGatePhase(state: Pick<LockGateState, "phase" | "otpVerifySucceeded">): GatePhase {
+  if (state.otpVerifySucceeded && state.phase === "NAVIGATING") {
+    return "REDIRECTING";
+  }
+  if (state.otpVerifySucceeded && state.phase === "UNLOCKING_GATE") {
+    return "UNLOCKING";
+  }
+  if (state.phase === "INTRO_PLAYING") {
+    return "INTRO_PLAYING";
+  }
+  return "LOCKED_HOLD";
 }
 
 export type LockGateEvent =
@@ -41,6 +61,7 @@ export function createInitialLockGateState(options?: {
 }): LockGateState {
   return {
     phase: options?.skipIntro ? "LOCK_READY" : "INTRO_PLAYING",
+    otpVerifySucceeded: false,
     useFallbackZoom: false,
     errorMessage: null,
     remainingAttempts: null,
@@ -73,6 +94,7 @@ export function lockGateReducer(
       return {
         ...state,
         phase: "INTRO_PLAYING",
+        otpVerifySucceeded: false,
         useFallbackZoom: false,
         errorMessage: null,
       };
@@ -115,6 +137,7 @@ export function lockGateReducer(
       return {
         ...state,
         phase: "UNLOCKING_GATE",
+        otpVerifySucceeded: true,
         errorMessage: null,
         remainingAttempts: null,
         retryAfterSeconds: 0,
@@ -153,7 +176,7 @@ export function lockGateReducer(
     }
 
     case "GATE_OPENED":
-      if (state.phase !== "UNLOCKING_GATE") return state;
+      if (state.phase !== "UNLOCKING_GATE" || !state.otpVerifySucceeded) return state;
       return {
         ...state,
         phase: "NAVIGATING",
@@ -162,6 +185,57 @@ export function lockGateReducer(
     default:
       return state;
   }
+}
+
+export const INTRO_HOLD_TIME_SEC = 6.917;
+export const GATE_HOLD_TIME_SEC = 7.0;
+export const GATE_HOLD_TOLERANCE_SEC = 0.08;
+export const GATE_HOLD_WATCHDOG_MS = 7400;
+export const GATE_UNLOCK_FALLBACK_MS = 3800;
+
+export function resolvePlaybackPhaseAction(params: {
+  phase: LockGatePhase;
+  currentTimeSec: number;
+  ended?: boolean;
+  readyState?: number;
+  hasError?: boolean;
+  reducedMotion?: boolean;
+}):
+  | "NONE"
+  | "PAUSE_AT_HOLD"
+  | "RESUME_DIRECT"
+  | "SEEK_TO_HOLD_THEN_PLAY"
+  | "REDIRECT_NOW"
+  | "FALLBACK_STATIC" {
+  const {
+    phase,
+    currentTimeSec,
+    ended = false,
+    readyState = 4,
+    hasError = false,
+    reducedMotion = false,
+  } = params;
+
+  if (phase === "UNLOCKING_GATE") {
+    if (reducedMotion || hasError || readyState === 0 || ended) {
+      return "REDIRECT_NOW";
+    }
+    if (Math.abs(currentTimeSec - GATE_HOLD_TIME_SEC) <= GATE_HOLD_TOLERANCE_SEC) {
+      return "RESUME_DIRECT";
+    }
+    return "SEEK_TO_HOLD_THEN_PLAY";
+  }
+
+  if (phase === "INTRO_PLAYING") {
+    if (hasError || reducedMotion || readyState === 0) {
+      return "FALLBACK_STATIC";
+    }
+    if (currentTimeSec >= INTRO_HOLD_TIME_SEC || ended) {
+      return "PAUSE_AT_HOLD";
+    }
+  }
+
+  return "NONE";
 }
 
 export function formatCooldownLabel(seconds: number): string {

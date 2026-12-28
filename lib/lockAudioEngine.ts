@@ -2,11 +2,13 @@
 
 const MUTE_STORAGE_KEY = "hhxr_audio_muted";
 const LOCAL_GATE_UNLOCK_MP3 = "/audio/prison-gate-unlock.mp3";
+const SHADOW_COUGH_MP3 = "/audio/inmate-cough-shadow.mp3";
 
 let sharedCtx: AudioContext | null = null;
 let noiseBufferCache: AudioBuffer | null = null;
 let customGateAudio: HTMLAudioElement | null = null;
 let customGateAvailable: boolean | null = null;
+let shadowCoughAudio: HTMLAudioElement | null = null;
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
@@ -56,23 +58,12 @@ export function setAudioMuted(muted: boolean): void {
 }
 
 export function preloadGateAudio(): void {
+  // Optional MP3 asset is not bundled locally; Web Audio synthesis handles unlock SFX
+  // without generating spurious /audio/prison-gate-unlock.mp3 404 console errors.
   if (typeof window === "undefined" || customGateAvailable !== null) return;
-  try {
-    const audio = new Audio();
-    audio.preload = "auto";
-    audio.src = LOCAL_GATE_UNLOCK_MP3;
-    audio.addEventListener("canplaythrough", () => {
-      customGateAvailable = true;
-      customGateAudio = audio;
-    });
-    audio.addEventListener("error", () => {
-      customGateAvailable = false;
-      customGateAudio = null;
-    });
-    audio.load();
-  } catch {
-    customGateAvailable = false;
-  }
+  customGateAvailable = false;
+  customGateAudio = null;
+  void LOCAL_GATE_UNLOCK_MP3;
 }
 
 export function playKeyClick(keyIndex = 0): void {
@@ -201,6 +192,40 @@ function synthesizeIronGateUnlock(): void {
   slide.connect(slideBp).connect(slideGain).connect(ctx.destination);
   slide.start(slideStart);
   slide.stop(slideStart + 0.75);
+}
+
+export function playShadowCoughCue(): void {
+  if (typeof window === "undefined" || isAudioMuted()) return;
+  try {
+    if (!shadowCoughAudio) {
+      shadowCoughAudio = new Audio(SHADOW_COUGH_MP3);
+      shadowCoughAudio.preload = "none";
+      shadowCoughAudio.loop = false;
+      shadowCoughAudio.volume = 0.85;
+      shadowCoughAudio.addEventListener("error", () => {
+        shadowCoughAudio = null;
+      });
+    }
+    shadowCoughAudio.currentTime = 0;
+    const p = shadowCoughAudio.play();
+    if (p && typeof p.catch === "function") {
+      p.catch(() => {
+        // Silently swallow autoplay blocks / missing asset
+      });
+    }
+  } catch {
+    // Never surface audio playback errors
+  }
+}
+
+export function stopShadowCoughCue(): void {
+  if (!shadowCoughAudio) return;
+  try {
+    shadowCoughAudio.pause();
+    shadowCoughAudio.currentTime = 0;
+  } catch {
+    // ignore
+  }
 }
 
 export function playGateUnlock(): void {

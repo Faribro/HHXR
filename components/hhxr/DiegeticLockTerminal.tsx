@@ -436,8 +436,19 @@ function AuthorizedEditorDropdown({
         setOpenMenuId(null);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpenMenuId(null);
+      }
+    };
     document.addEventListener("mousedown", onMouseDown);
-    return () => document.removeEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [isOpen, setOpenMenuId]);
 
   const triggerLabel = loading
@@ -546,19 +557,19 @@ function AuthorizedEditorDropdown({
                         {opt.displayEmail}
                       </span>
                       {opt.reconciled && opt.warningMessage ? (
-                        <span className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 bg-amber-950/70 border border-amber-400/40 text-[7.5px] font-bold uppercase text-amber-300 shrink-0">
-                          <AlertTriangle className="w-2 h-2" aria-hidden="true" />
+                        <span className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 bg-amber-950/90 border border-amber-300/70 text-[8.5px] font-bold uppercase text-amber-200 shrink-0">
+                          <AlertTriangle className="w-2.5 h-2.5" aria-hidden="true" />
                           {opt.sheetAAccess === "NONE" ? "B Only" : "A Only"}
                         </span>
                       ) : opt.reconciled && opt.accessTier === "EDITOR" ? (
-                        <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" aria-hidden="true" />
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" aria-hidden="true" />
                       ) : opt.reconciled && opt.accessTier === "VIEWER" ? (
-                        <span className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 bg-sky-950/70 border border-sky-400/40 text-[7.5px] font-bold uppercase text-sky-300 shrink-0">
-                          <Eye className="w-2 h-2" aria-hidden="true" />
+                        <span className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 bg-sky-950/90 border border-sky-300/70 text-[8.5px] font-bold uppercase text-sky-200 shrink-0">
+                          <Eye className="w-2.5 h-2.5" aria-hidden="true" />
                           Viewer
                         </span>
                       ) : (
-                        <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" aria-hidden="true" />
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
                       )}
                     </span>
                     {opt.warningMessage && (
@@ -923,8 +934,10 @@ export function DiegeticLockTerminal({
         <div className="relative z-10 flex flex-col items-center justify-end gap-1 pt-1">
           {statusLine && (
             <span
-              className={`text-[8.5px] text-center leading-tight line-clamp-1 ${
-                errorMessage ? "text-rose-400" : editorsError ? "text-amber-300" : "text-[#c7b993]"
+              role="status"
+              aria-live="polite"
+              className={`text-[9.5px] font-semibold text-center leading-tight line-clamp-1 ${
+                errorMessage ? "text-rose-300" : editorsError ? "text-amber-200" : "text-[#d8cba6]"
               }`}
             >
               {statusLine}
@@ -1004,11 +1017,13 @@ export function DiegeticLockTerminal({
             animate={{ y: pressedKey === "BACK" ? 2.5 : 0 }}
             transition={KEY_SPRING}
             whileTap={{ y: 2.5 }}
-            className={`w-full h-full min-h-[38px] rounded-[6px] flex items-center justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-rose-400 ${
+            className={`w-full h-full min-h-[38px] rounded-[6px] flex items-center justify-center cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-rose-400 ${
               styles.keyRustClear
-            } ${pressedKey === "BACK" ? styles.keyPressed : ""}`}
+            } ${passcode.length > 0 ? styles.keyClearActive : ""} ${
+              pressedKey === "BACK" ? styles.keyPressed : ""
+            }`}
           >
-            <X className="w-5 h-5 stroke-[2.25]" aria-hidden="true" />
+            <X className={`relative z-10 w-5 h-5 stroke-[2.25] ${styles.keyIconGlowRed}`} aria-hidden="true" />
           </motion.button>
         </div>
 
@@ -1039,13 +1054,13 @@ export function DiegeticLockTerminal({
             animate={{ y: pressedKey === "ENTER" ? 2.5 : 0 }}
             transition={KEY_SPRING}
             whileTap={{ y: 2.5 }}
-            className={`w-full h-full min-h-[38px] rounded-[6px] flex items-center justify-center cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f5be62] ${
+            className={`w-full h-full min-h-[38px] rounded-[6px] flex items-center justify-center cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#f5be62] ${
               styles.keyBronzeEnter
             } ${canSubmit ? styles.keyEnterReady : ""} ${
               pressedKey === "ENTER" ? styles.keyPressed : ""
             }`}
           >
-            <CornerDownLeft className="w-5 h-5 stroke-[2.25]" aria-hidden="true" />
+            <CornerDownLeft className={`relative z-10 w-5 h-5 stroke-[2.25] ${styles.keyIconGlowAmber}`} aria-hidden="true" />
           </motion.button>
         </div>
       </div>
