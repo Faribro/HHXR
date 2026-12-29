@@ -331,7 +331,29 @@ test("resolveEditorAcls for PM falls back to AUTH_PM_ALLOWLIST_EMAILS on 404 and
   assert.equal(okRes.acls.length, 1);
   assert.equal(okRes.acls[0].email, "faridsayyed1010@gmail.com");
   assert.equal(okRes.acls[0].reconciled, true);
-  assert.equal(okRes.acls[0].coincidenceStatus, "RECONCILED_EDITOR");
+  assert.equal(okRes.acls[0].canWriteSheets, false);
+
+  // Pass 52D: Multiple allowlisted PM users all resolve cleanly with canWriteSheets: false
+  clearSheetAclCache();
+  const multiPmRes = await resolveEditorAcls("PM", null, {
+    getPmSheetId: () => "pm-sheet-id",
+    pmAllowlistEmails: [
+      "faridsayyed1010@gmail.com",
+      "soubhagyachakrabarty@gmail.com",
+      "schakrabarty@allianceindia.org",
+    ],
+    fetchFn: async () => new Response("forbidden", { status: 403 }),
+    getToken: async () => "fake",
+    sleepMs: async () => {},
+  });
+  const pmEmails = multiPmRes.acls.map((a) => a.email).sort();
+  assert.deepEqual(pmEmails, [
+    "faridsayyed1010@gmail.com",
+    "schakrabarty@allianceindia.org",
+    "soubhagyachakrabarty@gmail.com",
+  ]);
+  assert.equal(multiPmRes.acls.every((a) => a.reconciled === true), true);
+  assert.equal(multiPmRes.acls.every((a) => a.canWriteSheets === false), true);
 
   // Drive returns 404 and allowlist empty -> fails closed with PM_ACL_EMPTY (503)
   clearSheetAclCache();
