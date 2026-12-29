@@ -148,8 +148,14 @@ test("buildBeamReplyText returns exact Phase 0 replies and route upholds securit
   assert.match(routeSrc, /dynamic = "force-dynamic"/);
   assert.match(routeSrc, /private, no-store/);
   assert.match(routeSrc, /nosniff/);
-  assert.match(routeSrc, /AbortSignal\.timeout\(4000\)/);
   assert.match(routeSrc, /await req\.text\(\)/);
+
+  const clientSrc = fs.readFileSync(
+    path.join(process.cwd(), "lib/whatsapp/client.ts"),
+    "utf8"
+  );
+  assert.match(clientSrc, /timeoutMs:\s*cfg\?\.timeoutMs\s*\?\?\s*4000/);
+  assert.match(clientSrc, /AbortSignal\.timeout\(timeoutMs\)/);
 
   const mwSrc = fs.readFileSync(path.join(process.cwd(), "middleware.ts"), "utf8");
   assert.ok(

@@ -1,0 +1,344 @@
+export interface WhatsAppReplyButton {
+  id: string;
+  title: string;
+}
+
+export interface WhatsAppListRow {
+  id: string;
+  title: string;
+  description?: string;
+}
+
+export interface WhatsAppListSection {
+  title?: string;
+  rows: WhatsAppListRow[];
+}
+
+export interface WhatsAppClientConfig {
+  apiVersion?: string;
+  phoneNumberId?: string;
+  accessToken?: string;
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+}
+
+export interface WhatsAppSendResult {
+  ok: boolean;
+  status: number;
+  errorCode?: string;
+  errorType?: string;
+}
+
+export type OutboundWhatsAppMessage =
+  | { kind: "text"; body: string }
+  | {
+      kind: "buttons";
+      header?: string;
+      body: string;
+      footer?: string;
+      buttons: WhatsAppReplyButton[];
+    }
+  | {
+      kind: "list";
+      header?: string;
+      body: string;
+      footer?: string;
+      buttonText: string;
+      sections: WhatsAppListSection[];
+    };
+
+export const META_LIMITS = {
+  textBodyMax: 4096,
+  interactiveBodyMax: 1024,
+  interactiveHeaderMax: 60,
+  interactiveFooterMax: 60,
+  maxButtons: 3,
+  buttonIdMax: 256,
+  buttonTitleMax: 20,
+  maxListRowsTotal: 10,
+  listButtonTextMax: 20,
+  listSectionTitleMax: 24,
+  listRowIdMax: 200,
+  listRowTitleMax: 24,
+  listRowDescMax: 72,
+} as const;
+
+export function clampText(raw: string, maxLen: number): string {
+  const s = String(raw ?? "");
+  if (s.length <= maxLen) return s;
+  if (maxLen <= 1) return s.slice(0, maxLen);
+  return `${s.slice(0, maxLen - 1)}…`;
+}
+
+/**
+ * Pure payload builder & clamp validator for Meta Cloud API v27.0 reply buttons.
+ * Enforces `1..3` buttons, `id <= 256`, `title <= 20`, `body <= 1024`.
+ */
+export function buildButtonsPayload(
+  to: string,
+  input: {
+    header?: string;
+    body: string;
+    footer?: string;
+    buttons: WhatsAppReplyButton[];
+  }
+): Record<string, unknown> {
+  const clampedButtons = input.buttons.slice(0, META_LIMITS.maxButtons).map((b) => ({
+    type: "reply",
+    reply: {
+      id: b.id.trim().slice(0, META_LIMITS.buttonIdMax),
+      title: clampText(b.title.trim(), META_LIMITS.buttonTitleMax),
+    },
+  }));
+  if (clampedButtons.length === 0) {
+    throw new Error("WhatsApp interactive buttons require at least 1 button.");
+  }
+
+  const interactive: Record<string, unknown> = {
+    type: "button",
+    body: { text: clampText(input.body, META_LIMITS.interactiveBodyMax) },
+    action: { buttons: clampedButtons },
+  };
+  if (input.header?.trim()) {
+    interactive.header = {
+      type: "text",
+      text: clampText(input.header.trim(), META_LIMITS.interactiveHeaderMax),
+    };
+  }
+  if (input.footer?.trim()) {
+    interactive.footer = {
+      text: clampText(input.footer.trim(), META_LIMITS.interactiveFooterMax),
+    };
+  }
+
+  return {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to,
+    type: "interactive",
+    interactive,
+  };
+}
+
+/**
+ * Pure payload builder & clamp validator for Meta Cloud API v27.0 list messages.
+ * Enforces `<= 10` total rows, `title <= 24`, `description <= 72`, `buttonText <= 20`.
+ */
+export function buildListPayload(
+  to: string,
+  input: {
+    header?: string;
+    body: string;
+    footer?: string;
+    buttonText: string;
+    sections: WhatsAppListSection[];
+  }
+): Record<string, unknown> {
+  let remaining = META_LIMITS.maxListRowsTotal;
+  const sections: Array<Record<string, unknown>> = [];
+
+  for (const sec of input.sections) {
+    if (remaining <= 0) break;
+    const rows = sec.rows.slice(0, remaining).map((r) => {
+      const row: Record<string, string> = {
+        id: r.id.trim().slice(0, META_LIMITS.listRowIdMax),
+        title: clampText(r.title.trim(), META_LIMITS.listRowTitleMax),
+      };
+      if (r.description?.trim()) {
+        row.description = clampText(r.description.trim(), META_LIMITS.listRowDescMax);
+      }
+      return row;
+    });
+    if (rows.length === 0) continue;
+    remaining -= rows.length;
+    const outSec: Record<string, unknown> = { rows };
+    if (sec.title?.trim()) {
+      outSec.title = clampText(sec.title.trim(), META_LIMITS.listSectionTitleMax);
+    }
+    sections.push(outSec);
+  }
+
+  if (sections.length === 0) {
+    throw new Error("WhatsApp interactive list requires at least 1 row.");
+  }
+
+  const interactive: Record<string, unknown> = {
+    type: "list",
+    body: { text: clampText(input.body, META_LIMITS.interactiveBodyMax) },
+    action: {
+      button: clampText(input.buttonText.trim() || "Open Menu", META_LIMITS.listButtonTextMax),
+      sections,
+    },
+  };
+  if (input.header?.trim()) {
+    interactive.header = {
+      type: "text",
+      text: clampText(input.header.trim(), META_LIMITS.interactiveHeaderMax),
+    };
+  }
+  if (input.footer?.trim()) {
+    interactive.footer = {
+      text: clampText(input.footer.trim(), META_LIMITS.interactiveFooterMax),
+    };
+  }
+
+  return {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to,
+    type: "interactive",
+    interactive,
+  };
+}
+
+function resolveClientConfig(cfg?: WhatsAppClientConfig) {
+  return {
+    apiVersion: (cfg?.apiVersion ?? process.env.META_GRAPH_API_VERSION ?? "v27.0").trim(),
+    phoneNumberId: (cfg?.phoneNumberId ?? process.env.META_PHONE_NUMBER_ID ?? "").trim(),
+    accessToken: (cfg?.accessToken ?? process.env.META_WHATSAPP_TOKEN ?? "").trim(),
+    fetchFn: cfg?.fetchFn ?? fetch,
+    timeoutMs: cfg?.timeoutMs ?? 4000,
+  };
+}
+
+async function postGraphMessage(
+  body: Record<string, unknown>,
+  cfg?: WhatsAppClientConfig
+): Promise<WhatsAppSendResult> {
+  const { apiVersion, phoneNumberId, accessToken, fetchFn, timeoutMs } = resolveClientConfig(cfg);
+  if (!phoneNumberId || !accessToken) {
+    return { ok: false, status: 0, errorCode: "UNCONFIGURED", errorType: "ConfigError" };
+  }
+
+  const endpoint = `https://graph.facebook.com/${encodeURIComponent(apiVersion)}/${encodeURIComponent(phoneNumberId)}/messages`;
+
+  try {
+    const res = await fetchFn(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (res.ok) {
+      return { ok: true, status: res.status };
+    }
+
+    let errorCode = "";
+    let errorType = "";
+    try {
+      const errJson = (await res.json()) as {
+        error?: { code?: unknown; type?: unknown };
+      };
+      errorCode = errJson?.error?.code !== undefined ? String(errJson.error.code) : "";
+      errorType = typeof errJson?.error?.type === "string" ? errJson.error.type : "";
+    } catch {
+      // ignore non-JSON body
+    }
+    // NEVER log phone numbers, message text, or tokens
+    console.warn(
+      `[whatsapp/client] Graph API HTTP ${res.status} code=${errorCode} type=${errorType}`
+    );
+    return { ok: false, status: res.status, errorCode, errorType };
+  } catch (err) {
+    const errorType = err instanceof Error ? err.name : "FetchError";
+    console.warn(`[whatsapp/client] Graph API transport error: ${errorType}`);
+    return { ok: false, status: 0, errorType };
+  }
+}
+
+export async function sendWhatsAppText(
+  to: string,
+  body: string,
+  cfg?: WhatsAppClientConfig
+): Promise<WhatsAppSendResult> {
+  return postGraphMessage(
+    {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to,
+      type: "text",
+      text: {
+        preview_url: false,
+        body: clampText(body, META_LIMITS.textBodyMax),
+      },
+    },
+    cfg
+  );
+}
+
+export async function sendWhatsAppButtons(
+  to: string,
+  payload: {
+    header?: string;
+    body: string;
+    footer?: string;
+    buttons: WhatsAppReplyButton[];
+  },
+  cfg?: WhatsAppClientConfig
+): Promise<WhatsAppSendResult> {
+  return postGraphMessage(buildButtonsPayload(to, payload), cfg);
+}
+
+export async function sendWhatsAppList(
+  to: string,
+  payload: {
+    header?: string;
+    body: string;
+    footer?: string;
+    buttonText: string;
+    sections: WhatsAppListSection[];
+  },
+  cfg?: WhatsAppClientConfig
+): Promise<WhatsAppSendResult> {
+  return postGraphMessage(buildListPayload(to, payload), cfg);
+}
+
+export async function dispatchOutboundWhatsApp(
+  to: string,
+  message: OutboundWhatsAppMessage,
+  cfg?: WhatsAppClientConfig
+): Promise<WhatsAppSendResult> {
+  if (message.kind === "text") return sendWhatsAppText(to, message.body, cfg);
+  if (message.kind === "buttons") {
+    return sendWhatsAppButtons(
+      to,
+      {
+        header: message.header,
+        body: message.body,
+        footer: message.footer,
+        buttons: message.buttons,
+      },
+      cfg
+    );
+  }
+  return sendWhatsAppList(
+    to,
+    {
+      header: message.header,
+      body: message.body,
+      footer: message.footer,
+      buttonText: message.buttonText,
+      sections: message.sections,
+    },
+    cfg
+  );
+}
+
+export async function markMessageRead(
+  messageId: string,
+  cfg?: WhatsAppClientConfig
+): Promise<void> {
+  if (!messageId) return;
+  await postGraphMessage(
+    {
+      messaging_product: "whatsapp",
+      status: "read",
+      message_id: messageId,
+    },
+    cfg
+  ).catch(() => undefined);
+}

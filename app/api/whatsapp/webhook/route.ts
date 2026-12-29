@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { dispatchOutboundWhatsApp, markMessageRead } from "@/lib/whatsapp/client";
+import { handleInboundWhatsAppEvent } from "@/lib/whatsapp/router";
+import { getProductionRouterDeps } from "@/lib/whatsapp/runtimeDeps";
 import {
-  buildBeamReplyText,
-  createBoundedDedupeSet,
-  extractInboundTextMessages,
+  extractInboundEvents,
   verifyMetaSignature,
   verifyMetaWebhookChallenge,
 } from "@/lib/whatsapp/webhook";
@@ -14,17 +15,6 @@ const SEC_HEADERS = {
   "Cache-Control": "private, no-store",
   "X-Content-Type-Options": "nosniff",
 } as const;
-
-const g = globalThis as typeof globalThis & {
-  __HHXR_WA_DEDUPE__?: ReturnType<typeof createBoundedDedupeSet>;
-};
-
-function getDedupeSet() {
-  if (!g.__HHXR_WA_DEDUPE__) {
-    g.__HHXR_WA_DEDUPE__ = createBoundedDedupeSet(500);
-  }
-  return g.__HHXR_WA_DEDUPE__;
-}
 
 /**
  * Meta WhatsApp Cloud API webhook verification handshake.
@@ -74,77 +64,30 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const messages = extractInboundTextMessages(payload);
-  if (messages.length === 0) {
+  const events = extractInboundEvents(payload);
+  if (events.length === 0) {
     return NextResponse.json(
       { ok: true, processed: 0 },
       { status: 200, headers: SEC_HEADERS }
     );
   }
 
-  const dedupe = getDedupeSet();
-  const apiVersion = (process.env.META_GRAPH_API_VERSION || "v27.0").trim();
-  const phoneNumberId = (process.env.META_PHONE_NUMBER_ID || "").trim();
-  const accessToken = (process.env.META_WHATSAPP_TOKEN || "").trim();
-
+  const deps = getProductionRouterDeps();
   let processed = 0;
   let replyFailed = false;
 
-  for (const msg of messages) {
-    if (dedupe.hasAndAdd(msg.messageId)) continue;
+  for (const ev of events) {
+    const outcome = await handleInboundWhatsAppEvent(ev, deps);
+    if (outcome.skipped && outcome.reason === "duplicate") continue;
     processed += 1;
 
-    if (!phoneNumberId || !accessToken) {
-      replyFailed = true;
-      console.warn("[whatsapp/webhook] Outbound reply skipped: credentials unconfigured.");
-      continue;
-    }
-
-    const endpoint = `https://graph.facebook.com/${encodeURIComponent(apiVersion)}/${encodeURIComponent(phoneNumberId)}/messages`;
-    const replyBody = buildBeamReplyText(msg.text);
-
-    try {
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          messaging_product: "whatsapp",
-          recipient_type: "individual",
-          to: msg.from,
-          type: "text",
-          text: {
-            preview_url: false,
-            body: replyBody,
-          },
-        }),
-        signal: AbortSignal.timeout(4000),
-      });
-
-      if (!res.ok) {
+    if (outcome.reply) {
+      const sendRes = await dispatchOutboundWhatsApp(ev.from, outcome.reply);
+      if (!sendRes.ok) {
         replyFailed = true;
-        // Log ONLY HTTP status and Meta error code/type (NEVER phone numbers, bodies, or tokens)
-        let metaCode = "";
-        let metaType = "";
-        try {
-          const errJson = (await res.json()) as {
-            error?: { code?: unknown; type?: unknown };
-          };
-          metaCode = errJson?.error?.code !== undefined ? String(errJson.error.code) : "";
-          metaType = typeof errJson?.error?.type === "string" ? errJson.error.type : "";
-        } catch {
-          // ignore non-JSON error body
-        }
-        console.warn(
-          `[whatsapp/webhook] Graph API reply failed: HTTP ${res.status} code=${metaCode} type=${metaType}`
-        );
+      } else {
+        void markMessageRead(ev.messageId);
       }
-    } catch (err) {
-      replyFailed = true;
-      const errName = err instanceof Error ? err.name : "FetchError";
-      console.warn(`[whatsapp/webhook] Graph API reply error: ${errName}`);
     }
   }
 
