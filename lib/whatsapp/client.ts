@@ -70,6 +70,42 @@ export function clampText(raw: string, maxLen: number): string {
   return `${s.slice(0, maxLen - 1)}…`;
 }
 
+const KNOWN_INTERNAL_TOOL_RE =
+  /`?\b(get_national_cascade|get_state_breakdown|get_state_detail|get_pending_backlog|get_pending_reasons|get_missing_vision_files|list_due_cases|lookup_case_by_id|stage_followup_update|commit_staged_update)\b`?/gi;
+
+/**
+ * Deterministic WhatsApp plain-text & leakage scrubber:
+ * - Removes any leaked snake_case internal tool names and backticks
+ * - Converts Markdown `* ` / `- ` list bullets to clean `• `
+ * - Strips ALL remaining `*` characters (`**bold**` -> `bold`, `*italic*` -> `italic`)
+ * - Strips Markdown `#` heading markers cleanly
+ * - Collapses repeated spaces and excessive blank lines (`\n{3,}` -> `\n\n`)
+ */
+export function sanitizeWhatsAppText(raw: string): string {
+  let out = String(raw ?? "").replace(/\r\n/g, "\n");
+
+  // Strip leaked internal tool names and backtick-wrapped snake_case identifiers
+  out = out.replace(KNOWN_INTERNAL_TOOL_RE, "");
+  out = out.replace(/`([a-z]+_[a-z0-9_]+)`/g, "");
+  out = out.replace(/`/g, "");
+
+  // Normalize line-start markdown bullets (* or -) to unicode bullets
+  out = out.replace(/^[ \t]*[*-][ \t]+/gm, "• ");
+
+  // Strip Markdown heading markers cleanly (plain text, zero asterisks)
+  out = out.replace(/^#{1,6}[ \t]+/gm, "");
+
+  // Strip ALL remaining asterisk characters so zero stray * ever reach WhatsApp
+  out = out.replace(/\*/g, "");
+
+  // Tidy repeated spaces and excessive blank lines
+  out = out.replace(/[ \t]{2,}/g, " ");
+  out = out.replace(/^[ \t]+$/gm, "");
+  out = out.replace(/\n{3,}/g, "\n\n");
+
+  return out.trim();
+}
+
 /**
  * Pure payload builder & clamp validator for Meta Cloud API v27.0 reply buttons.
  * Enforces `1..3` buttons, `id <= 256`, `title <= 20`, `body <= 1024`.
@@ -96,7 +132,7 @@ export function buildButtonsPayload(
 
   const interactive: Record<string, unknown> = {
     type: "button",
-    body: { text: clampText(input.body, META_LIMITS.interactiveBodyMax) },
+    body: { text: clampText(sanitizeWhatsAppText(input.body), META_LIMITS.interactiveBodyMax) },
     action: { buttons: clampedButtons },
   };
   if (input.header?.trim()) {
@@ -164,7 +200,7 @@ export function buildListPayload(
 
   const interactive: Record<string, unknown> = {
     type: "list",
-    body: { text: clampText(input.body, META_LIMITS.interactiveBodyMax) },
+    body: { text: clampText(sanitizeWhatsAppText(input.body), META_LIMITS.interactiveBodyMax) },
     action: {
       button: clampText(input.buttonText.trim() || "Open Menu", META_LIMITS.listButtonTextMax),
       sections,
@@ -263,7 +299,7 @@ export async function sendWhatsAppText(
       type: "text",
       text: {
         preview_url: false,
-        body: clampText(body, META_LIMITS.textBodyMax),
+        body: clampText(sanitizeWhatsAppText(body), META_LIMITS.textBodyMax),
       },
     },
     cfg

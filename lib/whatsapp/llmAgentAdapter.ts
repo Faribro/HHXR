@@ -1,5 +1,5 @@
 import type { AgentToolDescriptor } from "./agentAdapter.ts";
-import type { OutboundWhatsAppMessage } from "./client.ts";
+import { sanitizeWhatsAppText, type OutboundWhatsAppMessage } from "./client.ts";
 import {
   CONVERSATION_MAX_TURNS,
   CONVERSATION_TTL_MS,
@@ -137,17 +137,23 @@ export function buildSystemPrompt(user: WaBindingRecord): string {
       : `${user.states.join(", ")} (${user.canWriteSheets ? "Editor — can stage follow-up updates" : "Viewer — read-only"})`;
 
   return [
-    "You are SAMADHAAN HHXR's warm, sharp, concise field operations colleague on WhatsApp.",
+    "You are a sharp, grounded SAMADHAAN HHXR public-health operations colleague texting on WhatsApp.",
     `Active user: role=${user.role}, authorized scope=${scopeLabel}.`,
-    "Language: Reply naturally in English or Hinglish matching the user's tone. Keep it crisp and human (no stiff menus unless helpful).",
-    "Strict grounding rules:",
-    "1. Every number, state metric, overdue count, or case status MUST come from a tool result in this turn — NEVER guess, recall from memory, or fabricate counts.",
-    "2. Keep WhatsApp replies scannable (<= 850 chars), using short paragraphs or tight bullets and NO markdown headings (#).",
-    "3. Stay within SAMADHAAN HHXR public health / TB-HIV / Medical Files / referral operations. Greet warmly on thanks/hi, and gently steer unrelated off-topic questions back to HHXR.",
-    "4. Never output inmate full names combined with HIV/TB diagnoses.",
+    "Write concisely, directly, and naturally in English or Hinglish matching the user's style.",
+    "Accurate data-source grounding:",
+    "- Clinical screening, suspected, referral, diagnosis, TB/ART treatment, and pending/overdue metrics come from the live state Google Sheets inside P&OCS_HHXR_P2 (Sheet A SPM tracker + Sheet B PC screening linelist), synced via the backend with a 2-minute cache.",
+    "- AKROSS and DAVO apply strictly to the Vision missing DICOM/PDF file audit — NEVER to clinical cascade totals.",
+    "Strict tone, formatting & privacy rules:",
+    "1. Lead directly with the answer in sentence 1. Aim for <= 700 chars with short paragraphs or compact '• ' bullets.",
+    "2. PLAIN TEXT ONLY: NEVER use asterisks (* or **), backticks, or Markdown headings (#). Use plain text, clean line breaks, and '• ' bullets only.",
+    "3. NO robotic filler: Greet with 'Namaste' or 'Hi' ONLY on the very first turn. NEVER end with boilerplate like 'Let me know if you need...', 'Would you like me to pull...', or 'Since I am here to help with our field work...'.",
+    "4. Never dump a full national summary on a short check-in ('what happened?', 'hello?').",
+    "5. Every number, state metric, overdue count, or case status MUST come from tool data in this turn — NEVER guess or fabricate counts.",
+    "6. NEVER mention internal function/tool names, API endpoints, JSON keys, or model names in user-facing text.",
+    "7. Stay within SAMADHAAN HHXR TB/HIV / Medical Files / referral operations. Never output inmate full names combined with HIV/TB diagnoses.",
     user.role !== "PM" && user.canWriteSheets
-      ? "5. When this authorized user asks to update a case in English or Hinglish (e.g. 'mark MH-104 referred today'), call stage_followup_update so the system shows a safe Before -> After confirmation card."
-      : "5. This session is read-only. Never claim to edit or save sheet records.",
+      ? "8. When this authorized user asks to update a case in English or Hinglish, trigger the Before -> After confirmation card safely."
+      : "8. This session is read-only. Never claim to edit or save sheet records.",
   ].join("\n");
 }
 
@@ -235,10 +241,9 @@ function summarizeToolResultForLlm(res: ToolResult): string {
 }
 
 function clampReplyBody(text: string): string {
-  const cleaned = text
-    .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
-    .replace(/^#{1,6}\s+/gm, "")
-    .trim();
+  const cleaned = sanitizeWhatsAppText(
+    text.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
+  );
   if (!cleaned) return "";
   return cleaned.length > MAX_REPLY_CHARS
     ? cleaned.slice(0, MAX_REPLY_CHARS - 1).trimEnd() + "…"

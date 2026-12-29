@@ -57,11 +57,20 @@ export interface StateDetailSummary {
   topFacilities: Array<{ facility: string; pending: number }>;
 }
 
+import type { PendingReasonsSummary } from "../metricsHelpers.ts";
+
 export interface BacklogSummary {
   pendingReferralOverdue: number;
   pendingResultOverdue: number;
   pendingAttOverdue: number;
   totalActionablePending: number;
+  totalPendingReferral?: number;
+  totalPendingResult?: number;
+  totalPendingAtt?: number;
+  missingDateReferral?: number;
+  missingDateResult?: number;
+  missingDateAtt?: number;
+  totalMissingDates?: number;
 }
 
 export interface VisionMissingSummary {
@@ -83,6 +92,7 @@ export interface WhatsAppDataProvider {
   getAllStatesSummary(): Promise<StateDetailSummary[]>;
   getStateDetail(stateCode: string): Promise<StateDetailSummary | null>;
   getPendingBacklog(stateCode?: string): Promise<BacklogSummary>;
+  getPendingReasons?(stateCode?: string): Promise<PendingReasonsSummary>;
   getMissingVisionFiles(): Promise<VisionMissingSummary>;
   listDueCases(
     stateCode: string,
@@ -347,14 +357,33 @@ export const WHATSAPP_TOOL_REGISTRY: readonly RegisteredWhatsAppTool[] = [
         scopeCode = allowed;
       }
       const b = await ctx.data.getPendingBacklog(scopeCode);
-      const label = scopeCode ? `${scopeCode} Overdue Backlog` : "National Overdue Backlog";
+      const label = scopeCode ? `${scopeCode} Pending & Overdue Backlog` : "National Pending & Overdue Backlog";
+      const hasSplit =
+        typeof b.totalPendingReferral === "number" ||
+        typeof b.totalPendingResult === "number" ||
+        typeof b.totalPendingAtt === "number";
+      const refLine = hasSplit
+        ? `• Referral pending: ${fmt(b.totalPendingReferral ?? 0)} (${fmt(b.pendingReferralOverdue)} overdue >=${SUSPECTED_REFERRAL_DAYS}d${b.missingDateReferral ? `, ${fmt(b.missingDateReferral)} missing date` : ""})`
+        : `• Referral overdue (>=${SUSPECTED_REFERRAL_DAYS}d): ${fmt(b.pendingReferralOverdue)}`;
+      const resLine = hasSplit
+        ? `• Test result pending: ${fmt(b.totalPendingResult ?? 0)} (${fmt(b.pendingResultOverdue)} overdue >=${REFERRED_RESULT_DAYS}d${b.missingDateResult ? `, ${fmt(b.missingDateResult)} missing date` : ""})`
+        : `• Test result overdue (>=${REFERRED_RESULT_DAYS}d): ${fmt(b.pendingResultOverdue)}`;
+      const attLine = hasSplit
+        ? `• TB/ART Tx pending: ${fmt(b.totalPendingAtt ?? 0)} (${fmt(b.pendingAttOverdue)} overdue >=${DIAGNOSED_ATT_DAYS}d${b.missingDateAtt ? `, ${fmt(b.missingDateAtt)} missing date` : ""})`
+        : `• ATT init overdue (>=${DIAGNOSED_ATT_DAYS}d): ${fmt(b.pendingAttOverdue)}`;
+
       const body = [
-        `*${label}*`,
+        label,
         `Total Pending: ${fmt(b.totalActionablePending)}`,
-        `• Referral overdue (>=${SUSPECTED_REFERRAL_DAYS}d): ${fmt(b.pendingReferralOverdue)}`,
-        `• Test result overdue (>=${REFERRED_RESULT_DAYS}d): ${fmt(b.pendingResultOverdue)}`,
-        `• ATT init overdue (>=${DIAGNOSED_ATT_DAYS}d): ${fmt(b.pendingAttOverdue)}`,
-      ].join("\n");
+        refLine,
+        resLine,
+        attLine,
+        b.totalMissingDates && b.totalMissingDates > 0
+          ? `Note: ${fmt(b.totalMissingDates)} pending rows have missing/unparsed dates.`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
 
       return {
         ok: true,
@@ -366,7 +395,7 @@ export const WHATSAPP_TOOL_REGISTRY: readonly RegisteredWhatsAppTool[] = [
                 header: "Pending Backlog",
                 body,
                 buttons: [
-                  { id: "menu:national", title: "National KPI" },
+                  { id: scopeCode ? `reasons:${scopeCode}` : "reasons:ALL", title: "Pending Reasons" },
                   { id: "menu:states", title: "8-State Rank" },
                 ],
               }
@@ -375,9 +404,71 @@ export const WHATSAPP_TOOL_REGISTRY: readonly RegisteredWhatsAppTool[] = [
                 header: "Pending Backlog",
                 body,
                 buttons: [
+                  { id: `reasons:${scopeCode}`, title: "Pending Reasons" },
                   { id: "due:referral", title: "Referral Due" },
-                  { id: "due:test_result", title: "Result Due" },
                   { id: "due:att_init", title: "ATT Due" },
+                ],
+              },
+      };
+    },
+  },
+  {
+    name: "get_pending_reasons",
+    description: "Read-only non-PII summary of Remarks/status reasons on pending follow-up rows (e.g. released, transferred, sputum pending, no remarks).",
+    allowedRoles: ["PM", "SPM", "ME"],
+    parametersSchema: {
+      type: "object",
+      properties: { stateCode: { type: "string" } },
+    },
+    async execute(ctx, args) {
+      let scopeCode: string | undefined;
+      if (ctx.user.role === "PM") {
+        const raw = String(args.stateCode || "").trim().toUpperCase();
+        scopeCode = raw && raw !== "ALL" ? raw : undefined;
+      } else {
+        const requested = String(args.stateCode || ctx.user.states[0] || "").trim().toUpperCase();
+        const allowed = assertStateScope(ctx.user, requested);
+        if (!allowed) {
+          return denyResult(403, "CROSS_STATE_FORBIDDEN", `Access denied for state ${requested}. You are scoped to: ${ctx.user.states.join(", ")}.`);
+        }
+        scopeCode = allowed;
+      }
+
+      if (!ctx.data.getPendingReasons) {
+        return denyResult(404, "REASONS_UNAVAILABLE", "Pending remarks summary is unavailable right now.");
+      }
+
+      const summary = await ctx.data.getPendingReasons(scopeCode);
+      const label = scopeCode ? `${scopeCode} Pending Reasons` : "National Pending Reasons";
+      const lines = summary.reasons.map((x) => `• ${x.reason}: ${fmt(x.count)}`);
+      const body = [
+        label,
+        `Total pending: ${fmt(summary.totalPending)} (${fmt(summary.withRemarks)} with remarks, ${fmt(summary.withoutRemarks)} blank)`,
+        lines.length > 0 ? lines.join("\n") : "• No pending rows found.",
+      ].join("\n");
+
+      return {
+        ok: true,
+        status: 200,
+        message:
+          ctx.user.role === "PM"
+            ? {
+                kind: "buttons",
+                header: "Pending Reasons",
+                body,
+                buttons: [
+                  { id: scopeCode ? `backlog:${scopeCode}` : "menu:pending", title: "Pending Backlog" },
+                  { id: "menu:states", title: "8-State Rank" },
+                ],
+              }
+            : {
+                kind: "buttons",
+                header: "Pending Reasons",
+                body,
+                buttons: [
+                  { id: "due:referral", title: "Referral Due" },
+                  { id: "due:att_init", title: "ATT Due" },
+                  { id: `state:${scopeCode}`, title: "State Summary" },
                 ],
               },
       };

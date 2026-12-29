@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { InmateRecord } from "../../types/hhxr.ts";
+import { formatRealFacilityName } from "./metricsHelpers.ts";
 import {
   DIAGNOSED_ATT_DAYS,
   REFERRED_RESULT_DAYS,
@@ -76,7 +77,7 @@ export function buildStateReminderDigest(
       overdue = true;
     }
     if (overdue) {
-      const fac = (r.prisonFacility || r.district || "Unspecified").trim();
+      const fac = formatRealFacilityName(r.prisonFacility, r.district);
       facCounts.set(fac, (facCounts.get(fac) || 0) + 1);
       if (sampleCaseIds.length < 5) sampleCaseIds.push(r.inmateId);
     }

@@ -229,6 +229,20 @@ export async function handleInboundWhatsAppEvent(
       const r = await executeRegisteredTool("get_state_detail", toolCtx, { stateCode: code });
       return { status: r.status, reply: r.message };
     }
+    if (id.startsWith("backlog:")) {
+      const code = id.slice("backlog:".length).toUpperCase();
+      const r = await executeRegisteredTool("get_pending_backlog", toolCtx, {
+        stateCode: code === "ALL" ? undefined : code,
+      });
+      return { status: r.status, reply: r.message };
+    }
+    if (id.startsWith("reasons:")) {
+      const code = id.slice("reasons:".length).toUpperCase();
+      const r = await executeRegisteredTool("get_pending_reasons", toolCtx, {
+        stateCode: code === "ALL" ? undefined : code,
+      });
+      return { status: r.status, reply: r.message };
+    }
     if (id.startsWith("due:")) {
       const cat = id.slice("due:".length);
       const r = await executeRegisteredTool("list_due_cases", toolCtx, {

@@ -255,14 +255,11 @@ test("Pass 52B: Vertex global vs regional URL, thinkingLevel, thoughtSignature e
   assert.equal(fnRespTurn?.parts[0]?.functionResponse?.id, "fc_123");
   assert.equal(fnRespTurn?.parts[0]?.functionResponse?.name, "get_state_detail");
 
-  // Smart follow-up chips attached cleanly
-  assert.equal(res.reply?.kind, "buttons");
-  if (res.reply?.kind === "buttons") {
-    assert.ok(res.reply.buttons.length >= 1 && res.reply.buttons.length <= 3);
-    for (const b of res.reply.buttons) {
-      assert.ok(b.title.length <= META_LIMITS.buttonTitleMax);
-    }
+  // Pass 52C: Normal conversational replies default to clean 0-button plain text (zero *)
+  assert.equal(res.reply?.kind, "text");
+  if (res.reply?.kind === "text") {
     assert.match(res.reply.body, /3,123/);
+    assert.ok(!res.reply.body.includes("*"));
   }
 
   // Non-analytical short prompt uses thinkingLevel="MINIMAL"
@@ -279,9 +276,9 @@ test("Pass 52B: Vertex global vs regional URL, thinkingLevel, thoughtSignature e
   const genCfgMin = capturedReqs[0]?.generationConfig as { thinkingConfig?: { thinkingLevel?: string } };
   assert.equal(genCfgMin?.thinkingConfig?.thinkingLevel, "MINIMAL");
 
-  // Smart chips clamp long titles safely
-  const chips = attachSmartFollowUpChips(pmUser, "Done!", ["get_missing_vision_files"]);
-  assert.equal(chips.kind, "buttons");
+  // Conversational default returns plain text with 0 buttons
+  const plainReply = attachSmartFollowUpChips(pmUser, "Done!", ["get_missing_vision_files"]);
+  assert.equal(plainReply.kind, "text");
 });
 
 test("Pass 52B: Voice note (audio/ogg; codecs=opus) extraction, MIME/size guards & staged write card", async () => {
