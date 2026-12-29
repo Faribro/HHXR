@@ -7,7 +7,6 @@ import type {
   GeoJSONSource,
   Map as MapLibreMap,
   MapLayerMouseEvent,
-  MapMouseEvent,
   RasterDEMSourceSpecification,
 } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
@@ -17,10 +16,8 @@ import {
   ArrowLeft,
   ArrowRight,
   Calendar,
-  Camera,
   Check,
   ChevronRight,
-  Compass,
   Globe,
   Layers,
   MapPin,
@@ -28,7 +25,6 @@ import {
   Pause,
   Play,
   Satellite,
-  Search,
   Tag,
   X,
 } from "lucide-react";
@@ -44,12 +40,16 @@ import {
   type GisMetricId,
 } from "@/lib/gis/mapMetrics";
 import {
+  computeClampedTooltipPosition,
   computePolygonCentroid,
   decodeTopoToGeoJson,
   DISTRICT_DRILLDOWN_ENTER_ZOOM,
+  DISTRICT_DRILLDOWN_EXIT_ZOOM,
+  hotspotsToDistrictMetricNodes,
   hydrateStateDistrictFeatures,
   pointInGeometry,
   resolveZoomDrilldownState,
+  shouldClearDrilldownOnZoom,
 } from "@/lib/gis/geojsonHelpers";
 import {
   getGisStateConfig,
@@ -71,7 +71,20 @@ import type {
   GisTimelineBounds,
   GisTimelineBucket,
 } from "@/lib/gis/mapAggregation";
-import { formatMonthShort, MapTimelineControl } from "./MapTimelineControl";
+import {
+  formatTimelineDockLabel,
+  getMonthDateRange,
+  getNextPlaybackMonthIndex,
+  getPlaybackStartIndex,
+  HUD_HIDE_DELAY_MS,
+  HUD_INITIAL_REVEAL_MS,
+  PLAYBACK_STEP_DELAY_MS,
+  shouldPinBottomHud,
+  shouldPinTopHud,
+  TOP_EDGE_ZONE_PX,
+  BOTTOM_EDGE_ZONE_PX,
+} from "@/lib/gis/hudState";
+import { MapTimelineControl } from "./MapTimelineControl";
 
 let workerConfigured = false;
 let contourDemSource: InstanceType<typeof mlcontour.DemSource> | null = null;
@@ -206,17 +219,6 @@ function getMetricValue(
   return Number(node[metric] ?? 0);
 }
 
-function monthFirstDay(ym: string): string {
-  return `${ym}-01`;
-}
-
-function monthLastDay(ym: string): string {
-  const [y, m] = ym.split("-").map(Number);
-  if (!y || !m) return `${ym}-28`;
-  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
-  return `${y}-${String(m).padStart(2, "0")}-${String(last).padStart(2, "0")}`;
-}
-
 export interface GisAtlasCanvasProps {
   backHref: string;
   roleBadgeText: string;
@@ -225,7 +227,6 @@ export interface GisAtlasCanvasProps {
 
 export default function GisAtlasCanvas({
   backHref,
-  roleBadgeText,
   onScopeChange,
 }: GisAtlasCanvasProps) {
   const mapContainerRef = useRef<HTMLDivElement>(null);
@@ -234,14 +235,28 @@ export default function GisAtlasCanvas({
   const drillCacheRef = useRef<Map<string, StateDrilldownPayload>>(new Map());
   const drillAbortRef = useRef<AbortController | null>(null);
   const summaryAbortRef = useRef<AbortController | null>(null);
+  const summaryCacheRef = useRef<Map<string, SummaryResponse>>(new Map());
+  const programMonthsRef = useRef<string[]>([]);
+  const playbackCancelRef = useRef<number>(0);
+  const playbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const topHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bottomHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const topHudRef = useRef<HTMLDivElement>(null);
+  const topPillsRef = useRef<HTMLDivElement>(null);
+  const bottomDockRef = useRef<HTMLDivElement>(null);
   const hoveredIdRef = useRef<string | number | null>(null);
   const zoomDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncRunIdRef = useRef<number>(0);
+  const programmaticFlyRef = useRef<boolean>(false);
+  const programmaticFlyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastZoomBandRef = useRef<"national" | "hysteresis" | "district">("national");
   const lastNonSatelliteRef = useRef<TerrainModeId>("topo3d");
   const layersDrawerRef = useRef<HTMLDivElement>(null);
   const ladakhGeoRef = useRef<FeatureCollection | null>(null);
   const citiesGeoRef = useRef<FeatureCollection<Point> | null>(null);
 
   const [summary, setSummary] = useState<SummaryResponse | null>(null);
+  const [programMonths, setProgramMonths] = useState<string[]>([]);
   const [fromDate, setFromDate] = useState<string>("");
   const [toDate, setToDate] = useState<string>("");
   const [includeOutliers, setIncludeOutliers] = useState<boolean>(false);
@@ -257,7 +272,7 @@ export default function GisAtlasCanvas({
   const [showContours, setShowContours] = useState<boolean>(true);
   const [showLabels, setShowLabels] = useState<boolean>(true);
   const [vizMode, setVizMode] = useState<VizMode>("choropleth");
-  const [activeMetric, setActiveMetric] = useState<GisMetricId>("pendingFollowUp");
+  const [activeMetric, setActiveMetric] = useState<GisMetricId>("screened");
 
   const [selectedStateCode, setSelectedStateCode] = useState<string | null>(null);
   const [selectedDistrictKey, setSelectedDistrictKey] = useState<string | null>(null);
@@ -266,7 +281,6 @@ export default function GisAtlasCanvas({
   const [drilldownLoading, setDrilldownLoading] = useState<boolean>(false);
   const [currentZoom, setCurrentZoom] = useState<number>(INDIA_OVERVIEW_CAMERA.zoom);
 
-  const [searchQuery, setSearchQuery] = useState<string>("");
   const [controlsOpen, setControlsOpen] = useState<boolean>(false);
   const [timelineOpen, setTimelineOpen] = useState<boolean>(false);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -279,15 +293,21 @@ export default function GisAtlasCanvas({
     isDistrict: false,
   });
 
+  // Cinema Auto-Hide HUD states (brief reveal on mount, then edge-hover/focus triggered)
+  const [topVisible, setTopVisible] = useState<boolean>(true);
+  const [bottomVisible, setBottomVisible] = useState<boolean>(true);
+  const [topHovered, setTopHovered] = useState<boolean>(false);
+  const [bottomHovered, setBottomHovered] = useState<boolean>(false);
+  const [topZoneActive, setTopZoneActive] = useState<boolean>(false);
+  const [bottomZoneActive, setBottomZoneActive] = useState<boolean>(false);
+  const [focusWithinTop, setFocusWithinTop] = useState<boolean>(false);
+  const [focusWithinBottom, setFocusWithinBottom] = useState<boolean>(false);
+  const [topManualPin, setTopManualPin] = useState<boolean>(false);
+  const [bottomManualPin, setBottomManualPin] = useState<boolean>(false);
+
   const [tooltip, setTooltip] = useState<HoverTooltipState | null>(null);
-  const [cursorInfo, setCursorInfo] = useState<{
-    lng: number;
-    lat: number;
-    elevM: number | null;
-  } | null>(null);
 
   const metricCfg = useMemo(() => getGisMetricConfig(activeMetric), [activeMetric]);
-  const terrainCfg = useMemo(() => getTerrainMode(terrainMode), [terrainMode]);
   const isPm = summary?.role === "PM" || summary?.scope === "ALL";
   const nodes = useMemo(() => summary?.nodes || [], [summary]);
   const hotspots = useMemo(() => summary?.districtHotspots || [], [summary]);
@@ -343,48 +363,113 @@ export default function GisAtlasCanvas({
   }, [controlsOpen]);
 
   // Active timeline pill label
-  const activeTimelineLabel = useMemo(() => {
-    if (!fromDate && !toDate) return "All Program";
-    if (fromDate && toDate) {
-      const fYm = fromDate.slice(0, 7);
-      const tYm = toDate.slice(0, 7);
-      if (fYm === tYm && fromDate.endsWith("-01")) return formatMonthShort(fYm);
-      return `${formatMonthShort(fYm)} – ${formatMonthShort(tYm)}`;
+  const activeTimelineLabel = useMemo(
+    () =>
+      formatTimelineDockLabel({
+        from: fromDate,
+        to: toDate,
+        isPlaying,
+        playIndex: playIdx,
+        totalMonths: programMonths.length,
+      }),
+    [fromDate, isPlaying, playIdx, programMonths.length, toDate]
+  );
+
+  const stopPlayback = useCallback(() => {
+    playbackCancelRef.current += 1;
+    if (playbackTimerRef.current) {
+      clearTimeout(playbackTimerRef.current);
+      playbackTimerRef.current = null;
     }
-    if (fromDate) return `From ${formatMonthShort(fromDate.slice(0, 7))}`;
-    return `To ${formatMonthShort(toDate.slice(0, 7))}`;
-  }, [fromDate, toDate]);
+    setIsPlaying(false);
+  }, []);
 
-  // Time-lapse playback loop
+  // Cinema auto-hide timer controller (initial reveal ~2.5s, then 700ms after leaving edge zones)
+  const topPinned = shouldPinTopHud({
+    searchFocused: false,
+    searchHasResults: false,
+    topHovered,
+    topZoneActive,
+    focusWithinTop,
+    manualPin: topManualPin,
+  });
+  const bottomPinned = shouldPinBottomHud({
+    layersOpen: controlsOpen,
+    timelineOpen,
+    isPlaying,
+    bottomHovered,
+    bottomZoneActive,
+    focusWithinBottom,
+    manualPin: bottomManualPin,
+  });
+
   useEffect(() => {
-    if (!isPlaying || timelineBuckets.length < 2) return;
-    const timer = setInterval(() => {
-      setPlayIdx((prev) => {
-        const next = (prev + 1) % timelineBuckets.length;
-        const startBucket = playMode === "cumulative" ? timelineBuckets[0] : timelineBuckets[next];
-        const endBucket = timelineBuckets[next];
-        setFromDate(monthFirstDay(startBucket.month));
-        setToDate(monthLastDay(endBucket.month));
-        return next;
-      });
-    }, 1150);
-    return () => clearInterval(timer);
-  }, [isPlaying, playMode, timelineBuckets]);
+    const initialTimer = setTimeout(() => {
+      setTopVisible(false);
+      setBottomVisible(false);
+    }, HUD_INITIAL_REVEAL_MS);
 
-  const handleTogglePlay = useCallback(() => {
-    if (timelineBuckets.length < 2) return;
-    if (isPlaying) {
-      setIsPlaying(false);
+    const onMouseMove = (e: MouseEvent) => {
+      const vh = window.innerHeight || 800;
+      setTopZoneActive(e.clientY <= TOP_EDGE_ZONE_PX);
+      setBottomZoneActive(vh - e.clientY <= BOTTOM_EDGE_ZONE_PX);
+    };
+    const onMouseLeave = () => {
+      setTopZoneActive(false);
+      setBottomZoneActive(false);
+    };
+
+    window.addEventListener("mousemove", onMouseMove, { passive: true });
+    document.addEventListener("mouseleave", onMouseLeave);
+    return () => {
+      clearTimeout(initialTimer);
+      window.removeEventListener("mousemove", onMouseMove);
+      document.removeEventListener("mouseleave", onMouseLeave);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (topPinned) {
+      if (topHideTimerRef.current) {
+        clearTimeout(topHideTimerRef.current);
+        topHideTimerRef.current = null;
+      }
+      setTopVisible(true);
       return;
     }
-    const startIdx = playIdx >= timelineBuckets.length - 1 ? 0 : playIdx;
-    setPlayIdx(startIdx);
-    const startB = playMode === "cumulative" ? timelineBuckets[0] : timelineBuckets[startIdx];
-    const endB = timelineBuckets[startIdx];
-    setFromDate(monthFirstDay(startB.month));
-    setToDate(monthLastDay(endB.month));
-    setIsPlaying(true);
-  }, [isPlaying, playIdx, playMode, timelineBuckets]);
+    if (topHideTimerRef.current) clearTimeout(topHideTimerRef.current);
+    topHideTimerRef.current = setTimeout(() => {
+      setTopVisible(false);
+    }, HUD_HIDE_DELAY_MS);
+    return () => {
+      if (topHideTimerRef.current) clearTimeout(topHideTimerRef.current);
+    };
+  }, [topPinned]);
+
+  useEffect(() => {
+    if (bottomPinned) {
+      if (bottomHideTimerRef.current) {
+        clearTimeout(bottomHideTimerRef.current);
+        bottomHideTimerRef.current = null;
+      }
+      setBottomVisible(true);
+      return;
+    }
+    if (bottomHideTimerRef.current) clearTimeout(bottomHideTimerRef.current);
+    bottomHideTimerRef.current = setTimeout(() => {
+      setBottomVisible(false);
+    }, HUD_HIDE_DELAY_MS);
+    return () => {
+      if (bottomHideTimerRef.current) clearTimeout(bottomHideTimerRef.current);
+    };
+  }, [bottomPinned]);
+
+  // Clear caches when outlier toggle changes so month list & cache stay strictly accurate
+  useEffect(() => {
+    summaryCacheRef.current.clear();
+    drillCacheRef.current.clear();
+    stopPlayback();
+  }, [includeOutliers, stopPlayback]);
 
   const handleTerrainSelect = useCallback((mode: TerrainModeId) => {
     if (mode !== "satellite3d") {
@@ -411,9 +496,24 @@ export default function GisAtlasCanvas({
     return s ? `?${s}` : "";
   }, []);
 
-  // Fetch authorized summary
+  // Fetch authorized summary (with per-range client cache for instant playback replays)
   const fetchSummary = useCallback(
-    async (f: string, t: string, incOut: boolean) => {
+    async (f: string, t: string, incOut: boolean): Promise<SummaryResponse | null> => {
+      const cacheKey = `${f}|${t}|${incOut ? "1" : "0"}`;
+      const cached = summaryCacheRef.current.get(cacheKey);
+      if (cached) {
+        setSummary(cached);
+        if (cached.availableMonths.length > 0 && !f && !t) {
+          programMonthsRef.current = cached.availableMonths;
+          setProgramMonths(cached.availableMonths);
+        } else if (cached.availableMonths.length > programMonthsRef.current.length) {
+          programMonthsRef.current = cached.availableMonths;
+          setProgramMonths(cached.availableMonths);
+        }
+        setLoading(false);
+        return cached;
+      }
+
       if (summaryAbortRef.current) summaryAbortRef.current.abort();
       const ctrl = new AbortController();
       summaryAbortRef.current = ctrl;
@@ -430,7 +530,12 @@ export default function GisAtlasCanvas({
           throw new Error(body.error || `Failed to load GIS summary (${res.status})`);
         }
         const data = (await res.json()) as SummaryResponse;
+        summaryCacheRef.current.set(cacheKey, data);
         setSummary(data);
+        if (data.availableMonths.length > 0 && (!f && !t || data.availableMonths.length >= programMonthsRef.current.length)) {
+          programMonthsRef.current = data.availableMonths;
+          setProgramMonths(data.availableMonths);
+        }
         if (onScopeChange) {
           onScopeChange(
             data.scope === "ALL"
@@ -438,9 +543,11 @@ export default function GisAtlasCanvas({
               : data.nodes.map((n) => n.name).join(", ") || "Assigned Scope"
           );
         }
+        return data;
       } catch (err) {
-        if ((err as { name?: string })?.name === "AbortError") return;
+        if ((err as { name?: string })?.name === "AbortError") return null;
         setErrorMsg(err instanceof Error ? err.message : "Failed to load GIS summary");
+        return null;
       } finally {
         setLoading(false);
       }
@@ -450,8 +557,76 @@ export default function GisAtlasCanvas({
   );
 
   useEffect(() => {
+    // Playback effect drives fetchSummary sequentially; avoid duplicate racing fetch
+    if (isPlaying) return;
     void fetchSummary(fromDate, toDate, includeOutliers);
-  }, [fetchSummary, fromDate, includeOutliers, toDate]);
+  }, [fetchSummary, fromDate, includeOutliers, isPlaying, toDate]);
+
+  // Sequential month-wise playback runner (waits for fetch + 1400ms render settle per month)
+  const playModeRef = useRef(playMode);
+  useEffect(() => {
+    playModeRef.current = playMode;
+  }, [playMode]);
+
+  const handleTogglePlay = useCallback(() => {
+    const months = programMonthsRef.current;
+    if (months.length < 2) return;
+    if (isPlaying) {
+      stopPlayback();
+      return;
+    }
+
+    const startIdx = getPlaybackStartIndex(playIdx, months.length);
+    const token = playbackCancelRef.current + 1;
+    playbackCancelRef.current = token;
+    setIsPlaying(true);
+
+    const runStep = async (idx: number) => {
+      if (playbackCancelRef.current !== token) return;
+      const ym = months[idx];
+      const startYm = playModeRef.current === "cumulative" ? months[0] : ym;
+      const { from: nextFrom } = getMonthDateRange(startYm);
+      const { to: nextTo } = getMonthDateRange(ym);
+
+      setPlayIdx(idx);
+      setFromDate(nextFrom);
+      setToDate(nextTo);
+
+      const tasks: Array<Promise<unknown>> = [
+        fetchSummary(nextFrom, nextTo, outliersRef.current),
+      ];
+      if (selectedStateRef.current) {
+        tasks.push(
+          fetchStateDrilldownRef.current(
+            selectedStateRef.current,
+            nextFrom,
+            nextTo,
+            outliersRef.current
+          )
+        );
+      }
+      await Promise.allSettled(tasks);
+      if (playbackCancelRef.current !== token) return;
+
+      const { nextIdx, done } = getNextPlaybackMonthIndex(idx, months.length, false);
+      playbackTimerRef.current = setTimeout(() => {
+        if (playbackCancelRef.current !== token) return;
+        if (done) {
+          playbackCancelRef.current += 1;
+          setIsPlaying(false);
+          return;
+        }
+        void runStep(nextIdx);
+      }, PLAYBACK_STEP_DELAY_MS);
+    };
+
+    void runStep(startIdx);
+  }, [fetchSummary, isPlaying, playIdx, stopPlayback]);
+
+  // Ref bridge so handleTogglePlay can trigger active drilldown without circular deps
+  const fetchStateDrilldownRef = useRef<
+    (code: string, f: string, t: string, incOut: boolean) => Promise<void>
+  >(async () => {});
 
   // Fetch single-state district drilldown with client-side cache + AbortController
   const fetchStateDrilldown = useCallback(
@@ -497,6 +672,10 @@ export default function GisAtlasCanvas({
     },
     [buildRangeQs]
   );
+
+  useEffect(() => {
+    fetchStateDrilldownRef.current = fetchStateDrilldown;
+  }, [fetchStateDrilldown]);
 
   // Load state TopoJSON from local /geojson/** (cached in memory)
   const loadStateGeoJson = useCallback(async (code: string): Promise<FeatureCollection> => {
@@ -567,6 +746,11 @@ export default function GisAtlasCanvas({
       setDrawerOpen(true);
       void fetchStateDrilldown(cfg.code, fromRef.current, toRef.current, outliersRef.current);
       if (map) {
+        programmaticFlyRef.current = true;
+        if (programmaticFlyTimerRef.current) clearTimeout(programmaticFlyTimerRef.current);
+        programmaticFlyTimerRef.current = setTimeout(() => {
+          programmaticFlyRef.current = false;
+        }, 1250);
         map.fitBounds(
           [
             [cfg.bbox[0], cfg.bbox[1]],
@@ -584,7 +768,8 @@ export default function GisAtlasCanvas({
     [fetchStateDrilldown]
   );
 
-  // Semantic zoom handler (debounced 180ms): auto-detects authorized state under viewport center
+  // Semantic zoom handler: auto-detects authorized state under viewport center
+  // and GUARANTEES zoom-out reset (< 5.6) clears both zoom-drilled and clicked selectedState for PM.
   const handleViewportZoomCheck = useCallback(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -593,6 +778,27 @@ export default function GisAtlasCanvas({
     const center = map.getCenter();
     const authNodes = nodesRef.current;
     if (authNodes.length === 0) return;
+
+    // Guaranteed manual zoom-out reset back to national state view for PM
+    if (
+      shouldClearDrilldownOnZoom({
+        zoom: z,
+        isProgrammaticFly: programmaticFlyRef.current,
+        isPm: isPmRef.current,
+      })
+    ) {
+      if (selectedStateRef.current !== null) {
+        selectedStateRef.current = null;
+        setSelectedStateCode(null);
+        setSelectedDistrictKey(null);
+        setDrilldown(null);
+        setDrawerOpen(false);
+      }
+      return;
+    }
+
+    // Do not hijack state selection mid-flight during programmatic click/search flyTo
+    if (programmaticFlyRef.current) return;
 
     // Precise point-in-polygon check against already-cached TopoJSONs
     let preciseMatch: string | null = null;
@@ -618,6 +824,7 @@ export default function GisAtlasCanvas({
     });
 
     if (nextCode !== selectedStateRef.current) {
+      selectedStateRef.current = nextCode;
       setSelectedStateCode(nextCode);
       setSelectedDistrictKey(null);
       if (nextCode) {
@@ -669,8 +876,22 @@ export default function GisAtlasCanvas({
     const map = mapRef.current;
     if (!map || !map.isStyleLoaded()) return;
 
+    const runId = ++syncRunIdRef.current;
     const cfg = getTerrainMode(terrainMode);
+
+    // Zero-latency synchronous toggle when exiting drill-down back to state overall
+    if (!selectedStateCode) {
+      if (map.getLayer("hhxr-district-label-layer")) {
+        map.setLayoutProperty("hhxr-district-label-layer", "visibility", "none");
+      }
+      const dlSrc = map.getSource("hhxr-district-labels") as GeoJSONSource | undefined;
+      if (dlSrc) {
+        dlSrc.setData({ type: "FeatureCollection", features: [] });
+      }
+    }
+
     await ensureContextGeoJson();
+    if (syncRunIdRef.current !== runId || !map.isStyleLoaded()) return;
 
     // 1. Sky, Atmosphere & Lighting
     try {
@@ -868,15 +1089,22 @@ export default function GisAtlasCanvas({
 
     for (const node of nodes) {
       const fc = await loadStateGeoJson(node.code);
-      const isDrilled =
-        selectedStateCode === node.code && drilldown?.state.code === node.code;
+      if (syncRunIdRef.current !== runId) return;
+      const isDrilled = selectedStateCode === node.code;
 
-      if (isDrilled && drilldown) {
+      // Instant optimistic hydration from summary.districtHotspots while /api/v1/map/state/[code] loads
+      const activeDistrictRows = isDrilled
+        ? drilldown?.state.code === node.code && drilldown.districts.length > 0
+          ? drilldown.districts
+          : hotspotsToDistrictMetricNodes(hotspots, node.code)
+        : [];
+
+      if (isDrilled && activeDistrictRows.length > 0) {
         const hydrated = hydrateStateDistrictFeatures({
           fc,
           stateCode: node.code,
           stateName: node.name,
-          districts: drilldown.districts,
+          districts: activeDistrictRows,
           metricId: activeMetric,
           dark: cfg.dark,
           idOffset: nextId,
@@ -1154,8 +1382,9 @@ export default function GisAtlasCanvas({
             ["linear"],
             ["zoom"],
             4, 0.92,
-            7, 0.88,
-            9, 0.08,
+            6.2, 0.85,
+            7.6, 0.14,
+            9, 0.06,
           ],
           "heatmap-color": heatmapColorExpr,
         },
@@ -1168,12 +1397,13 @@ export default function GisAtlasCanvas({
       );
     }
 
-    // Glowing proportional district hotspot circles fading in as heatmap cross-fades (z=7 -> z=9)
+    // Glowing proportional district hotspot circles: strictly hidden below z=6.0 so national heatmap stays clean
     if (!map.getLayer("hhxr-hotspot-circles")) {
       map.addLayer({
         id: "hhxr-hotspot-circles",
         type: "circle",
         source: "hhxr-hotspots",
+        minzoom: DISTRICT_DRILLDOWN_ENTER_ZOOM,
         layout: { visibility: vizMode === "heatmap" ? "visible" : "none" },
         paint: {
           "circle-radius": ["get", "radius"],
@@ -1193,16 +1423,17 @@ export default function GisAtlasCanvas({
             "interpolate",
             ["linear"],
             ["zoom"],
-            4, 0.35,
-            6.8, 0.55,
-            8.5, 0.92,
+            DISTRICT_DRILLDOWN_ENTER_ZOOM, 0,
+            6.1, 0,
+            7.0, 0.9,
           ],
           "circle-stroke-opacity": [
             "interpolate",
             ["linear"],
             ["zoom"],
-            4, 0.25,
-            7, 0.85,
+            DISTRICT_DRILLDOWN_ENTER_ZOOM, 0,
+            6.1, 0,
+            7.0, 0.9,
           ],
         },
       });
@@ -1214,15 +1445,16 @@ export default function GisAtlasCanvas({
       );
     }
 
-    // National State Labels (visible when !drilled & z < 6.0)
+    // National State Labels (visible when !drilled & z < 5.8)
+    const showStateLabelsNow = showLabels && !selectedStateCode;
     if (!map.getLayer("hhxr-state-label-layer")) {
       map.addLayer({
         id: "hhxr-state-label-layer",
         type: "symbol",
         source: "hhxr-state-labels",
-        maxzoom: 6.2,
+        maxzoom: 6.0,
         layout: {
-          visibility: showLabels ? "visible" : "none",
+          visibility: showStateLabelsNow ? "visible" : "none",
           "text-field": ["get", "label"],
           "text-size": 11.5,
           "text-font": ["Open Sans Bold", "Arial Unicode MS Bold"],
@@ -1236,25 +1468,27 @@ export default function GisAtlasCanvas({
             "interpolate",
             ["linear"],
             ["zoom"],
-            5.5, 1,
-            6.05, 0,
+            5.35, 1,
+            5.8, 0,
           ],
         },
       });
     } else {
-      map.setLayoutProperty("hhxr-state-label-layer", "visibility", showLabels ? "visible" : "none");
+      map.setLayoutProperty("hhxr-state-label-layer", "visibility", showStateLabelsNow ? "visible" : "none");
       map.setPaintProperty("hhxr-state-label-layer", "text-color", cfg.stateLabelColor);
       map.setPaintProperty("hhxr-state-label-layer", "text-halo-color", cfg.stateLabelHalo);
     }
 
-    // District Labels (fade in cleanly on drilldown / z >= 6.0, collision-avoided)
+    // District Labels (strictly hidden below z=5.5 or when no state is drilled)
+    const showDistrictLabelsNow = showLabels && Boolean(selectedStateCode);
     if (!map.getLayer("hhxr-district-label-layer")) {
       map.addLayer({
         id: "hhxr-district-label-layer",
         type: "symbol",
         source: "hhxr-district-labels",
+        minzoom: DISTRICT_DRILLDOWN_EXIT_ZOOM,
         layout: {
-          visibility: showLabels ? "visible" : "none",
+          visibility: showDistrictLabelsNow ? "visible" : "none",
           "text-field": ["get", "label"],
           "text-size": 10.5,
           "text-font": ["Open Sans Bold", "Arial Unicode MS Bold"],
@@ -1274,7 +1508,11 @@ export default function GisAtlasCanvas({
         },
       });
     } else {
-      map.setLayoutProperty("hhxr-district-label-layer", "visibility", showLabels ? "visible" : "none");
+      map.setLayoutProperty(
+        "hhxr-district-label-layer",
+        "visibility",
+        showDistrictLabelsNow ? "visible" : "none"
+      );
       map.setPaintProperty("hhxr-district-label-layer", "text-color", cfg.stateLabelColor);
       map.setPaintProperty("hhxr-district-label-layer", "text-halo-color", cfg.stateLabelHalo);
     }
@@ -1334,8 +1572,6 @@ export default function GisAtlasCanvas({
       attributionControl: { compact: true },
     });
 
-    map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "bottom-right");
-
     map.on("style.load", () => {
       setStyleRevision((r) => r + 1);
     });
@@ -1350,19 +1586,6 @@ export default function GisAtlasCanvas({
         setTerrainMode((prev) => (prev === "offline" ? prev : "offline"));
         setDemSourceStatus("offline");
       }
-    });
-
-    map.on("mousemove", (ev: MapMouseEvent) => {
-      let elev: number | null = null;
-      try {
-        const val = map.queryTerrainElevation(ev.lngLat);
-        if (typeof val === "number" && Number.isFinite(val)) {
-          elev = Math.round(val);
-        }
-      } catch {
-        elev = null;
-      }
-      setCursorInfo({ lng: ev.lngLat.lng, lat: ev.lngLat.lat, elevM: elev });
     });
 
     const clearHover = () => {
@@ -1478,13 +1701,38 @@ export default function GisAtlasCanvas({
       if (zoomDebounceRef.current) clearTimeout(zoomDebounceRef.current);
       zoomDebounceRef.current = setTimeout(() => {
         handleViewportZoomCheck();
-      }, 180);
+      }, 120);
     };
-    map.on("moveend", scheduleZoomCheck);
+    map.on("zoom", () => {
+      const z = map.getZoom();
+      const band =
+        z >= DISTRICT_DRILLDOWN_ENTER_ZOOM
+          ? "district"
+          : z < DISTRICT_DRILLDOWN_EXIT_ZOOM
+          ? "national"
+          : "hysteresis";
+      if (band !== lastZoomBandRef.current) {
+        lastZoomBandRef.current = band;
+        handleViewportZoomCheck();
+      }
+    });
+    map.on("moveend", () => {
+      if (programmaticFlyTimerRef.current) {
+        clearTimeout(programmaticFlyTimerRef.current);
+        programmaticFlyTimerRef.current = null;
+      }
+      programmaticFlyRef.current = false;
+      scheduleZoomCheck();
+    });
     map.on("zoomend", scheduleZoomCheck);
 
     mapRef.current = map;
     return () => {
+      playbackCancelRef.current += 1;
+      if (playbackTimerRef.current) clearTimeout(playbackTimerRef.current);
+      if (topHideTimerRef.current) clearTimeout(topHideTimerRef.current);
+      if (bottomHideTimerRef.current) clearTimeout(bottomHideTimerRef.current);
+      if (programmaticFlyTimerRef.current) clearTimeout(programmaticFlyTimerRef.current);
       if (zoomDebounceRef.current) clearTimeout(zoomDebounceRef.current);
       if (drillAbortRef.current) drillAbortRef.current.abort();
       if (summaryAbortRef.current) summaryAbortRef.current.abort();
@@ -1512,61 +1760,13 @@ export default function GisAtlasCanvas({
     void syncLayers();
   }, [syncLayers, styleRevision]);
 
-  // PNG Snapshot Export
-  const handleExportPng = useCallback(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    try {
-      const src = map.getCanvas();
-      const out = document.createElement("canvas");
-      out.width = src.width;
-      out.height = src.height;
-      const ctx = out.getContext("2d");
-      if (!ctx) return;
-      ctx.drawImage(src, 0, 0);
-
-      const pad = 20;
-      const barH = 64;
-      ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
-      ctx.fillRect(pad, out.height - barH - pad, Math.min(640, out.width - pad * 2), barH);
-      ctx.strokeStyle = "#FFFFFF";
-      ctx.lineWidth = 2;
-      ctx.strokeRect(pad, out.height - barH - pad, Math.min(640, out.width - pad * 2), barH);
-
-      ctx.fillStyle = "#FFFFFF";
-      ctx.font = "bold 20px Inter, sans-serif";
-      const scopeTxt =
-        selectedStateCode && drilldown
-          ? `${drilldown.state.name} (${drilldown.state.code})`
-          : isPm
-          ? "All 8 HHXR States"
-          : nodes.map((n) => n.name).join(", ");
-      ctx.fillText(
-        `SAMADHAAN HHXR · 3D GIS Atlas — ${metricCfg.label}`,
-        pad + 16,
-        out.height - barH - pad + 26
-      );
-      ctx.font = "13px Inter, sans-serif";
-      ctx.fillStyle = "#CBD5E1";
-      ctx.fillText(
-        `Scope: ${scopeTxt}  |  Terrain: ${terrainCfg.label}  |  ${activeTimelineLabel}`,
-        pad + 16,
-        out.height - barH - pad + 48
-      );
-
-      const link = document.createElement("a");
-      link.download = `hhxr-3d-gis-${(selectedStateCode || "india").toLowerCase()}-${activeMetric}.png`;
-      link.href = out.toDataURL("image/png");
-      link.click();
-    } catch {
-      // ignore tainted canvas errors
-    }
-  }, [activeMetric, activeTimelineLabel, drilldown, isPm, metricCfg.label, nodes, selectedStateCode, terrainCfg.label]);
-
   const handleResetCamera = useCallback(() => {
     const map = mapRef.current;
     if (!map) return;
     if (isPm) {
+      programmaticFlyRef.current = false;
+      if (programmaticFlyTimerRef.current) clearTimeout(programmaticFlyTimerRef.current);
+      selectedStateRef.current = null;
       setSelectedStateCode(null);
       setSelectedDistrictKey(null);
       setDrawerOpen(false);
@@ -1583,37 +1783,6 @@ export default function GisAtlasCanvas({
     }
   }, [flyToState, isPm, nodes]);
 
-  // Quick search across authorized states & active drilldown districts + hotspots
-  const searchResults = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return [];
-    const out: Array<{ label: string; sub: string; stateCode: string; districtKey?: string }> = [];
-    for (const n of nodes) {
-      if (n.name.toLowerCase().includes(q) || n.code.toLowerCase().includes(q)) {
-        out.push({
-          label: n.name,
-          sub: `${n.code} · ${formatGisMetricValue(getMetricValue(n, activeMetric), metricCfg)}`,
-          stateCode: n.code,
-        });
-      }
-    }
-    const distSeen = new Set<string>();
-    for (const h of hotspots) {
-      if (h.districtName.toLowerCase().includes(q)) {
-        const k = `${h.stateCode}:${h.districtKey}`;
-        if (distSeen.has(k)) continue;
-        distSeen.add(k);
-        out.push({
-          label: h.districtName,
-          sub: `${h.stateCode} District · ${formatGisMetricValue(getMetricValue(h, activeMetric), metricCfg)}`,
-          stateCode: h.stateCode,
-          districtKey: h.districtKey,
-        });
-      }
-    }
-    return out.slice(0, 8);
-  }, [activeMetric, hotspots, metricCfg, nodes, searchQuery]);
-
   const activeNode = useMemo(() => {
     if (!selectedStateCode) return null;
     return nodes.find((n) => n.code === selectedStateCode) || null;
@@ -1628,110 +1797,120 @@ export default function GisAtlasCanvas({
   const isHeatmap = vizMode === "heatmap";
 
   return (
-    <div className="relative w-full h-[100dvh] overflow-hidden bg-[#E2E8F0] [&_.maplibregl-ctrl-bottom-right]:!bottom-2 [&_.maplibregl-ctrl-bottom-right]:!right-2 [&_.maplibregl-ctrl-attrib]:!text-[9.5px]">
+    <div className="relative w-full h-[100dvh] overflow-hidden bg-[#E2E8F0] [&_.maplibregl-ctrl-bottom-right]:!bottom-3 [&_.maplibregl-ctrl-bottom-right]:!right-[230px] [&_.maplibregl-ctrl-attrib]:!text-[9.5px]">
       {/* Full-Bleed MapLibre GL JS v6 Canvas */}
       <div ref={mapContainerRef} className="w-full h-full" />
 
-      {/* 1. TOP-LEFT HUD: Back to Dashboard + Role Chip + Search + Reset + PNG */}
-      <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-1.5 max-w-[calc(100vw-24px)] lg:max-w-[54vw]">
-        <Link
-          href={backHref}
-          data-testid="map-back-dashboard-btn"
-          className="inline-flex items-center gap-1.5 h-9 px-3 bg-white/95 border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#0F172A] text-[11.5px] font-extrabold text-[#0F172A] hover:bg-[#F1F5F9] transition-colors shrink-0"
+      {/* Subtle Top Edge Grip (shown when Top HUD is auto-hidden) */}
+      {!topVisible && (
+        <button
+          type="button"
+          onClick={() => {
+            setTopManualPin((p) => !p);
+            setTopVisible(true);
+          }}
+          aria-label="Show top map controls"
+          className="absolute top-1.5 left-1/2 -translate-x-1/2 z-30 w-9 h-[5px] rounded-full bg-[#0F172A]/45 hover:bg-[#0F172A]/80 border border-white/50 transition-opacity cursor-pointer"
+        />
+      )}
+
+      {/* 1. TOP HUD WRAPPER (Cinema Auto-Hide: Top-Left controls + Single-Row Top-Right Cascade Pills) */}
+      <div
+        ref={topHudRef}
+        onMouseEnter={() => setTopHovered(true)}
+        onMouseLeave={() => setTopHovered(false)}
+        onFocusCapture={() => setFocusWithinTop(true)}
+        onBlurCapture={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setFocusWithinTop(false);
+          }
+        }}
+        className={`absolute top-0 left-0 right-0 z-20 px-3 pt-3 flex items-center justify-between gap-2 transition-[transform,opacity] duration-[220ms] ease-out motion-reduce:transition-opacity motion-reduce:transform-none ${
+          topVisible
+            ? "translate-y-0 opacity-100 pointer-events-none"
+            : "-translate-y-full opacity-0 pointer-events-none"
+        }`}
+      >
+        {/* Top-Left: Clean Back to Dashboard button only */}
+        <div
+          className={`flex items-center gap-1.5 min-w-0 shrink-0 ${
+            topVisible ? "pointer-events-auto" : "pointer-events-none"
+          }`}
         >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Dashboard</span>
-        </Link>
-
-        <span className="hidden sm:inline-flex items-center h-9 px-2.5 bg-[#0F172A] text-white border-[1.5px] border-[#0F172A] rounded-[2px] text-[10.5px] font-extrabold uppercase tracking-[0.06em] shrink-0">
-          {roleBadgeText}
-        </span>
-
-        {/* Search */}
-        <div className="relative w-44 sm:w-52">
-          <Search className="w-3.5 h-3.5 text-slate-600 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={isPm ? "Search state / district…" : "Search district…"}
-            aria-label="Search authorized state or district"
-            className="w-full h-9 pl-8 pr-2.5 bg-white/95 border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#0F172A] text-[11.5px] font-semibold text-[#0F172A] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500"
-          />
-          {searchResults.length > 0 && (
-            <div className="absolute left-0 right-0 top-full mt-1 bg-white border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[3px_3px_0_#0F172A] z-40 overflow-hidden">
-              {searchResults.map((res, idx) => (
-                <button
-                  key={`${res.stateCode}-${res.label}-${idx}`}
-                  type="button"
-                  onClick={() => {
-                    flyToState(res.stateCode, res.districtKey || null);
-                    setSearchQuery("");
-                  }}
-                  className="w-full px-3 py-2 text-left hover:bg-[#F1F5F9] flex items-center justify-between gap-2 text-[11.5px] cursor-pointer border-b last:border-b-0 border-slate-200"
-                >
-                  <span className="font-bold text-[#0F172A] truncate">{res.label}</span>
-                  <span className="text-[10px] font-mono text-slate-600 shrink-0">{res.sub}</span>
-                </button>
-              ))}
-            </div>
-          )}
+          <Link
+            href={backHref}
+            data-testid="map-back-dashboard-btn"
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 bg-white/95 border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#0F172A] text-[11px] font-extrabold text-[#0F172A] hover:bg-[#F1F5F9] transition-colors shrink-0 whitespace-nowrap"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Dashboard</span>
+          </Link>
         </div>
 
-        <button
-          type="button"
-          onClick={handleResetCamera}
-          title={isPm ? "Reset to India Overview" : "Center on State"}
-          className="inline-flex items-center gap-1 h-9 px-2.5 bg-white/95 border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#0F172A] text-[11.5px] font-bold text-[#0F172A] hover:bg-[#F1F5F9] cursor-pointer shrink-0"
+        {/* Top-Right: Single-Row 6 Cascade Metric Pills (exact clinical order: Screened, Suspect %, Diagnosed, Pending, TB Link %, ART Link %) */}
+        <div
+          ref={topPillsRef}
+          role="group"
+          aria-label="Cascade metric lens"
+          className={`flex flex-nowrap items-center justify-end gap-1 overflow-x-auto max-w-full scrollbar-none ${
+            topVisible ? "pointer-events-auto" : "pointer-events-none"
+          }`}
         >
-          <Compass className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">{isPm ? "India" : "Center"}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={handleExportPng}
-          title="Export PNG snapshot"
-          aria-label="Export PNG snapshot"
-          className="inline-flex items-center gap-1 h-9 px-2.5 bg-white/95 border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#0F172A] text-[11.5px] font-bold text-[#0F172A] hover:bg-[#F1F5F9] cursor-pointer shrink-0"
-        >
-          <Camera className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">PNG</span>
-        </button>
+          {GIS_METRICS.map((m) => {
+            const active = m.id === activeMetric;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setActiveMetric(m.id)}
+                className={`h-8 px-2.5 py-1.5 rounded-[2px] border-[1.5px] border-[#0F172A] text-[11px] font-bold tracking-[0.01em] transition-colors cursor-pointer shrink-0 whitespace-nowrap leading-none ${
+                  active
+                    ? "bg-[#0F172A] text-white shadow-none"
+                    : "bg-white/95 text-[#0F172A] shadow-[1.5px_1.5px_0_#0F172A] hover:bg-[#F1F5F9]"
+                }`}
+              >
+                <span
+                  className="inline-block w-2 h-2 rounded-[1px] mr-1 align-middle"
+                  style={{ backgroundColor: m.accentHex }}
+                />
+                {m.shortLabel}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* 2. TOP-RIGHT HUD: 6 Cascade Metric Pills */}
+      {/* Subtle Bottom Edge Grip (shown when Bottom HUD is auto-hidden) */}
+      {!bottomVisible && (
+        <button
+          type="button"
+          onClick={() => {
+            setBottomManualPin((p) => !p);
+            setBottomVisible(true);
+          }}
+          aria-label="Show bottom map controls"
+          className="absolute bottom-1.5 left-1/2 -translate-x-1/2 z-30 w-9 h-[5px] rounded-full bg-[#0F172A]/45 hover:bg-[#0F172A]/80 border border-white/50 transition-opacity cursor-pointer"
+        />
+      )}
+
+      {/* 3. BOTTOM-LEFT: Vertical TERRAIN & LAYERS Drawer (Cinema Auto-Hide) */}
       <div
-        role="group"
-        aria-label="Cascade metric lens"
-        className="hidden sm:flex flex-wrap justify-end items-center gap-1.5 absolute top-3 right-3 z-20 max-w-[44vw]"
+        ref={layersDrawerRef}
+        onMouseEnter={() => setBottomHovered(true)}
+        onMouseLeave={() => setBottomHovered(false)}
+        onFocusCapture={() => setFocusWithinBottom(true)}
+        onBlurCapture={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setFocusWithinBottom(false);
+          }
+        }}
+        className={`absolute bottom-3 left-3 z-30 flex flex-col items-start transition-[transform,opacity] duration-[220ms] ease-out motion-reduce:transition-opacity motion-reduce:transform-none ${
+          bottomVisible
+            ? "translate-y-0 opacity-100 pointer-events-auto"
+            : "translate-y-full opacity-0 pointer-events-none"
+        }`}
       >
-        {GIS_METRICS.map((m) => {
-          const active = m.id === activeMetric;
-          return (
-            <button
-              key={m.id}
-              type="button"
-              aria-pressed={active}
-              onClick={() => setActiveMetric(m.id)}
-              className={`h-8 px-2.5 rounded-[2px] border-[1.5px] border-[#0F172A] text-[11px] font-bold tracking-[0.01em] transition-colors cursor-pointer shrink-0 ${
-                active
-                  ? "bg-[#0F172A] text-white shadow-none"
-                  : "bg-white/95 text-[#0F172A] shadow-[1.5px_1.5px_0_#0F172A] hover:bg-[#F1F5F9]"
-              }`}
-            >
-              <span
-                className="inline-block w-2 h-2 rounded-[1px] mr-1.5 align-middle"
-                style={{ backgroundColor: m.accentHex }}
-              />
-              {m.shortLabel}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* 3. BOTTOM-LEFT: Vertical TERRAIN & LAYERS Drawer */}
-      <div ref={layersDrawerRef} className="absolute bottom-3 left-3 z-30 flex flex-col items-start">
         {controlsOpen && (
           <div
             role="dialog"
@@ -1865,20 +2044,45 @@ export default function GisAtlasCanvas({
         <button
           type="button"
           aria-expanded={controlsOpen}
+          aria-label="Terrain and Layers"
+          title="Terrain & Layers"
           onClick={() => setControlsOpen((o) => !o)}
-          className={`inline-flex items-center gap-1.5 h-9 px-3 border-[1.5px] border-[#0F172A] rounded-[2px] text-[11px] font-extrabold uppercase tracking-[0.06em] cursor-pointer transition-colors ${
+          className={`group inline-flex items-center h-9 px-2.5 border-[1.5px] border-[#0F172A] rounded-[2px] text-[11px] font-extrabold uppercase tracking-[0.06em] cursor-pointer overflow-hidden transition-colors motion-reduce:transition-none ${
             controlsOpen
               ? "bg-[#0F172A] text-white shadow-none"
               : "bg-white/95 text-[#0F172A] shadow-[2px_2px_0_#0F172A] hover:bg-[#F1F5F9]"
           }`}
         >
-          <Layers className="w-3.5 h-3.5" />
-          <span>Terrain &amp; Layers</span>
+          <Layers className="w-4 h-4 shrink-0" />
+          <span
+            className={`inline-block whitespace-nowrap overflow-hidden transition-[max-width,opacity,transform,padding] duration-[240ms] ease-out motion-reduce:transition-none motion-reduce:transform-none ${
+              controlsOpen
+                ? "max-w-[160px] opacity-100 translate-x-0 pl-2"
+                : "max-w-0 opacity-0 -translate-x-1 pl-0 group-hover:max-w-[160px] group-hover:opacity-100 group-hover:translate-x-0 group-hover:pl-2 group-focus-visible:max-w-[160px] group-focus-visible:opacity-100 group-focus-visible:translate-x-0 group-focus-visible:pl-2"
+            }`}
+          >
+            Terrain &amp; Layers
+          </span>
         </button>
       </div>
 
-      {/* 4. BOTTOM-CENTER: Floating Command Dock */}
-      <div className="hidden md:flex items-center gap-1.5 absolute bottom-3 left-1/2 -translate-x-1/2 z-30 bg-white/95 backdrop-blur-md border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[3px_3px_0_#0F172A] p-1">
+      {/* 4. BOTTOM-CENTER: Floating Command Dock (Cinema Auto-Hide) */}
+      <div
+        ref={bottomDockRef}
+        onMouseEnter={() => setBottomHovered(true)}
+        onMouseLeave={() => setBottomHovered(false)}
+        onFocusCapture={() => setFocusWithinBottom(true)}
+        onBlurCapture={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setFocusWithinBottom(false);
+          }
+        }}
+        className={`hidden md:flex items-center gap-1.5 absolute bottom-3 left-1/2 -translate-x-1/2 z-30 bg-white/95 backdrop-blur-md border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[3px_3px_0_#0F172A] p-1 transition-[transform,opacity] duration-[220ms] ease-out motion-reduce:transition-opacity motion-reduce:transform-none ${
+          bottomVisible
+            ? "translate-y-0 opacity-100 pointer-events-auto"
+            : "translate-y-full opacity-0 pointer-events-none"
+        }`}
+      >
         {/* Render Mode Segmented Control */}
         <div className="inline-flex rounded-[2px] border border-[#0F172A] overflow-hidden divide-x divide-[#0F172A]">
           {(["choropleth", "pillars", "heatmap"] as const).map((vm) => (
@@ -1913,7 +2117,7 @@ export default function GisAtlasCanvas({
           <span>Satellite</span>
         </button>
 
-        {/* Strategic Mini Timeline Trigger Pill + Quick Play */}
+        {/* Strategic Mini Timeline Trigger Pill + Quick Month-Wise Play */}
         <div
           data-timeline-trigger="true"
           className="inline-flex items-center rounded-[2px] border border-[#0F172A] overflow-hidden divide-x divide-[#0F172A]"
@@ -1922,8 +2126,8 @@ export default function GisAtlasCanvas({
             type="button"
             aria-expanded={timelineOpen}
             onClick={() => setTimelineOpen((o) => !o)}
-            className={`inline-flex items-center gap-1.5 h-7 px-2.5 text-[10.5px] font-extrabold cursor-pointer transition-colors ${
-              timelineOpen || fromDate || toDate
+            className={`inline-flex items-center gap-1.5 h-7 px-2.5 text-[10.5px] font-extrabold whitespace-nowrap cursor-pointer transition-colors ${
+              timelineOpen || fromDate || toDate || isPlaying
                 ? "bg-[#FEF9C3] text-[#713F12]"
                 : "bg-white text-[#0F172A] hover:bg-slate-100"
             }`}
@@ -1933,10 +2137,21 @@ export default function GisAtlasCanvas({
           </button>
           <button
             type="button"
-            disabled={timelineBuckets.length < 2}
+            disabled={programMonths.length < 2}
+            title={
+              programMonths.length < 2
+                ? "No multi-month data available"
+                : isPlaying
+                ? "Pause month-wise playback"
+                : "Play month-wise timeline"
+            }
             aria-label={isPlaying ? "Pause time-lapse" : "Play time-lapse"}
             onClick={handleTogglePlay}
-            className="inline-flex items-center justify-center w-7 h-7 bg-[#0F172A] text-white hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+            className={`inline-flex items-center justify-center w-7 h-7 transition-colors disabled:opacity-40 cursor-pointer ${
+              isPlaying
+                ? "bg-[#DC2626] text-white hover:bg-[#B91C1C]"
+                : "bg-[#0F172A] text-white hover:bg-slate-800"
+            }`}
           >
             {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
           </button>
@@ -1950,7 +2165,7 @@ export default function GisAtlasCanvas({
         from={fromDate}
         to={toDate}
         onRangeChange={(f, t) => {
-          setIsPlaying(false);
+          stopPlayback();
           setFromDate(f);
           setToDate(t);
         }}
@@ -1967,9 +2182,9 @@ export default function GisAtlasCanvas({
         activeLabel={activeTimelineLabel}
       />
 
-      {/* 5. BOTTOM-RIGHT: Flush Legend + Live Lat/Lng/Elevation beside NavigationControl */}
-      <div className="hidden sm:flex flex-col items-end gap-1.5 absolute bottom-9 right-12 z-20 pointer-events-none">
-        <div className="bg-white/95 backdrop-blur-sm border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#0F172A] px-2.5 py-1.5 w-52 pointer-events-auto">
+      {/* 5. BOTTOM-RIGHT: Flush Legend Bar in the very bottom-right corner */}
+      <div className="hidden sm:block absolute bottom-3 right-3 z-20">
+        <div className="bg-white/95 backdrop-blur-sm border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#0F172A] px-2.5 py-1.5 w-52">
           <div className="flex items-center justify-between text-[9.5px] font-extrabold uppercase tracking-[0.06em] text-[#0F172A] mb-1">
             <span>
               {isHeatmap ? `Thermal · ${metricCfg.shortLabel}` : metricCfg.shortLabel}
@@ -1997,27 +2212,17 @@ export default function GisAtlasCanvas({
             </span>
           </div>
         </div>
-
-        {cursorInfo && (
-          <div className="bg-[#0F172A]/90 text-white border border-white/25 rounded-[2px] px-2 py-0.5 text-[9.5px] font-mono tabular-nums flex items-center gap-2">
-            <span>
-              {cursorInfo.lat.toFixed(3)}°N, {cursorInfo.lng.toFixed(3)}°E
-            </span>
-            {cursorInfo.elevM !== null && (
-              <span className="text-amber-300 font-bold">{cursorInfo.elevM} m</span>
-            )}
-          </div>
-        )}
       </div>
 
-      {/* Hover Tooltip (District / State / Thermal Hotspot) */}
-      {tooltip && (
+      {/* Hover Tooltip (District / State / Thermal Hotspot — viewport-clamped & auto-flipped) */}
+      {tooltip && (() => {
+        const vw = mapContainerRef.current?.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 1200);
+        const vh = mapContainerRef.current?.clientHeight || (typeof window !== "undefined" ? window.innerHeight : 800);
+        const pos = computeClampedTooltipPosition(tooltip.x, tooltip.y, vw, vh, 224, 152);
+        return (
         <div
-          className="fixed z-40 pointer-events-none w-56 bg-white/95 backdrop-blur-sm border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[3px_3px_0_#0F172A] p-2.5 text-[10.5px]"
-          style={{
-            left: Math.min(tooltip.x + 14, (typeof window !== "undefined" ? window.innerWidth : 1200) - 240),
-            top: Math.max(54, Math.min(tooltip.y + 14, (typeof window !== "undefined" ? window.innerHeight : 800) - 180)),
-          }}
+          className="absolute z-40 pointer-events-none w-56 bg-white/95 backdrop-blur-sm border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[3px_3px_0_#0F172A] p-2.5 text-[10.5px]"
+          style={{ left: pos.left, top: pos.top }}
         >
           <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-200">
             <div className="min-w-0">
@@ -2077,7 +2282,8 @@ export default function GisAtlasCanvas({
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* Right-Side Slide-Over Breadcrumb Drill-Down Drawer */}
       {drawerOpen && activeNode && drawerTarget && (

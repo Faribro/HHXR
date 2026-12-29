@@ -20,18 +20,21 @@ export function State3DMapClient() {
   const [scopeLabel, setScopeLabel] = useState<string>("");
 
   const role = session?.user?.role || null;
-  const isPm = role === "PM";
+  const statesArr = Array.isArray(session?.user?.states) ? session.user.states : [];
+  const isPm = role === "PM" || statesArr.includes("*") || scopeLabel === "All 8 States";
   const firstState =
-    Array.isArray(session?.user?.states) &&
-    session.user.states[0] &&
-    session.user.states[0] !== "*"
-      ? session.user.states[0].toUpperCase()
+    statesArr[0] && statesArr[0] !== "*"
+      ? statesArr[0].toUpperCase()
       : undefined;
 
   const backHref = isPm ? "/dashboard/pm" : `/dashboard/${firstState || "MP"}`;
   const roleBadgeText = isPm
     ? "PM · ALL 8"
-    : `${role === "ME" ? "M&E" : "SPM"} · ${firstState || scopeLabel || "SCOPE"}`;
+    : role === "ME"
+    ? `M&E · ${firstState || scopeLabel || "SCOPE"}`
+    : role === "SPM"
+    ? `SPM · ${firstState || scopeLabel || "SCOPE"}`
+    : scopeLabel || "LOADING";
 
   return (
     <main className="w-full h-[100dvh] overflow-hidden bg-[#E2E8F0]">

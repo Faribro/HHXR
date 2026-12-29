@@ -4,7 +4,7 @@ import type { Feature, FeatureCollection, Geometry, MultiPolygon, Polygon, Posit
 import { matchDistrictKey, normalizeGeographicKey } from "./normalizeGeographicKey.ts";
 import { getGisMetricConfig, interpolateRampColor, type GisMetricId } from "./mapMetrics.ts";
 import type { GisStateConfig } from "./stateRegistry.ts";
-import type { GisDistrictMetricNode } from "./mapAggregation.ts";
+import type { GisDistrictHotspot, GisDistrictMetricNode } from "./mapAggregation.ts";
 
 /**
  * Extracts a district display name cleanly across heterogeneous TopoJSON / GeoJSON schemas.
@@ -128,8 +128,8 @@ export function pointInBbox(
   return lng >= bbox[0] && lng <= bbox[2] && lat >= bbox[1] && lat <= bbox[3];
 }
 
-export const DISTRICT_DRILLDOWN_ENTER_ZOOM = 6.0;
-export const DISTRICT_DRILLDOWN_EXIT_ZOOM = 5.6;
+export const DISTRICT_DRILLDOWN_ENTER_ZOOM = 5.8;
+export const DISTRICT_DRILLDOWN_EXIT_ZOOM = 5.5;
 
 export interface ZoomDrilldownInput {
   zoom: number;
@@ -335,5 +335,83 @@ export function hydrateStateDistrictFeatures(params: {
     drillMinVal,
     drillMaxVal,
     districtLookup,
+  };
+}
+
+/**
+ * Converts role-scoped `summary.districtHotspots` directly into `GisDistrictMetricNode[]`
+ * for zero-lag optimistic district hydration across DRAPED, 3D BARS, and HEATMAP modes
+ * before `/api/v1/map/state/[stateCode]` completes in the background.
+ */
+export function hotspotsToDistrictMetricNodes(
+  hotspots: readonly GisDistrictHotspot[],
+  stateCode: string
+): GisDistrictMetricNode[] {
+  const upper = stateCode.toUpperCase();
+  return hotspots
+    .filter((h) => h.stateCode.toUpperCase() === upper)
+    .map((h) => ({
+      districtKey: h.districtKey,
+      districtName: h.districtName,
+      screened: h.screened,
+      suspected: h.suspected,
+      suspectedPct: h.suspectedPct,
+      referred: h.referred,
+      tbDiagnosed: h.diagnosedTotal,
+      hivPositive: 0,
+      tbHivCoinfected: 0,
+      diagnosedTotal: h.diagnosedTotal,
+      tbTreatment: Math.round((h.diagnosedTotal * h.tbLinkagePct) / 100),
+      artInitiated: 0,
+      pendingFollowUp: h.pendingFollowUp,
+      tbLinkagePct: h.tbLinkagePct,
+      artLinkagePct: h.artLinkagePct,
+      facilityCount: h.facilityCount,
+      facilities: [],
+    }));
+}
+
+/**
+ * Guards zoom-out reset so programmatic `flyTo`/`fitBounds` animations starting
+ * from national zoom are never aborted mid-flight, while manual zoom-out below
+ * `z < 5.6` cleanly clears both `zoomDrilledState` and `selectedState` for PM.
+ */
+export function shouldClearDrilldownOnZoom(params: {
+  zoom: number;
+  isProgrammaticFly: boolean;
+  isPm: boolean;
+}): boolean {
+  return params.isPm && !params.isProgrammaticFly && params.zoom < DISTRICT_DRILLDOWN_EXIT_ZOOM;
+}
+
+/**
+ * Flips & clamps the hover tooltip card within the map container viewport
+ * so labels and metrics never clip off the right or bottom edges.
+ */
+export function computeClampedTooltipPosition(
+  cursorX: number,
+  cursorY: number,
+  viewportW: number,
+  viewportH: number,
+  cardW = 228,
+  cardH = 156,
+  pad = 12,
+  margin = 8
+): { left: number; top: number } {
+  const maxLeft = Math.max(margin, viewportW - cardW - margin);
+  const maxTop = Math.max(margin, viewportH - cardH - margin);
+
+  let left = cursorX + pad;
+  if (left + cardW > viewportW - margin) {
+    left = cursorX - cardW - pad;
+  }
+  let top = cursorY + pad;
+  if (top + cardH > viewportH - margin) {
+    top = cursorY - cardH - pad;
+  }
+
+  return {
+    left: Math.max(margin, Math.min(maxLeft, left)),
+    top: Math.max(margin, Math.min(maxTop, top)),
   };
 }

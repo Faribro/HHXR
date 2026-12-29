@@ -40,15 +40,6 @@ export const THERMAL_LEGEND_SWATCHES = [
 
 export const GIS_METRICS: readonly GisMetricConfig[] = [
   {
-    id: "pendingFollowUp",
-    label: "Pending Follow-Up",
-    shortLabel: "Pending",
-    unit: "cases",
-    description: "Inmates awaiting referral, diagnosis, TB Tx, or ART action",
-    ramp: ["#FEE2E2", "#FCA5A5", "#EF4444", "#B91C1C", "#7F1D1D"],
-    accentHex: "#DC2626",
-  },
-  {
     id: "screened",
     label: "Total Screened",
     shortLabel: "Screened",
@@ -75,6 +66,15 @@ export const GIS_METRICS: readonly GisMetricConfig[] = [
     description: "Confirmed TB+ and/or HIV+ diagnoses",
     ramp: ["#EDE9FE", "#C4B5FD", "#8B5CF6", "#6D28D9", "#4C1D95"],
     accentHex: "#6D28D9",
+  },
+  {
+    id: "pendingFollowUp",
+    label: "Pending Follow-Up",
+    shortLabel: "Pending",
+    unit: "cases",
+    description: "Inmates awaiting referral, diagnosis, TB Tx, or ART action",
+    ramp: ["#FEE2E2", "#FCA5A5", "#EF4444", "#B91C1C", "#7F1D1D"],
+    accentHex: "#DC2626",
   },
   {
     id: "tbLinkagePct",

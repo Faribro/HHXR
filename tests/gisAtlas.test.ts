@@ -26,13 +26,25 @@ import {
 import {
   computeLogNormalizedWeight,
   computeP95,
+  GIS_METRICS,
   THERMAL_HEATMAP_RAMP,
 } from "../lib/gis/mapMetrics.ts";
 import {
+  formatTimelineDockLabel,
+  getMonthDateRange,
+  getNextPlaybackMonthIndex,
+  getPlaybackStartIndex,
+  shouldPinBottomHud,
+  shouldPinTopHud,
+} from "../lib/gis/hudState.ts";
+import {
+  computeClampedTooltipPosition,
   decodeTopoToGeoJson,
   extractDistrictName,
+  hotspotsToDistrictMetricNodes,
   hydrateStateDistrictFeatures,
   resolveZoomDrilldownState,
+  shouldClearDrilldownOnZoom,
 } from "../lib/gis/geojsonHelpers.ts";
 import { evaluateAuthorizedScope } from "../lib/auth/authorization.ts";
 import type { InmateRecord } from "../types/hhxr.ts";
@@ -389,4 +401,177 @@ test("RBAC scope guard enforces 401 unauth, 200 authorized, and 403 cross-state 
   );
   assert.equal(spmCross.ok, false);
   if (!spmCross.ok) assert.equal(spmCross.status, 403);
+});
+
+test("GIS_METRICS follows exact Pass 46 clinical ordering with Pending after Diagnosed", () => {
+  assert.deepEqual(
+    GIS_METRICS.map((m) => m.shortLabel),
+    ["Screened", "Suspect %", "Diagnosed", "Pending", "TB Link %", "ART Link %"]
+  );
+});
+
+test("Month-wise playback helpers step deterministically, format dock labels, and stop at end", () => {
+  assert.deepEqual(getMonthDateRange("2025-10"), { from: "2025-10-01", to: "2025-10-31" });
+  assert.deepEqual(getMonthDateRange("2026-02"), { from: "2026-02-01", to: "2026-02-28" });
+  assert.deepEqual(getMonthDateRange("2024-02"), { from: "2024-02-01", to: "2024-02-29" });
+
+  assert.equal(getPlaybackStartIndex(0, 5), 0);
+  assert.equal(getPlaybackStartIndex(2, 5), 2);
+  assert.equal(getPlaybackStartIndex(4, 5), 0); // replay from month 1 after ending on last month
+
+  assert.deepEqual(getNextPlaybackMonthIndex(0, 3, false), { nextIdx: 1, done: false });
+  assert.deepEqual(getNextPlaybackMonthIndex(1, 3, false), { nextIdx: 2, done: false });
+  assert.deepEqual(getNextPlaybackMonthIndex(2, 3, false), { nextIdx: 2, done: true });
+  assert.deepEqual(getNextPlaybackMonthIndex(2, 3, true), { nextIdx: 0, done: false });
+
+  assert.equal(
+    formatTimelineDockLabel({ from: "", to: "", isPlaying: false, playIndex: 0, totalMonths: 12 }),
+    "Timeline"
+  );
+  assert.equal(
+    formatTimelineDockLabel({
+      from: "2025-10-01",
+      to: "2025-10-31",
+      isPlaying: true,
+      playIndex: 2,
+      totalMonths: 12,
+    }),
+    "Timeline · Oct 2025 (3/12)"
+  );
+  assert.equal(
+    formatTimelineDockLabel({
+      from: "2025-10-01",
+      to: "2025-12-31",
+      isPlaying: false,
+      playIndex: 0,
+      totalMonths: 12,
+    }),
+    "Timeline · Oct–Dec 25"
+  );
+});
+
+test("Cinema auto-hide pin helpers keep HUD visible when open, focused, hovered, or playing", () => {
+  const topIdle = {
+    searchFocused: false,
+    searchHasResults: false,
+    topHovered: false,
+    topZoneActive: false,
+    focusWithinTop: false,
+  };
+  assert.equal(shouldPinTopHud(topIdle), false);
+  assert.equal(shouldPinTopHud({ ...topIdle, searchFocused: true }), true);
+  assert.equal(shouldPinTopHud({ ...topIdle, searchHasResults: true }), true);
+  assert.equal(shouldPinTopHud({ ...topIdle, topZoneActive: true }), true);
+  assert.equal(shouldPinTopHud({ ...topIdle, focusWithinTop: true }), true);
+
+  const botIdle = {
+    layersOpen: false,
+    timelineOpen: false,
+    isPlaying: false,
+    bottomHovered: false,
+    bottomZoneActive: false,
+    focusWithinBottom: false,
+  };
+  assert.equal(shouldPinBottomHud(botIdle), false);
+  assert.equal(shouldPinBottomHud({ ...botIdle, layersOpen: true }), true);
+  assert.equal(shouldPinBottomHud({ ...botIdle, timelineOpen: true }), true);
+  assert.equal(shouldPinBottomHud({ ...botIdle, isPlaying: true }), true);
+  assert.equal(shouldPinBottomHud({ ...botIdle, bottomZoneActive: true }), true);
+});
+
+test("Pass 46B: shouldClearDrilldownOnZoom unsticks selectedState below z<5.6 without aborting flyTo", () => {
+  assert.equal(shouldClearDrilldownOnZoom({ zoom: 5.2, isProgrammaticFly: false, isPm: true }), true);
+  assert.equal(shouldClearDrilldownOnZoom({ zoom: 5.2, isProgrammaticFly: true, isPm: true }), false);
+  assert.equal(shouldClearDrilldownOnZoom({ zoom: 5.7, isProgrammaticFly: false, isPm: true }), false);
+  assert.equal(shouldClearDrilldownOnZoom({ zoom: 4.5, isProgrammaticFly: false, isPm: false }), false);
+});
+
+test("Pass 46B: optimistic hydration from districtHotspots populates distinct per-district values immediately", () => {
+  const publicDir = path.resolve(process.cwd(), "public");
+  const raw = JSON.parse(readFileSync(path.join(publicDir, "geojson/gujarat.json"), "utf8"));
+  const fc = decodeTopoToGeoJson(raw);
+
+  const hotspots = [
+    {
+      stateCode: "GJ",
+      districtKey: "rajkot",
+      districtName: "Rajkot",
+      lng: 70.8,
+      lat: 22.3,
+      screened: 420,
+      suspected: 42,
+      suspectedPct: 10,
+      referred: 38,
+      diagnosedTotal: 14,
+      pendingFollowUp: 9,
+      tbLinkagePct: 86,
+      artLinkagePct: 100,
+      facilityCount: 2,
+    },
+    {
+      stateCode: "GJ",
+      districtKey: "surat",
+      districtName: "Surat",
+      lng: 72.8,
+      lat: 21.2,
+      screened: 95,
+      suspected: 10,
+      suspectedPct: 11,
+      referred: 8,
+      diagnosedTotal: 2,
+      pendingFollowUp: 3,
+      tbLinkagePct: 50,
+      artLinkagePct: 0,
+      facilityCount: 1,
+    },
+    {
+      stateCode: "MH",
+      districtKey: "nanded",
+      districtName: "Nanded",
+      lng: 77.3,
+      lat: 19.1,
+      screened: 999,
+      suspected: 99,
+      suspectedPct: 10,
+      referred: 90,
+      diagnosedTotal: 20,
+      pendingFollowUp: 12,
+      tbLinkagePct: 80,
+      artLinkagePct: 50,
+      facilityCount: 1,
+    },
+  ];
+
+  const nodes = hotspotsToDistrictMetricNodes(hotspots, "GJ");
+  assert.equal(nodes.length, 2); // never leaks MH into GJ
+  const res = hydrateStateDistrictFeatures({
+    fc,
+    stateCode: "GJ",
+    stateName: "Gujarat",
+    districts: nodes,
+    metricId: "screened",
+    dark: false,
+  });
+
+  const rajkot = res.features.find((f) => String(f.properties?.districtKey) === "rajkot");
+  const surat = res.features.find((f) => String(f.properties?.districtKey) === "surat");
+  assert.equal(rajkot?.properties?.screened, 420);
+  assert.equal(surat?.properties?.screened, 95);
+  assert.notEqual(rajkot?.properties?.fillColor, surat?.properties?.fillColor);
+});
+
+test("Pass 46B: computeClampedTooltipPosition flips left/up near edges and clamps inside viewport", () => {
+  // Normal top-left cursor opens down-right
+  assert.deepEqual(computeClampedTooltipPosition(100, 100, 1280, 720, 224, 152), {
+    left: 112,
+    top: 112,
+  });
+  // Near right edge flips left of cursor
+  const rightPos = computeClampedTooltipPosition(1240, 120, 1280, 720, 224, 152);
+  assert.ok(rightPos.left + 224 <= 1280 - 8);
+  assert.ok(rightPos.left < 1240);
+  // Near bottom edge flips above cursor
+  const bottomPos = computeClampedTooltipPosition(300, 690, 1280, 720, 224, 152);
+  assert.ok(bottomPos.top + 152 <= 720 - 8);
+  assert.ok(bottomPos.top < 690);
 });

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Calendar, Pause, Play, RotateCcw, X } from "lucide-react";
+import { Calendar, RotateCcw, X } from "lucide-react";
 import type { GisTimelineBounds, GisTimelineBucket } from "@/lib/gis/mapAggregation";
 import type { GisMetricConfig, GisMetricId } from "@/lib/gis/mapMetrics";
 
@@ -75,10 +75,8 @@ export function MapTimelineControl({
   timelineBuckets,
   activeMetric,
   metricCfg,
-  isPlaying,
   playMode,
   onPlayModeChange,
-  onTogglePlay,
   activeLabel,
 }: MapTimelineControlProps) {
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -167,7 +165,7 @@ export function MapTimelineControl({
         <div className="flex items-center gap-2 min-w-0">
           <Calendar className="w-3.5 h-3.5 text-[#0F172A] shrink-0" />
           <span className="text-[11px] font-extrabold uppercase tracking-[0.06em] text-[#0F172A] truncate">
-            Timeline · {activeLabel}
+            {activeLabel}
           </span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
@@ -360,18 +358,11 @@ export function MapTimelineControl({
         </label>
       </div>
 
-      {/* Time-Lapse Playback Controls */}
+      {/* Playback Mode Toggle */}
       <div className="mt-2 pt-2 border-t border-slate-200 flex items-center justify-between gap-2">
-        <button
-          type="button"
-          disabled={bucketCount < 2}
-          onClick={onTogglePlay}
-          className="inline-flex items-center gap-1.5 h-7 px-3 bg-[#0F172A] text-white border-[1.5px] border-[#0F172A] rounded-[2px] text-[10.5px] font-bold hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-        >
-          {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-          <span>{isPlaying ? "Pause Lapse" : "Play Time-Lapse"}</span>
-        </button>
-
+        <span className="text-[9.5px] font-extrabold uppercase tracking-[0.06em] text-slate-600">
+          Playback Mode
+        </span>
         <div className="inline-flex rounded-[2px] border border-[#0F172A] overflow-hidden divide-x divide-[#0F172A]">
           {(["month", "cumulative"] as const).map((pm) => (
             <button
@@ -379,7 +370,7 @@ export function MapTimelineControl({
               type="button"
               aria-pressed={playMode === pm}
               onClick={() => onPlayModeChange(pm)}
-              className={`h-7 px-2 text-[9.5px] font-bold uppercase cursor-pointer ${
+              className={`h-7 px-2.5 text-[9.5px] font-bold uppercase cursor-pointer ${
                 playMode === pm
                   ? "bg-[#0F172A] text-white"
                   : "bg-white text-[#0F172A] hover:bg-slate-100"
