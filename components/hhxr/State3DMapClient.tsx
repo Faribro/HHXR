@@ -3,12 +3,11 @@
 import React, { useState } from "react";
 import dynamic from "next/dynamic";
 import { useSession } from "next-auth/react";
-import { TopHeader } from "./TopHeader";
 
 const GisAtlasCanvas = dynamic(() => import("./GisAtlasCanvas"), {
   ssr: false,
   loading: () => (
-    <div className="w-full h-[calc(100vh-56px)] min-h-[560px] flex items-center justify-center bg-[#E2E8F0]">
+    <div className="w-full h-[100dvh] flex items-center justify-center bg-[#E2E8F0]">
       <div className="bg-white border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[3px_3px_0_#0F172A] px-4 py-2.5 text-[12px] font-bold text-[#0F172A]">
         Loading 3D Multi-Terrain GIS Atlas…
       </div>
@@ -20,7 +19,8 @@ export function State3DMapClient() {
   const { data: session } = useSession();
   const [scopeLabel, setScopeLabel] = useState<string>("");
 
-  const isPm = session?.user?.role === "PM";
+  const role = session?.user?.role || null;
+  const isPm = role === "PM";
   const firstState =
     Array.isArray(session?.user?.states) &&
     session.user.states[0] &&
@@ -28,16 +28,18 @@ export function State3DMapClient() {
       ? session.user.states[0].toUpperCase()
       : undefined;
 
+  const backHref = isPm ? "/dashboard/pm" : `/dashboard/${firstState || "MP"}`;
+  const roleBadgeText = isPm
+    ? "PM · ALL 8"
+    : `${role === "ME" ? "M&E" : "SPM"} · ${firstState || scopeLabel || "SCOPE"}`;
+
   return (
-    <div className="min-h-screen flex flex-col bg-[#F8FAFC]">
-      <TopHeader
-        mode={isPm ? "pm" : "state"}
-        stateCode={firstState}
-        stateName={isPm ? undefined : scopeLabel || firstState}
+    <main className="w-full h-[100dvh] overflow-hidden bg-[#E2E8F0]">
+      <GisAtlasCanvas
+        backHref={backHref}
+        roleBadgeText={roleBadgeText}
+        onScopeChange={setScopeLabel}
       />
-      <main className="flex-1">
-        <GisAtlasCanvas onScopeChange={setScopeLabel} />
-      </main>
-    </div>
+    </main>
   );
 }

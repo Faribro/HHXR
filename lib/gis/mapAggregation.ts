@@ -2,6 +2,8 @@ import type { CascadeKpis, InmateRecord } from "../../types/hhxr.ts";
 import { normalizeGeographicKey } from "./normalizeGeographicKey.ts";
 import { getGisStateConfig } from "./stateRegistry.ts";
 
+export const PROGRAM_MIN_DATE = "2024-01-01";
+
 export interface GisCascadeMetrics {
   screened: number;
   suspected: number;
@@ -41,9 +43,81 @@ export interface GisDistrictMetricNode extends GisCascadeMetrics {
   }>;
 }
 
+export interface GisDistrictHotspot {
+  stateCode: string;
+  districtKey: string;
+  districtName: string;
+  lng: number;
+  lat: number;
+  screened: number;
+  suspected: number;
+  suspectedPct: number;
+  referred: number;
+  diagnosedTotal: number;
+  pendingFollowUp: number;
+  tbLinkagePct: number;
+  artLinkagePct: number;
+  facilityCount: number;
+}
+
+export interface GisTimelineBounds {
+  minDate: string | null;
+  maxDate: string | null;
+  outlierCount: number;
+}
+
+export interface GisTimelineBucket {
+  month: string; // YYYY-MM
+  screened: number;
+  pendingFollowUp: number;
+  diagnosedTotal: number;
+  suspected: number;
+  tbTreatment: number;
+  artInitiated: number;
+}
+
 function pct(num: number, den: number): number {
   if (den <= 0) return 0;
   return Math.round((num / den) * 100);
+}
+
+export function isValidIsoDate(val: string | null | undefined): val is string {
+  if (!val || !/^\d{4}-\d{2}-\d{2}$/.test(val.trim())) return false;
+  const s = val.trim();
+  const [y, m, d] = s.split("-").map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+export function extractIsoDate(rawDate: string | null | undefined): string | null {
+  if (!rawDate) return null;
+  const s = rawDate.trim();
+  if (s.length >= 10 && /^\d{4}-\d{2}-\d{2}/.test(s)) {
+    const candidate = s.slice(0, 10);
+    return isValidIsoDate(candidate) ? candidate : null;
+  }
+  return null;
+}
+
+export function getProgramMaxDate(refDate: Date = new Date()): string {
+  const d = new Date(refDate.getTime() + 30 * 24 * 60 * 60 * 1000);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+export function isRecordDateOutlier(
+  isoDate: string | null,
+  maxDate: string = getProgramMaxDate()
+): boolean {
+  if (!isoDate) return false;
+  return isoDate < PROGRAM_MIN_DATE || isoDate > maxDate;
 }
 
 export function emptyGisMetrics(): GisCascadeMetrics {
@@ -87,6 +161,15 @@ export function fromCascadeKpis(k: CascadeKpis): GisCascadeMetrics {
   };
 }
 
+export function isPendingRecord(r: InmateRecord): boolean {
+  return (
+    r.derivedStatus === "pending_referral" ||
+    r.derivedStatus === "pending_diagnosis" ||
+    r.derivedStatus === "pending_treatment" ||
+    r.derivedStatus === "pending_art"
+  );
+}
+
 export function aggregateRecordsToGisMetrics(records: readonly InmateRecord[]): GisCascadeMetrics {
   let screened = 0;
   let suspected = 0;
@@ -110,14 +193,7 @@ export function aggregateRecordsToGisMetrics(records: readonly InmateRecord[]): 
     if (r.isTbDiagnosed || r.isHivPositive) diagnosedTotal += 1;
     if (r.isTbTreatmentInitiated) tbTreatment += 1;
     if (r.isArtInitiated) artInitiated += 1;
-    if (
-      r.derivedStatus === "pending_referral" ||
-      r.derivedStatus === "pending_diagnosis" ||
-      r.derivedStatus === "pending_treatment" ||
-      r.derivedStatus === "pending_art"
-    ) {
-      pendingFollowUp += 1;
-    }
+    if (isPendingRecord(r)) pendingFollowUp += 1;
   }
 
   return {
@@ -147,6 +223,125 @@ export function filterRecordsByMonth(
   return records.filter((r) => typeof r.cxrDate === "string" && r.cxrDate.startsWith(ym));
 }
 
+export interface DateFilterOptions {
+  month?: string | null;
+  from?: string | null;
+  to?: string | null;
+  includeOutliers?: boolean;
+  maxDate?: string;
+}
+
+/**
+ * Partitions records against the valid program date window (`2024-01-01` .. `today + 30d`)
+ * so typo/DOB rows (e.g. `2000-08`..`2011-08`) do not pollute the default timeline bounds.
+ */
+export function partitionRecordsByDateHygiene(
+  records: readonly InmateRecord[],
+  options?: { includeOutliers?: boolean; maxDate?: string }
+): {
+  hygieneRecords: InmateRecord[];
+  outlierCount: number;
+  minDate: string | null;
+  maxDate: string | null;
+} {
+  const includeOutliers = Boolean(options?.includeOutliers);
+  const ceiling = options?.maxDate || getProgramMaxDate();
+
+  let outlierCount = 0;
+  let minDate: string | null = null;
+  let maxDate: string | null = null;
+  const hygieneRecords: InmateRecord[] = [];
+
+  for (const r of records) {
+    const iso = extractIsoDate(r.cxrDate);
+    const outlier = isRecordDateOutlier(iso, ceiling);
+    if (outlier) outlierCount += 1;
+    if (outlier && !includeOutliers) continue;
+
+    hygieneRecords.push(r);
+    if (iso) {
+      if (!minDate || iso < minDate) minDate = iso;
+      if (!maxDate || iso > maxDate) maxDate = iso;
+    }
+  }
+
+  return { hygieneRecords, outlierCount, minDate, maxDate };
+}
+
+export function buildTimelineBuckets(records: readonly InmateRecord[]): GisTimelineBucket[] {
+  const map = new Map<string, GisTimelineBucket>();
+  for (const r of records) {
+    const iso = extractIsoDate(r.cxrDate);
+    if (!iso) continue;
+    const month = iso.slice(0, 7);
+    let b = map.get(month);
+    if (!b) {
+      b = {
+        month,
+        screened: 0,
+        pendingFollowUp: 0,
+        diagnosedTotal: 0,
+        suspected: 0,
+        tbTreatment: 0,
+        artInitiated: 0,
+      };
+      map.set(month, b);
+    }
+    b.screened += 1;
+    if (isPendingRecord(r)) b.pendingFollowUp += 1;
+    if (r.isTbDiagnosed || r.isHivPositive) b.diagnosedTotal += 1;
+    if (r.isPresumptive || r.isReferred) b.suspected += 1;
+    if (r.isTbTreatmentInitiated) b.tbTreatment += 1;
+    if (r.isArtInitiated) b.artInitiated += 1;
+  }
+  return Array.from(map.values()).sort((a, b) => a.month.localeCompare(b.month));
+}
+
+export function filterRecordsByDateRange(
+  records: readonly InmateRecord[],
+  options: DateFilterOptions
+): {
+  records: InmateRecord[];
+  timelineBounds: GisTimelineBounds;
+  timelineBuckets: GisTimelineBucket[];
+  availableMonths: string[];
+} {
+  const { hygieneRecords, outlierCount, minDate, maxDate } = partitionRecordsByDateHygiene(
+    records,
+    { includeOutliers: options.includeOutliers, maxDate: options.maxDate }
+  );
+
+  const timelineBuckets = buildTimelineBuckets(hygieneRecords);
+  const availableMonths = timelineBuckets.map((b) => b.month);
+
+  const validFrom = isValidIsoDate(options.from) ? options.from.trim() : null;
+  const validTo = isValidIsoDate(options.to) ? options.to.trim() : null;
+  const validMonth =
+    options.month && /^\d{4}-\d{2}$/.test(options.month.trim())
+      ? options.month.trim()
+      : null;
+
+  let filtered = hygieneRecords;
+  if (validFrom || validTo) {
+    filtered = hygieneRecords.filter((r) => {
+      const iso = extractIsoDate(r.cxrDate);
+      if (!iso) return false;
+      if (validFrom && iso < validFrom) return false;
+      if (validTo && iso > validTo) return false;
+      return true;
+    });
+  } else if (validMonth) {
+    filtered = filterRecordsByMonth(hygieneRecords, validMonth);
+  }
+
+  return {
+    records: filtered,
+    timelineBounds: { minDate, maxDate, outlierCount },
+    timelineBuckets,
+    availableMonths,
+  };
+}
+
 /** Aggregates PII-free district & facility metrics for a single state. */
 export function buildStateDistrictBreakdown(
   records: readonly InmateRecord[]
@@ -166,8 +361,9 @@ export function buildStateDistrictBreakdown(
   >();
 
   for (const r of records) {
-    if (r.cxrDate && /^\d{4}-\d{2}/.test(r.cxrDate)) {
-      monthSet.add(r.cxrDate.slice(0, 7));
+    const iso = extractIsoDate(r.cxrDate);
+    if (iso) {
+      monthSet.add(iso.slice(0, 7));
     }
     const rawDist = (r.district || "").trim() || (r.prisonFacility || "").trim() || "Unspecified";
     const key = normalizeGeographicKey(rawDist) || "unspecified";
@@ -237,4 +433,63 @@ export function buildAuthorizedStateNode(
     districtCount,
     ...metrics,
   };
+}
+
+/**
+ * Pure role-scoped helper producing lightweight, PII-free district hotspot points
+ * for the district-resolution thermal heatmap.
+ */
+export function buildDistrictHotspots(params: {
+  stateCode: string;
+  districts: readonly GisDistrictMetricNode[];
+  centroids: ReadonlyMap<string, [number, number]>;
+  resolveKey?: (districtName: string, fallbackFacility?: string) => string | null;
+  fallbackCenter: [number, number];
+}): GisDistrictHotspot[] {
+  const { stateCode, districts, centroids, resolveKey, fallbackCenter } = params;
+  const merged = new Map<string, GisDistrictHotspot>();
+
+  for (const d of districts) {
+    if (d.screened <= 0) continue;
+    const matchedKey =
+      (resolveKey ? resolveKey(d.districtName, d.facilities[0]?.name) : null) || d.districtKey;
+    const coord = centroids.get(matchedKey) || centroids.get(d.districtKey) || fallbackCenter;
+    const key = matchedKey || d.districtKey;
+    const existing = merged.get(key);
+    if (!existing) {
+      merged.set(key, {
+        stateCode,
+        districtKey: key,
+        districtName: d.districtName,
+        lng: Number(coord[0].toFixed(4)),
+        lat: Number(coord[1].toFixed(4)),
+        screened: d.screened,
+        suspected: d.suspected,
+        suspectedPct: d.suspectedPct,
+        referred: d.referred,
+        diagnosedTotal: d.diagnosedTotal,
+        pendingFollowUp: d.pendingFollowUp,
+        tbLinkagePct: d.tbLinkagePct,
+        artLinkagePct: d.artLinkagePct,
+        facilityCount: d.facilityCount,
+      });
+    } else {
+      const screened = existing.screened + d.screened;
+      const suspected = existing.suspected + d.suspected;
+      const pendingFollowUp = existing.pendingFollowUp + d.pendingFollowUp;
+      const diagnosedTotal = existing.diagnosedTotal + d.diagnosedTotal;
+      merged.set(key, {
+        ...existing,
+        screened,
+        suspected,
+        suspectedPct: pct(suspected, screened),
+        referred: existing.referred + d.referred,
+        diagnosedTotal,
+        pendingFollowUp,
+        facilityCount: existing.facilityCount + d.facilityCount,
+      });
+    }
+  }
+
+  return Array.from(merged.values());
 }

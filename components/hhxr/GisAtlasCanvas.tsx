@@ -12,31 +12,47 @@ import type {
 } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import mlcontour from "maplibre-contour";
-import { feature } from "topojson-client";
-import type { Topology, GeometryCollection } from "topojson-specification";
 import type { Feature, FeatureCollection, Geometry, MultiPolygon, Point, Polygon } from "geojson";
 import {
+  ArrowLeft,
   ArrowRight,
+  Calendar,
   Camera,
+  Check,
+  ChevronRight,
   Compass,
   Globe,
   Layers,
   MapPin,
   Mountain,
+  Pause,
+  Play,
+  Satellite,
   Search,
+  Tag,
   X,
 } from "lucide-react";
 import {
+  computeLogNormalizedWeight,
+  computeP95,
   formatGisMetricValue,
   getGisMetricConfig,
   GIS_METRICS,
   interpolateRampColor,
+  THERMAL_HEATMAP_RAMP,
+  THERMAL_LEGEND_SWATCHES,
   type GisMetricId,
 } from "@/lib/gis/mapMetrics";
-import { matchDistrictKey, normalizeGeographicKey } from "@/lib/gis/normalizeGeographicKey";
+import {
+  computePolygonCentroid,
+  decodeTopoToGeoJson,
+  DISTRICT_DRILLDOWN_ENTER_ZOOM,
+  hydrateStateDistrictFeatures,
+  pointInGeometry,
+  resolveZoomDrilldownState,
+} from "@/lib/gis/geojsonHelpers";
 import {
   getGisStateConfig,
-  HHXR_GIS_STATES,
   INDIA_OVERVIEW_CAMERA,
   NEUTRAL_CONTEXT_GEOJSON,
 } from "@/lib/gis/stateRegistry";
@@ -49,11 +65,14 @@ import {
   type TerrainModeId,
 } from "@/lib/gis/terrainStyles";
 import type {
+  GisDistrictHotspot,
   GisDistrictMetricNode,
   GisStateSummaryNode,
+  GisTimelineBounds,
+  GisTimelineBucket,
 } from "@/lib/gis/mapAggregation";
+import { formatMonthShort, MapTimelineControl } from "./MapTimelineControl";
 
-// Configure MapLibre GL JS v6 worker once before creating any map instance
 let workerConfigured = false;
 let contourDemSource: InstanceType<typeof mlcontour.DemSource> | null = null;
 
@@ -67,7 +86,7 @@ function ensureMapLibreWorker() {
   }
 }
 
-function ensureContourDemSource(useAwsFallback: boolean) {
+function ensureContourDemSource() {
   if (typeof window === "undefined") return null;
   if (!contourDemSource) {
     contourDemSource = new mlcontour.DemSource({
@@ -80,7 +99,6 @@ function ensureContourDemSource(useAwsFallback: boolean) {
     });
     contourDemSource.setupMaplibre(maplibregl);
   }
-  void useAwsFallback;
   return contourDemSource;
 }
 
@@ -97,9 +115,19 @@ interface StateDrilldownPayload {
     defaultZoom: number;
   };
   month: string | null;
+  from: string | null;
+  to: string | null;
+  includeOutliers: boolean;
   availableMonths: string[];
+  timelineBounds: GisTimelineBounds;
+  timelineBuckets: GisTimelineBucket[];
   totals: GisStateSummaryNode;
   districts: GisDistrictMetricNode[];
+  joinDiagnostics?: {
+    matchedDistricts: number;
+    unmatchedSheetDistricts: number;
+    geoDistrictCount: number;
+  };
   lastSyncedAt: string | null;
 }
 
@@ -107,11 +135,17 @@ interface SummaryResponse {
   ok: true;
   year: number;
   month: string | null;
+  from: string | null;
+  to: string | null;
+  includeOutliers: boolean;
   availableMonths: string[];
+  timelineBounds: GisTimelineBounds;
+  timelineBuckets: GisTimelineBucket[];
   role: "PM" | "SPM" | "ME" | null;
   scope: "ALL" | string[];
   lastSyncedAt: string | null;
   nodes: GisStateSummaryNode[];
+  districtHotspots: GisDistrictHotspot[];
 }
 
 interface CityEntry {
@@ -123,25 +157,24 @@ interface CityEntry {
   lng?: number | string;
 }
 
-function computePolygonCentroid(geom: Geometry | null | undefined): [number, number] | null {
-  if (!geom) return null;
-  let sumX = 0;
-  let sumY = 0;
-  let count = 0;
-  const walk = (coords: unknown) => {
-    if (!Array.isArray(coords) || coords.length === 0) return;
-    if (typeof coords[0] === "number" && typeof coords[1] === "number") {
-      sumX += coords[0];
-      sumY += coords[1];
-      count += 1;
-      return;
-    }
-    for (const c of coords) walk(c);
-  };
-  if ("coordinates" in geom) {
-    walk(geom.coordinates);
-  }
-  return count > 0 ? [sumX / count, sumY / count] : null;
+interface HoverTooltipState {
+  x: number;
+  y: number;
+  kind: "state" | "district" | "hotspot";
+  stateCode: string;
+  stateName: string;
+  name: string;
+  hasData: boolean;
+  screened: number;
+  suspected: number;
+  suspectedPct: number;
+  referred: number;
+  diagnosedTotal: number;
+  pendingFollowUp: number;
+  tbLinkagePct: number;
+  artLinkagePct: number;
+  facilityCount: number;
+  value: number;
 }
 
 function buildCylinderPolygon(
@@ -159,56 +192,59 @@ function buildCylinderPolygon(
   return { type: "Polygon", coordinates: [ring] };
 }
 
-function decodeTopoToGeoJson(raw: unknown): FeatureCollection {
-  if (!raw || typeof raw !== "object") {
-    return { type: "FeatureCollection", features: [] };
-  }
-  const obj = raw as Record<string, unknown>;
-  if (obj.type === "FeatureCollection" && Array.isArray(obj.features)) {
-    return raw as FeatureCollection;
-  }
-  if (obj.type === "Topology" && obj.objects && typeof obj.objects === "object") {
-    const topo = raw as Topology;
-    const keys = Object.keys(topo.objects);
-    const target = topo.objects.districts || topo.objects[keys[0]];
-    if (target) {
-      const fc = feature(topo, target as GeometryCollection) as unknown as FeatureCollection;
-      if (fc && Array.isArray(fc.features)) {
-        return fc;
-      }
-    }
-  }
-  return { type: "FeatureCollection", features: [] };
-}
-
 function getMetricValue(
-  node: Pick<
-    GisStateSummaryNode,
-    | "pendingFollowUp"
-    | "screened"
-    | "suspectedPct"
-    | "diagnosedTotal"
-    | "tbLinkagePct"
-    | "artLinkagePct"
-  >,
+  node: {
+    pendingFollowUp: number;
+    screened: number;
+    suspectedPct: number;
+    diagnosedTotal: number;
+    tbLinkagePct: number;
+    artLinkagePct: number;
+  },
   metric: GisMetricId
 ): number {
   return Number(node[metric] ?? 0);
 }
 
+function monthFirstDay(ym: string): string {
+  return `${ym}-01`;
+}
+
+function monthLastDay(ym: string): string {
+  const [y, m] = ym.split("-").map(Number);
+  if (!y || !m) return `${ym}-28`;
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${y}-${String(m).padStart(2, "0")}-${String(last).padStart(2, "0")}`;
+}
+
 export interface GisAtlasCanvasProps {
+  backHref: string;
+  roleBadgeText: string;
   onScopeChange?: (scopeLabel: string) => void;
 }
 
-export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
+export default function GisAtlasCanvas({
+  backHref,
+  roleBadgeText,
+  onScopeChange,
+}: GisAtlasCanvasProps) {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const geoCacheRef = useRef<Map<string, FeatureCollection>>(new Map());
+  const drillCacheRef = useRef<Map<string, StateDrilldownPayload>>(new Map());
+  const drillAbortRef = useRef<AbortController | null>(null);
+  const summaryAbortRef = useRef<AbortController | null>(null);
+  const hoveredIdRef = useRef<string | number | null>(null);
+  const zoomDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastNonSatelliteRef = useRef<TerrainModeId>("topo3d");
+  const layersDrawerRef = useRef<HTMLDivElement>(null);
   const ladakhGeoRef = useRef<FeatureCollection | null>(null);
   const citiesGeoRef = useRef<FeatureCollection<Point> | null>(null);
 
   const [summary, setSummary] = useState<SummaryResponse | null>(null);
-  const [selectedMonth, setSelectedMonth] = useState<string>("");
+  const [fromDate, setFromDate] = useState<string>("");
+  const [toDate, setToDate] = useState<string>("");
+  const [includeOutliers, setIncludeOutliers] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -219,16 +255,31 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
   const [exaggeration, setExaggeration] = useState<number>(1.4);
   const [projection, setProjection] = useState<"globe" | "mercator">("globe");
   const [showContours, setShowContours] = useState<boolean>(true);
+  const [showLabels, setShowLabels] = useState<boolean>(true);
   const [vizMode, setVizMode] = useState<VizMode>("choropleth");
   const [activeMetric, setActiveMetric] = useState<GisMetricId>("pendingFollowUp");
 
   const [selectedStateCode, setSelectedStateCode] = useState<string | null>(null);
+  const [selectedDistrictKey, setSelectedDistrictKey] = useState<string | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [drilldown, setDrilldown] = useState<StateDrilldownPayload | null>(null);
   const [drilldownLoading, setDrilldownLoading] = useState<boolean>(false);
-  const [searchQuery, setSearchQuery] = useState<string>("");
-  const [controlsOpen, setControlsOpen] = useState<boolean>(true);
-  const [styleRevision, setStyleRevision] = useState<number>(0);
+  const [currentZoom, setCurrentZoom] = useState<number>(INDIA_OVERVIEW_CAMERA.zoom);
 
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [controlsOpen, setControlsOpen] = useState<boolean>(false);
+  const [timelineOpen, setTimelineOpen] = useState<boolean>(false);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [playMode, setPlayMode] = useState<"month" | "cumulative">("month");
+  const [playIdx, setPlayIdx] = useState<number>(0);
+  const [styleRevision, setStyleRevision] = useState<number>(0);
+  const [legendRange, setLegendRange] = useState<{ min: number; max: number; isDistrict: boolean }>({
+    min: 0,
+    max: 1,
+    isDistrict: false,
+  });
+
+  const [tooltip, setTooltip] = useState<HoverTooltipState | null>(null);
   const [cursorInfo, setCursorInfo] = useState<{
     lng: number;
     lat: number;
@@ -238,61 +289,214 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
   const metricCfg = useMemo(() => getGisMetricConfig(activeMetric), [activeMetric]);
   const terrainCfg = useMemo(() => getTerrainMode(terrainMode), [terrainMode]);
   const isPm = summary?.role === "PM" || summary?.scope === "ALL";
-
   const nodes = useMemo(() => summary?.nodes || [], [summary]);
-  const availableMonths = useMemo(() => summary?.availableMonths || [], [summary]);
+  const hotspots = useMemo(() => summary?.districtHotspots || [], [summary]);
+  const timelineBuckets = useMemo(() => summary?.timelineBuckets || [], [summary]);
+  const timelineBounds = useMemo<GisTimelineBounds>(
+    () => summary?.timelineBounds || { minDate: null, maxDate: null, outlierCount: 0 },
+    [summary]
+  );
+
+  // Refs for MapLibre event handlers (avoid stale closures)
+  const nodesRef = useRef(nodes);
+  const isPmRef = useRef(isPm);
+  const selectedStateRef = useRef(selectedStateCode);
+  const fromRef = useRef(fromDate);
+  const toRef = useRef(toDate);
+  const outliersRef = useRef(includeOutliers);
+  useEffect(() => {
+    nodesRef.current = nodes;
+  }, [nodes]);
+  useEffect(() => {
+    isPmRef.current = isPm;
+  }, [isPm]);
+  useEffect(() => {
+    selectedStateRef.current = selectedStateCode;
+  }, [selectedStateCode]);
+  useEffect(() => {
+    fromRef.current = fromDate;
+  }, [fromDate]);
+  useEffect(() => {
+    toRef.current = toDate;
+  }, [toDate]);
+  useEffect(() => {
+    outliersRef.current = includeOutliers;
+  }, [includeOutliers]);
+
+  // Close vertical TERRAIN & LAYERS drawer on Escape or outside click
+  useEffect(() => {
+    if (!controlsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setControlsOpen(false);
+    };
+    const onDown = (e: MouseEvent) => {
+      if (layersDrawerRef.current && !layersDrawerRef.current.contains(e.target as Node)) {
+        setControlsOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onDown);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onDown);
+    };
+  }, [controlsOpen]);
+
+  // Active timeline pill label
+  const activeTimelineLabel = useMemo(() => {
+    if (!fromDate && !toDate) return "All Program";
+    if (fromDate && toDate) {
+      const fYm = fromDate.slice(0, 7);
+      const tYm = toDate.slice(0, 7);
+      if (fYm === tYm && fromDate.endsWith("-01")) return formatMonthShort(fYm);
+      return `${formatMonthShort(fYm)} – ${formatMonthShort(tYm)}`;
+    }
+    if (fromDate) return `From ${formatMonthShort(fromDate.slice(0, 7))}`;
+    return `To ${formatMonthShort(toDate.slice(0, 7))}`;
+  }, [fromDate, toDate]);
+
+  // Time-lapse playback loop
+  useEffect(() => {
+    if (!isPlaying || timelineBuckets.length < 2) return;
+    const timer = setInterval(() => {
+      setPlayIdx((prev) => {
+        const next = (prev + 1) % timelineBuckets.length;
+        const startBucket = playMode === "cumulative" ? timelineBuckets[0] : timelineBuckets[next];
+        const endBucket = timelineBuckets[next];
+        setFromDate(monthFirstDay(startBucket.month));
+        setToDate(monthLastDay(endBucket.month));
+        return next;
+      });
+    }, 1150);
+    return () => clearInterval(timer);
+  }, [isPlaying, playMode, timelineBuckets]);
+
+  const handleTogglePlay = useCallback(() => {
+    if (timelineBuckets.length < 2) return;
+    if (isPlaying) {
+      setIsPlaying(false);
+      return;
+    }
+    const startIdx = playIdx >= timelineBuckets.length - 1 ? 0 : playIdx;
+    setPlayIdx(startIdx);
+    const startB = playMode === "cumulative" ? timelineBuckets[0] : timelineBuckets[startIdx];
+    const endB = timelineBuckets[startIdx];
+    setFromDate(monthFirstDay(startB.month));
+    setToDate(monthLastDay(endB.month));
+    setIsPlaying(true);
+  }, [isPlaying, playIdx, playMode, timelineBuckets]);
+
+  const handleTerrainSelect = useCallback((mode: TerrainModeId) => {
+    if (mode !== "satellite3d") {
+      lastNonSatelliteRef.current = mode;
+    }
+    setTerrainMode(mode);
+  }, []);
+
+  const handleSatelliteQuickToggle = useCallback(() => {
+    setTerrainMode((prev) => {
+      if (prev === "satellite3d") return lastNonSatelliteRef.current;
+      lastNonSatelliteRef.current = prev;
+      return "satellite3d";
+    });
+  }, []);
+
+  // Build query string helper
+  const buildRangeQs = useCallback((f: string, t: string, incOut: boolean) => {
+    const params = new URLSearchParams();
+    if (f) params.set("from", f);
+    if (t) params.set("to", t);
+    if (incOut) params.set("includeOutliers", "true");
+    const s = params.toString();
+    return s ? `?${s}` : "";
+  }, []);
 
   // Fetch authorized summary
-  const fetchSummary = useCallback(async (monthVal: string) => {
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const qs = monthVal ? `?month=${encodeURIComponent(monthVal)}` : "";
-      const res = await fetch(`/api/v1/map/summary${qs}`, { cache: "no-store" });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(body.error || `Failed to load GIS summary (${res.status})`);
+  const fetchSummary = useCallback(
+    async (f: string, t: string, incOut: boolean) => {
+      if (summaryAbortRef.current) summaryAbortRef.current.abort();
+      const ctrl = new AbortController();
+      summaryAbortRef.current = ctrl;
+
+      setLoading((prev) => (summary ? prev : true));
+      setErrorMsg(null);
+      try {
+        const res = await fetch(`/api/v1/map/summary${buildRangeQs(f, t, incOut)}`, {
+          cache: "no-store",
+          signal: ctrl.signal,
+        });
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(body.error || `Failed to load GIS summary (${res.status})`);
+        }
+        const data = (await res.json()) as SummaryResponse;
+        setSummary(data);
+        if (onScopeChange) {
+          onScopeChange(
+            data.scope === "ALL"
+              ? "All 8 States"
+              : data.nodes.map((n) => n.name).join(", ") || "Assigned Scope"
+          );
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") return;
+        setErrorMsg(err instanceof Error ? err.message : "Failed to load GIS summary");
+      } finally {
+        setLoading(false);
       }
-      const data = (await res.json()) as SummaryResponse;
-      setSummary(data);
-      if (onScopeChange) {
-        onScopeChange(
-          data.scope === "ALL"
-            ? "All 8 States"
-            : data.nodes.map((n) => n.name).join(", ") || "Assigned Scope"
-        );
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to load GIS summary");
-    } finally {
-      setLoading(false);
-    }
-  }, [onScopeChange]);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [buildRangeQs, onScopeChange]
+  );
 
   useEffect(() => {
-    void fetchSummary(selectedMonth);
-  }, [fetchSummary, selectedMonth]);
+    void fetchSummary(fromDate, toDate, includeOutliers);
+  }, [fetchSummary, fromDate, includeOutliers, toDate]);
 
-  // Fetch single-state district drilldown
-  const fetchStateDrilldown = useCallback(async (code: string, monthVal: string) => {
-    setDrilldownLoading(true);
-    try {
-      const qs = monthVal ? `?month=${encodeURIComponent(monthVal)}` : "";
-      const res = await fetch(`/api/v1/map/state/${encodeURIComponent(code)}${qs}`, {
-        cache: "no-store",
-      });
-      if (!res.ok) {
-        setDrilldown(null);
+  // Fetch single-state district drilldown with client-side cache + AbortController
+  const fetchStateDrilldown = useCallback(
+    async (code: string, f: string, t: string, incOut: boolean) => {
+      const upper = code.toUpperCase();
+      // Strict RBAC client guard (server also enforces 403)
+      if (!isPmRef.current && !nodesRef.current.some((n) => n.code === upper)) {
         return;
       }
-      const data = (await res.json()) as StateDrilldownPayload;
-      setDrilldown(data);
-    } catch {
-      setDrilldown(null);
-    } finally {
-      setDrilldownLoading(false);
-    }
-  }, []);
+
+      const cacheKey = `${upper}|${f}|${t}|${incOut ? "1" : "0"}`;
+      const cached = drillCacheRef.current.get(cacheKey);
+      if (cached) {
+        setDrilldown(cached);
+        setDrilldownLoading(false);
+        return;
+      }
+
+      if (drillAbortRef.current) drillAbortRef.current.abort();
+      const ctrl = new AbortController();
+      drillAbortRef.current = ctrl;
+
+      setDrilldownLoading(true);
+      try {
+        const res = await fetch(
+          `/api/v1/map/state/${encodeURIComponent(upper)}${buildRangeQs(f, t, incOut)}`,
+          { cache: "no-store", signal: ctrl.signal }
+        );
+        if (!res.ok) {
+          if (res.status !== 403) setDrilldown(null);
+          return;
+        }
+        const data = (await res.json()) as StateDrilldownPayload;
+        drillCacheRef.current.set(cacheKey, data);
+        if (selectedStateRef.current === upper) {
+          setDrilldown(data);
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") return;
+      } finally {
+        setDrilldownLoading(false);
+      }
+    },
+    [buildRangeQs]
+  );
 
   // Load state TopoJSON from local /geojson/** (cached in memory)
   const loadStateGeoJson = useCallback(async (code: string): Promise<FeatureCollection> => {
@@ -350,34 +554,91 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
     }
   }, []);
 
-  // Fly to a state's bounding box
+  // Fly to a state's bounding box and open drawer
   const flyToState = useCallback(
-    (code: string) => {
-      const cfg = getGisStateConfig(code);
+    (code: string, districtKeyToFocus?: string | null) => {
+      const upper = code.toUpperCase();
+      if (!isPmRef.current && !nodesRef.current.some((n) => n.code === upper)) return;
+      const cfg = getGisStateConfig(upper);
       const map = mapRef.current;
       if (!cfg) return;
       setSelectedStateCode(cfg.code);
-      void fetchStateDrilldown(cfg.code, selectedMonth);
+      setSelectedDistrictKey(districtKeyToFocus || null);
+      setDrawerOpen(true);
+      void fetchStateDrilldown(cfg.code, fromRef.current, toRef.current, outliersRef.current);
       if (map) {
         map.fitBounds(
           [
             [cfg.bbox[0], cfg.bbox[1]],
             [cfg.bbox[2], cfg.bbox[3]],
           ],
-          { padding: { top: 88, bottom: 110, left: 60, right: 340 }, pitch: 50, duration: 1100 }
+          {
+            padding: { top: 82, bottom: 90, left: 64, right: 340 },
+            pitch: 48,
+            duration: 950,
+            maxZoom: Math.max(DISTRICT_DRILLDOWN_ENTER_ZOOM + 0.35, cfg.defaultZoom),
+          }
         );
       }
     },
-    [fetchStateDrilldown, selectedMonth]
+    [fetchStateDrilldown]
   );
 
+  // Semantic zoom handler (debounced 180ms): auto-detects authorized state under viewport center
+  const handleViewportZoomCheck = useCallback(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const z = map.getZoom();
+    setCurrentZoom(z);
+    const center = map.getCenter();
+    const authNodes = nodesRef.current;
+    if (authNodes.length === 0) return;
+
+    // Precise point-in-polygon check against already-cached TopoJSONs
+    let preciseMatch: string | null = null;
+    if (z >= DISTRICT_DRILLDOWN_ENTER_ZOOM) {
+      for (const n of authNodes) {
+        const cached = geoCacheRef.current.get(n.code);
+        if (!cached) continue;
+        const hit = cached.features.some((f) => pointInGeometry(center.lng, center.lat, f.geometry));
+        if (hit) {
+          preciseMatch = n.code;
+          break;
+        }
+      }
+    }
+
+    const nextCode = resolveZoomDrilldownState({
+      zoom: z,
+      center: [center.lng, center.lat],
+      currentStateCode: selectedStateRef.current,
+      authorizedStates: authNodes,
+      isPm: isPmRef.current,
+      preciseMatchCode: preciseMatch,
+    });
+
+    if (nextCode !== selectedStateRef.current) {
+      setSelectedStateCode(nextCode);
+      setSelectedDistrictKey(null);
+      if (nextCode) {
+        void fetchStateDrilldown(nextCode, fromRef.current, toRef.current, outliersRef.current);
+      } else {
+        setDrilldown(null);
+        setDrawerOpen(false);
+      }
+    }
+  }, [fetchStateDrilldown]);
+
   // Auto-select single assigned state for SPM/M&E users once summary loads
+  const autoFlownRef = useRef(false);
   useEffect(() => {
-    if (!summary || selectedStateCode) return;
+    if (!summary || autoFlownRef.current) return;
     if (!isPm && summary.nodes.length === 1) {
+      autoFlownRef.current = true;
       const only = summary.nodes[0];
       setSelectedStateCode(only.code);
-      void fetchStateDrilldown(only.code, selectedMonth);
+      setDrawerOpen(true);
+      void fetchStateDrilldown(only.code, fromDate, toDate, includeOutliers);
       const map = mapRef.current;
       if (map) {
         map.fitBounds(
@@ -385,20 +646,25 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
             [only.bbox[0], only.bbox[1]],
             [only.bbox[2], only.bbox[3]],
           ],
-          { padding: { top: 88, bottom: 110, left: 60, right: 340 }, pitch: 50, duration: 900 }
+          {
+            padding: { top: 82, bottom: 90, left: 64, right: 340 },
+            pitch: 48,
+            duration: 900,
+            maxZoom: Math.max(DISTRICT_DRILLDOWN_ENTER_ZOOM + 0.35, only.defaultZoom),
+          }
         );
       }
     }
-  }, [fetchStateDrilldown, isPm, selectedMonth, selectedStateCode, summary]);
+  }, [fetchStateDrilldown, fromDate, includeOutliers, isPm, summary, toDate]);
 
-  // Refetch active drilldown when month filter changes
+  // Refetch active drilldown when timeline range or outlier toggle changes
   useEffect(() => {
     if (selectedStateCode) {
-      void fetchStateDrilldown(selectedStateCode, selectedMonth);
+      void fetchStateDrilldown(selectedStateCode, fromDate, toDate, includeOutliers);
     }
-  }, [fetchStateDrilldown, selectedMonth, selectedStateCode]);
+  }, [fetchStateDrilldown, fromDate, includeOutliers, selectedStateCode, toDate]);
 
-  // Sync HHXR data layers, DEM terrain, hillshade, hypsometric relief & contours onto the MapLibre map
+  // Sync MapLibre layers whenever state, data, controls, or style change
   const syncLayers = useCallback(async () => {
     const map = mapRef.current;
     if (!map || !map.isStyleLoaded()) return;
@@ -416,10 +682,10 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
         intensity: cfg.dark ? 0.35 : 0.5,
       });
     } catch {
-      // Safe fallback for environments where sky/projection APIs aren't ready
+      // safe fallback
     }
 
-    // 2. DEM Terrain (Mapterhorn primary -> AWS Terrarium fallback)
+    // 2. DEM Terrain
     if (cfg.external && terrainMode !== "offline") {
       if (!map.getSource("hhxr-dem")) {
         const demSpec: RasterDEMSourceSpecification =
@@ -444,16 +710,11 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
       }
 
       try {
-        if (exaggeration > 0) {
-          map.setTerrain({ source: "hhxr-dem", exaggeration });
-        } else {
-          map.setTerrain(null);
-        }
+        map.setTerrain(exaggeration > 0 ? { source: "hhxr-dem", exaggeration } : null);
       } catch {
-        // ignore if style doesn't allow terrain
+        // ignore
       }
 
-      // Hillshade
       if (cfg.enableHillshade && !map.getLayer("hhxr-hillshade")) {
         const firstSymbol = map.getStyle().layers?.find((l) => l.type === "symbol")?.id;
         map.addLayer(
@@ -471,7 +732,6 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
         );
       }
 
-      // Hypsometric color-relief ramp (MapLibre GL JS v6 native layer)
       if (cfg.enableColorRelief && !map.getLayer("hhxr-color-relief")) {
         try {
           map.addLayer({
@@ -496,13 +756,12 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
             },
           });
         } catch {
-          // Graceful fallback if color-relief unsupported
+          // safe fallback
         }
       }
 
-      // Contours via maplibre-contour
       if (showContours) {
-        const dem = ensureContourDemSource(demSourceStatus === "aws");
+        const dem = ensureContourDemSource();
         if (dem && !map.getSource("hhxr-contours")) {
           map.addSource("hhxr-contours", {
             type: "vector",
@@ -565,7 +824,7 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
       }
     }
 
-    // 3. Neutral Ladakh geographic context (zero data)
+    // 3. Neutral Ladakh context (zero data)
     if (ladakhGeoRef.current && !map.getSource("hhxr-ladakh-context")) {
       map.addSource("hhxr-ladakh-context", {
         type: "geojson",
@@ -592,98 +851,74 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
       });
     }
 
-    // 4. Build authorized state/district polygons + pillars + heatmap points
+    // 4. Build state/district polygons, 3D pillars, labels & thermal hotspot points
     const stateFeatures: Array<Feature<Geometry>> = [];
     const pillarFeatures: Array<Feature<Polygon>> = [];
-    const labelFeatures: Array<Feature<Point>> = [];
+    const stateLabelFeatures: Array<Feature<Point>> = [];
+    const districtLabelFeatures: Array<Feature<Point>> = [];
 
-    const maxStateVal = Math.max(
-      1,
-      ...nodes.map((n) => getMetricValue(n, activeMetric))
-    );
+    const maxStateVal = metricCfg.isPercent
+      ? 100
+      : Math.max(1, ...nodes.map((n) => getMetricValue(n, activeMetric)));
 
-    const districtLookup = new Map<string, GisDistrictMetricNode>();
-    const drillGeoKeys: string[] = [];
-    let drillMaxVal = 1;
-
-    if (drilldown && drilldown.state.code === selectedStateCode) {
-      drillMaxVal = Math.max(
-        1,
-        ...drilldown.districts.map((d) => getMetricValue(d, activeMetric))
-      );
-      const fc = await loadStateGeoJson(drilldown.state.code);
-      for (const f of fc.features) {
-        const dName = String(f.properties?.district || f.properties?.NAME_2 || "");
-        const key = normalizeGeographicKey(dName);
-        if (key) drillGeoKeys.push(key);
-      }
-      for (const d of drilldown.districts) {
-        const matched = matchDistrictKey(
-          d.districtName,
-          d.facilities[0]?.name,
-          drillGeoKeys
-        );
-        if (matched) districtLookup.set(matched, d);
-        districtLookup.set(d.districtKey, d);
-      }
-    }
+    let activeLegendMin = 0;
+    let activeLegendMax = maxStateVal;
+    let isDistrictLegend = false;
+    let nextId = 1;
 
     for (const node of nodes) {
       const fc = await loadStateGeoJson(node.code);
-      const isDrilled = selectedStateCode === node.code && drilldown?.state.code === node.code;
+      const isDrilled =
+        selectedStateCode === node.code && drilldown?.state.code === node.code;
 
       if (isDrilled && drilldown) {
-        for (const f of fc.features) {
-          const dName = String(f.properties?.district || f.properties?.NAME_2 || "District");
-          const key = normalizeGeographicKey(dName);
-          const matchedNode = districtLookup.get(key);
-          const val = matchedNode ? getMetricValue(matchedNode, activeMetric) : 0;
-          const fillColor = matchedNode
-            ? interpolateRampColor(val, drillMaxVal, metricCfg)
-            : cfg.dark
-            ? "#1E293B"
-            : "#E2E8F0";
+        const hydrated = hydrateStateDistrictFeatures({
+          fc,
+          stateCode: node.code,
+          stateName: node.name,
+          districts: drilldown.districts,
+          metricId: activeMetric,
+          dark: cfg.dark,
+          idOffset: nextId,
+        });
+        nextId += hydrated.features.length + 1;
 
-          stateFeatures.push({
-            type: "Feature",
-            geometry: f.geometry,
-            properties: {
-              kind: "district",
-              stateCode: node.code,
-              stateName: node.name,
-              name: dName,
-              districtKey: key,
-              value: val,
-              fillColor,
-              screened: matchedNode?.screened || 0,
-              pendingFollowUp: matchedNode?.pendingFollowUp || 0,
-              diagnosedTotal: matchedNode?.diagnosedTotal || 0,
-              hasData: Boolean(matchedNode),
-            },
-          });
+        isDistrictLegend = true;
+        activeLegendMin = metricCfg.isPercent ? 0 : hydrated.drillMinVal;
+        activeLegendMax = hydrated.drillMaxVal;
 
-          const centroid = computePolygonCentroid(f.geometry);
-          if (centroid && matchedNode && val > 0) {
+        for (const hf of hydrated.features) {
+          stateFeatures.push(hf);
+          const props = hf.properties || {};
+          const hasData = Boolean(props.hasData);
+          const val = Number(props.value || 0);
+          const centroid = computePolygonCentroid(hf.geometry);
+          if (centroid && hasData && val > 0) {
             const normH = metricCfg.isPercent
               ? (val / 100) * 65_000
-              : (val / drillMaxVal) * 65_000;
+              : (val / Math.max(1, hydrated.drillMaxVal)) * 65_000;
             pillarFeatures.push({
               type: "Feature",
               geometry: buildCylinderPolygon(centroid[0], centroid[1], 0.14),
               properties: {
                 stateCode: node.code,
-                name: dName,
+                districtKey: String(props.districtKey || ""),
+                name: String(props.name || "District"),
                 value: val,
                 height: Math.max(4_000, normH),
-                fillColor,
+                fillColor: String(props.fillColor || "#DC2626"),
               },
             });
-            labelFeatures.push({
+          }
+          if (centroid) {
+            districtLabelFeatures.push({
               type: "Feature",
               geometry: { type: "Point", coordinates: centroid },
               properties: {
-                label: `${dName}\n${formatGisMetricValue(val, metricCfg)}`,
-                weight: Math.max(0.1, val / drillMaxVal),
+                label: hasData
+                  ? `${String(props.name)}\n${formatGisMetricValue(val, metricCfg)}`
+                  : String(props.name),
+                hasData,
               },
             });
           }
@@ -694,18 +929,30 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
         for (const f of fc.features) {
           stateFeatures.push({
             type: "Feature",
+            id: nextId++,
             geometry: f.geometry as Polygon | MultiPolygon,
             properties: {
               kind: "state",
               stateCode: node.code,
               stateName: node.name,
               name: node.name,
+              districtKey: "",
               value: val,
               fillColor,
+              hasData: node.screened > 0,
               screened: node.screened,
-              pendingFollowUp: node.pendingFollowUp,
+              suspected: node.suspected,
+              suspectedPct: node.suspectedPct,
+              referred: node.referred,
               diagnosedTotal: node.diagnosedTotal,
-              hasData: true,
+              tbDiagnosed: node.tbDiagnosed,
+              hivPositive: node.hivPositive,
+              tbTreatment: node.tbTreatment,
+              artInitiated: node.artInitiated,
+              tbLinkagePct: node.tbLinkagePct,
+              artLinkagePct: node.artLinkagePct,
+              pendingFollowUp: node.pendingFollowUp,
+              facilityCount: node.facilityCount,
             },
           });
         }
@@ -717,26 +964,64 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
           geometry: buildCylinderPolygon(node.center[0], node.center[1], 0.34),
           properties: {
             stateCode: node.code,
+            districtKey: "",
             name: node.name,
             value: val,
             height: Math.max(12_000, normH),
             fillColor,
           },
         });
-        labelFeatures.push({
+        stateLabelFeatures.push({
           type: "Feature",
           geometry: { type: "Point", coordinates: node.center },
           properties: {
             label: `${node.code} · ${formatGisMetricValue(val, metricCfg)}`,
-            weight: Math.max(0.15, val / maxStateVal),
+            stateCode: node.code,
           },
         });
       }
     }
 
-    const polysFC: FeatureCollection = { type: "FeatureCollection", features: stateFeatures };
-    const pillarsFC: FeatureCollection<Polygon> = { type: "FeatureCollection", features: pillarFeatures };
-    const labelsFC: FeatureCollection<Point> = { type: "FeatureCollection", features: labelFeatures };
+    setLegendRange({
+      min: activeLegendMin,
+      max: activeLegendMax,
+      isDistrict: isDistrictLegend,
+    });
+
+    // District-resolution thermal hotspots with log-normalized p95-clamped weights
+    const hotspotValues = hotspots.map((h) => getMetricValue(h, activeMetric));
+    const p95 = computeP95(hotspotValues);
+    const hotspotFeatures: Array<Feature<Point>> = hotspots.map((h) => {
+      const val = getMetricValue(h, activeMetric);
+      const weight = computeLogNormalizedWeight(val, p95, Boolean(metricCfg.isPercent));
+      const color = interpolateRampColor(
+        Math.min(val, metricCfg.isPercent ? 100 : p95),
+        metricCfg.isPercent ? 100 : p95,
+        metricCfg
+      );
+      return {
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [h.lng, h.lat] },
+        properties: {
+          stateCode: h.stateCode,
+          districtKey: h.districtKey,
+          name: h.districtName,
+          value: val,
+          weight,
+          radius: 4 + weight * 12,
+          color,
+          screened: h.screened,
+          suspected: h.suspected,
+          suspectedPct: h.suspectedPct,
+          referred: h.referred,
+          diagnosedTotal: h.diagnosedTotal,
+          pendingFollowUp: h.pendingFollowUp,
+          tbLinkagePct: h.tbLinkagePct,
+          artLinkagePct: h.artLinkagePct,
+          facilityCount: h.facilityCount,
+        },
+      };
+    });
 
     const upsertGeoSource = (id: string, data: FeatureCollection) => {
       const existing = map.getSource(id) as GeoJSONSource | undefined;
@@ -747,11 +1032,14 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
       }
     };
 
-    upsertGeoSource("hhxr-states", polysFC);
-    upsertGeoSource("hhxr-pillars", pillarsFC);
-    upsertGeoSource("hhxr-labels", labelsFC);
+    upsertGeoSource("hhxr-states", { type: "FeatureCollection", features: stateFeatures });
+    upsertGeoSource("hhxr-pillars", { type: "FeatureCollection", features: pillarFeatures });
+    upsertGeoSource("hhxr-state-labels", { type: "FeatureCollection", features: stateLabelFeatures });
+    upsertGeoSource("hhxr-district-labels", { type: "FeatureCollection", features: districtLabelFeatures });
+    upsertGeoSource("hhxr-hotspots", { type: "FeatureCollection", features: hotspotFeatures });
 
     // Choropleth fills
+    const fillOpacity = vizMode === "choropleth" ? 0.72 : vizMode === "pillars" ? 0.24 : 0.08;
     if (!map.getLayer("hhxr-state-fills")) {
       map.addLayer({
         id: "hhxr-state-fills",
@@ -759,31 +1047,51 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
         source: "hhxr-states",
         paint: {
           "fill-color": ["get", "fillColor"],
-          "fill-opacity": vizMode === "choropleth" ? 0.72 : vizMode === "pillars" ? 0.24 : 0.08,
+          "fill-opacity": fillOpacity,
         },
       });
     } else {
-      map.setPaintProperty(
-        "hhxr-state-fills",
-        "fill-opacity",
-        vizMode === "choropleth" ? 0.72 : vizMode === "pillars" ? 0.24 : 0.08
-      );
+      map.setPaintProperty("hhxr-state-fills", "fill-opacity", fillOpacity);
     }
 
-    // Crisp state/district borders
+    // Subtle district/state borders (delicate white hairlines in heatmap mode)
+    const lineColor =
+      vizMode === "heatmap"
+        ? cfg.dark
+          ? "rgba(255,255,255,0.28)"
+          : "rgba(15,23,42,0.26)"
+        : cfg.borderColor;
+    const lineWidth = vizMode === "heatmap" ? 0.75 : 1.05;
     if (!map.getLayer("hhxr-state-borders")) {
       map.addLayer({
         id: "hhxr-state-borders",
         type: "line",
         source: "hhxr-states",
         paint: {
-          "line-color": cfg.borderColor,
-          "line-width": 1.0,
-          "line-opacity": cfg.dark ? 0.7 : 0.55,
+          "line-color": lineColor,
+          "line-width": lineWidth,
+          "line-opacity": cfg.dark ? 0.75 : 0.6,
         },
       });
     } else {
-      map.setPaintProperty("hhxr-state-borders", "line-color", cfg.borderColor);
+      map.setPaintProperty("hhxr-state-borders", "line-color", lineColor);
+      map.setPaintProperty("hhxr-state-borders", "line-width", lineWidth);
+    }
+
+    // Feature-state hover highlight outline
+    if (!map.getLayer("hhxr-state-hover-line")) {
+      map.addLayer({
+        id: "hhxr-state-hover-line",
+        type: "line",
+        source: "hhxr-states",
+        paint: {
+          "line-color": cfg.dark ? "#FDE047" : "#0F172A",
+          "line-width": ["case", ["boolean", ["feature-state", "hover"], false], 2.8, 0],
+          "line-opacity": ["case", ["boolean", ["feature-state", "hover"], false], 1, 0],
+        },
+      });
+    } else {
+      map.setPaintProperty("hhxr-state-hover-line", "line-color", cfg.dark ? "#FDE047" : "#0F172A");
     }
 
     // 3D Pillars
@@ -808,28 +1116,48 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
       );
     }
 
-    // Heatmap layer
+    // District-resolution Inferno/Plasma Thermal Heatmap
+    const heatmapColorExpr: maplibregl.ExpressionSpecification = [
+      "interpolate",
+      ["linear"],
+      ["heatmap-density"],
+      ...THERMAL_HEATMAP_RAMP.flatMap(([stop, color]) => [stop, color]),
+    ];
+
     if (!map.getLayer("hhxr-heatmap")) {
       map.addLayer({
         id: "hhxr-heatmap",
         type: "heatmap",
-        source: "hhxr-labels",
+        source: "hhxr-hotspots",
         layout: { visibility: vizMode === "heatmap" ? "visible" : "none" },
         paint: {
           "heatmap-weight": ["get", "weight"],
-          "heatmap-intensity": 1.25,
-          "heatmap-radius": 42,
-          "heatmap-opacity": 0.88,
-          "heatmap-color": [
+          "heatmap-intensity": [
             "interpolate",
             ["linear"],
-            ["heatmap-density"],
-            0, "rgba(255,255,255,0)",
-            0.25, "#DBEAFE",
-            0.5, "#FDE047",
-            0.75, "#F97316",
-            1, "#B91C1C",
+            ["zoom"],
+            4, 1.15,
+            6.5, 1.55,
+            9, 1.15,
           ],
+          "heatmap-radius": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            4, 24,
+            6, 36,
+            8, 50,
+            10, 62,
+          ],
+          "heatmap-opacity": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            4, 0.92,
+            7, 0.88,
+            9, 0.08,
+          ],
+          "heatmap-color": heatmapColorExpr,
         },
       });
     } else {
@@ -840,13 +1168,61 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
       );
     }
 
-    // Labels
-    if (!map.getLayer("hhxr-metric-labels")) {
+    // Glowing proportional district hotspot circles fading in as heatmap cross-fades (z=7 -> z=9)
+    if (!map.getLayer("hhxr-hotspot-circles")) {
       map.addLayer({
-        id: "hhxr-metric-labels",
+        id: "hhxr-hotspot-circles",
+        type: "circle",
+        source: "hhxr-hotspots",
+        layout: { visibility: vizMode === "heatmap" ? "visible" : "none" },
+        paint: {
+          "circle-radius": ["get", "radius"],
+          "circle-color": [
+            "interpolate",
+            ["linear"],
+            ["get", "weight"],
+            0, "#2d1059",
+            0.35, "#a82268",
+            0.65, "#ea5a36",
+            0.85, "#f9b928",
+            1.0, "#fff7b2",
+          ],
+          "circle-stroke-color": "#FFFFFF",
+          "circle-stroke-width": 1.25,
+          "circle-opacity": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            4, 0.35,
+            6.8, 0.55,
+            8.5, 0.92,
+          ],
+          "circle-stroke-opacity": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            4, 0.25,
+            7, 0.85,
+          ],
+        },
+      });
+    } else {
+      map.setLayoutProperty(
+        "hhxr-hotspot-circles",
+        "visibility",
+        vizMode === "heatmap" ? "visible" : "none"
+      );
+    }
+
+    // National State Labels (visible when !drilled & z < 6.0)
+    if (!map.getLayer("hhxr-state-label-layer")) {
+      map.addLayer({
+        id: "hhxr-state-label-layer",
         type: "symbol",
-        source: "hhxr-labels",
+        source: "hhxr-state-labels",
+        maxzoom: 6.2,
         layout: {
+          visibility: showLabels ? "visible" : "none",
           "text-field": ["get", "label"],
           "text-size": 11.5,
           "text-font": ["Open Sans Bold", "Arial Unicode MS Bold"],
@@ -855,15 +1231,55 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
         paint: {
           "text-color": cfg.stateLabelColor,
           "text-halo-color": cfg.stateLabelHalo,
-          "text-halo-width": 1.8,
+          "text-halo-width": 1.9,
+          "text-opacity": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            5.5, 1,
+            6.05, 0,
+          ],
         },
       });
     } else {
-      map.setPaintProperty("hhxr-metric-labels", "text-color", cfg.stateLabelColor);
-      map.setPaintProperty("hhxr-metric-labels", "text-halo-color", cfg.stateLabelHalo);
+      map.setLayoutProperty("hhxr-state-label-layer", "visibility", showLabels ? "visible" : "none");
+      map.setPaintProperty("hhxr-state-label-layer", "text-color", cfg.stateLabelColor);
+      map.setPaintProperty("hhxr-state-label-layer", "text-halo-color", cfg.stateLabelHalo);
     }
 
-    // City labels in offline/satellite/hypsometric modes
+    // District Labels (fade in cleanly on drilldown / z >= 6.0, collision-avoided)
+    if (!map.getLayer("hhxr-district-label-layer")) {
+      map.addLayer({
+        id: "hhxr-district-label-layer",
+        type: "symbol",
+        source: "hhxr-district-labels",
+        layout: {
+          visibility: showLabels ? "visible" : "none",
+          "text-field": ["get", "label"],
+          "text-size": 10.5,
+          "text-font": ["Open Sans Bold", "Arial Unicode MS Bold"],
+          "text-allow-overlap": false,
+          "text-optional": true,
+        },
+        paint: {
+          "text-color": cfg.stateLabelColor,
+          "text-halo-color": cfg.stateLabelHalo,
+          "text-halo-width": 1.6,
+          "text-opacity": [
+            "case",
+            ["boolean", ["get", "hasData"], false],
+            0.96,
+            0.55,
+          ],
+        },
+      });
+    } else {
+      map.setLayoutProperty("hhxr-district-label-layer", "visibility", showLabels ? "visible" : "none");
+      map.setPaintProperty("hhxr-district-label-layer", "text-color", cfg.stateLabelColor);
+      map.setPaintProperty("hhxr-district-label-layer", "text-halo-color", cfg.stateLabelHalo);
+    }
+
+    // Optional city dots in satellite/offline/hypsometric modes
     if (
       citiesGeoRef.current &&
       (terrainMode === "satellite3d" || terrainMode === "offline" || terrainMode === "hypsometric")
@@ -889,12 +1305,14 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
     drilldown,
     ensureContextGeoJson,
     exaggeration,
+    hotspots,
     loadStateGeoJson,
     metricCfg,
     nodes,
     projection,
     selectedStateCode,
     showContours,
+    showLabels,
     terrainMode,
     vizMode,
   ]);
@@ -917,7 +1335,6 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
     });
 
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "bottom-right");
-    map.addControl(new maplibregl.ScaleControl({ maxWidth: 110, unit: "metric" }), "bottom-left");
 
     map.on("style.load", () => {
       setStyleRevision((r) => r + 1);
@@ -948,25 +1365,133 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
       setCursorInfo({ lng: ev.lngLat.lng, lat: ev.lngLat.lat, elevM: elev });
     });
 
+    const clearHover = () => {
+      if (hoveredIdRef.current !== null && map.getSource("hhxr-states")) {
+        try {
+          map.setFeatureState({ source: "hhxr-states", id: hoveredIdRef.current }, { hover: false });
+        } catch {
+          // ignore
+        }
+        hoveredIdRef.current = null;
+      }
+      setTooltip(null);
+      map.getCanvas().style.cursor = "";
+    };
+
+    map.on("mousemove", "hhxr-state-fills", (ev: MapLayerMouseEvent) => {
+      const feat = ev.features?.[0];
+      if (!feat) return;
+      map.getCanvas().style.cursor = "pointer";
+
+      const nextId = feat.id ?? null;
+      if (nextId !== hoveredIdRef.current) {
+        if (hoveredIdRef.current !== null && map.getSource("hhxr-states")) {
+          try {
+            map.setFeatureState({ source: "hhxr-states", id: hoveredIdRef.current }, { hover: false });
+          } catch {
+            // ignore
+          }
+        }
+        if (nextId !== null && map.getSource("hhxr-states")) {
+          try {
+            map.setFeatureState({ source: "hhxr-states", id: nextId }, { hover: true });
+          } catch {
+            // ignore
+          }
+        }
+        hoveredIdRef.current = nextId;
+      }
+
+      const p = feat.properties || {};
+      setTooltip({
+        x: ev.point.x,
+        y: ev.point.y,
+        kind: p.kind === "district" ? "district" : "state",
+        stateCode: String(p.stateCode || ""),
+        stateName: String(p.stateName || ""),
+        name: String(p.name || ""),
+        hasData: Boolean(p.hasData),
+        screened: Number(p.screened || 0),
+        suspected: Number(p.suspected || 0),
+        suspectedPct: Number(p.suspectedPct || 0),
+        referred: Number(p.referred || 0),
+        diagnosedTotal: Number(p.diagnosedTotal || 0),
+        pendingFollowUp: Number(p.pendingFollowUp || 0),
+        tbLinkagePct: Number(p.tbLinkagePct || 0),
+        artLinkagePct: Number(p.artLinkagePct || 0),
+        facilityCount: Number(p.facilityCount || 0),
+        value: Number(p.value || 0),
+      });
+    });
+    map.on("mouseleave", "hhxr-state-fills", clearHover);
+
+    map.on("mousemove", "hhxr-hotspot-circles", (ev: MapLayerMouseEvent) => {
+      const feat = ev.features?.[0];
+      if (!feat) return;
+      map.getCanvas().style.cursor = "pointer";
+      const p = feat.properties || {};
+      setTooltip({
+        x: ev.point.x,
+        y: ev.point.y,
+        kind: "hotspot",
+        stateCode: String(p.stateCode || ""),
+        stateName: String(getGisStateConfig(String(p.stateCode || ""))?.name || ""),
+        name: String(p.name || ""),
+        hasData: true,
+        screened: Number(p.screened || 0),
+        suspected: Number(p.suspected || 0),
+        suspectedPct: Number(p.suspectedPct || 0),
+        referred: Number(p.referred || 0),
+        diagnosedTotal: Number(p.diagnosedTotal || 0),
+        pendingFollowUp: Number(p.pendingFollowUp || 0),
+        tbLinkagePct: Number(p.tbLinkagePct || 0),
+        artLinkagePct: Number(p.artLinkagePct || 0),
+        facilityCount: Number(p.facilityCount || 0),
+        value: Number(p.value || 0),
+      });
+    });
+    map.on("mouseleave", "hhxr-hotspot-circles", clearHover);
+
+    map.on("click", "hhxr-hotspot-circles", (ev: MapLayerMouseEvent) => {
+      const p = ev.features?.[0]?.properties || {};
+      const code = String(p.stateCode || "");
+      const distKey = String(p.districtKey || "");
+      if (code) flyToState(code, distKey || null);
+    });
+
     map.on("click", "hhxr-state-fills", (ev: MapLayerMouseEvent) => {
-      const code = ev.features?.[0]?.properties?.stateCode;
-      if (typeof code === "string" && code) {
-        flyToState(code);
+      const p = ev.features?.[0]?.properties || {};
+      const code = String(p.stateCode || "");
+      const kind = String(p.kind || "state");
+      const distKey = String(p.districtKey || "");
+      if (!code) return;
+      if (kind === "district" && distKey) {
+        setSelectedStateCode(code);
+        setSelectedDistrictKey(distKey);
+        setDrawerOpen(true);
+      } else {
+        flyToState(code, null);
       }
     });
-    map.on("mouseenter", "hhxr-state-fills", () => {
-      map.getCanvas().style.cursor = "pointer";
-    });
-    map.on("mouseleave", "hhxr-state-fills", () => {
-      map.getCanvas().style.cursor = "";
-    });
+
+    const scheduleZoomCheck = () => {
+      if (zoomDebounceRef.current) clearTimeout(zoomDebounceRef.current);
+      zoomDebounceRef.current = setTimeout(() => {
+        handleViewportZoomCheck();
+      }, 180);
+    };
+    map.on("moveend", scheduleZoomCheck);
+    map.on("zoomend", scheduleZoomCheck);
 
     mapRef.current = map;
     return () => {
+      if (zoomDebounceRef.current) clearTimeout(zoomDebounceRef.current);
+      if (drillAbortRef.current) drillAbortRef.current.abort();
+      if (summaryAbortRef.current) summaryAbortRef.current.abort();
       map.remove();
       mapRef.current = null;
     };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Re-apply base style when terrain mode or DEM fallback changes
@@ -983,12 +1508,11 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
     map.setStyle(resolveTerrainBaseStyle(terrainMode));
   }, [demSourceStatus, terrainMode]);
 
-  // Sync layers whenever state/data/controls/style change
   useEffect(() => {
     void syncLayers();
   }, [syncLayers, styleRevision]);
 
-  // PNG Snapshot Export (title, role scope, active metric stamped cleanly)
+  // PNG Snapshot Export
   const handleExportPng = useCallback(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -1001,7 +1525,6 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
       if (!ctx) return;
       ctx.drawImage(src, 0, 0);
 
-      // Stamp crisp Swiss header banner on bottom-left
       const pad = 20;
       const barH = 64;
       ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
@@ -1018,11 +1541,15 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
           : isPm
           ? "All 8 HHXR States"
           : nodes.map((n) => n.name).join(", ");
-      ctx.fillText(`SAMADHAAN HHXR · 3D GIS Atlas — ${metricCfg.label}`, pad + 16, out.height - barH - pad + 26);
+      ctx.fillText(
+        `SAMADHAAN HHXR · 3D GIS Atlas — ${metricCfg.label}`,
+        pad + 16,
+        out.height - barH - pad + 26
+      );
       ctx.font = "13px Inter, sans-serif";
       ctx.fillStyle = "#CBD5E1";
       ctx.fillText(
-        `Scope: ${scopeTxt}  |  Terrain: ${terrainCfg.label}  |  ${new Date().toISOString().slice(0, 10)}`,
+        `Scope: ${scopeTxt}  |  Terrain: ${terrainCfg.label}  |  ${activeTimelineLabel}`,
         pad + 16,
         out.height - barH - pad + 48
       );
@@ -1034,31 +1561,33 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
     } catch {
       // ignore tainted canvas errors
     }
-  }, [activeMetric, drilldown, isPm, metricCfg.label, nodes, selectedStateCode, terrainCfg.label]);
+  }, [activeMetric, activeTimelineLabel, drilldown, isPm, metricCfg.label, nodes, selectedStateCode, terrainCfg.label]);
 
   const handleResetCamera = useCallback(() => {
     const map = mapRef.current;
     if (!map) return;
     if (isPm) {
       setSelectedStateCode(null);
+      setSelectedDistrictKey(null);
+      setDrawerOpen(false);
       setDrilldown(null);
       map.flyTo({
         center: INDIA_OVERVIEW_CAMERA.center,
         zoom: INDIA_OVERVIEW_CAMERA.zoom,
         pitch: INDIA_OVERVIEW_CAMERA.pitch,
         bearing: INDIA_OVERVIEW_CAMERA.bearing,
-        duration: 950,
+        duration: 900,
       });
     } else if (nodes[0]) {
-      flyToState(nodes[0].code);
+      flyToState(nodes[0].code, null);
     }
   }, [flyToState, isPm, nodes]);
 
-  // Quick search across authorized states & active drilldown districts
+  // Quick search across authorized states & active drilldown districts + hotspots
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
-    const out: Array<{ label: string; sub: string; stateCode: string }> = [];
+    const out: Array<{ label: string; sub: string; stateCode: string; districtKey?: string }> = [];
     for (const n of nodes) {
       if (n.name.toLowerCase().includes(q) || n.code.toLowerCase().includes(q)) {
         out.push({
@@ -1068,183 +1597,213 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
         });
       }
     }
-    if (drilldown) {
-      for (const d of drilldown.districts) {
-        if (d.districtName.toLowerCase().includes(q)) {
-          out.push({
-            label: d.districtName,
-            sub: `${drilldown.state.code} District · ${formatGisMetricValue(getMetricValue(d, activeMetric), metricCfg)}`,
-            stateCode: drilldown.state.code,
-          });
-        }
+    const distSeen = new Set<string>();
+    for (const h of hotspots) {
+      if (h.districtName.toLowerCase().includes(q)) {
+        const k = `${h.stateCode}:${h.districtKey}`;
+        if (distSeen.has(k)) continue;
+        distSeen.add(k);
+        out.push({
+          label: h.districtName,
+          sub: `${h.stateCode} District · ${formatGisMetricValue(getMetricValue(h, activeMetric), metricCfg)}`,
+          stateCode: h.stateCode,
+          districtKey: h.districtKey,
+        });
       }
     }
     return out.slice(0, 8);
-  }, [activeMetric, drilldown, metricCfg, nodes, searchQuery]);
+  }, [activeMetric, hotspots, metricCfg, nodes, searchQuery]);
 
   const activeNode = useMemo(() => {
     if (!selectedStateCode) return null;
     return nodes.find((n) => n.code === selectedStateCode) || null;
   }, [nodes, selectedStateCode]);
 
-  const maxLegendVal = useMemo(() => {
-    if (metricCfg.isPercent) return 100;
-    if (drilldown && drilldown.state.code === selectedStateCode && drilldown.districts.length > 0) {
-      return Math.max(1, ...drilldown.districts.map((d) => getMetricValue(d, activeMetric)));
-    }
-    return Math.max(1, ...nodes.map((n) => getMetricValue(n, activeMetric)));
-  }, [activeMetric, drilldown, metricCfg.isPercent, nodes, selectedStateCode]);
+  const activeDistrict = useMemo(() => {
+    if (!selectedDistrictKey || !drilldown) return null;
+    return drilldown.districts.find((d) => d.districtKey === selectedDistrictKey) || null;
+  }, [drilldown, selectedDistrictKey]);
+
+  const drawerTarget = activeDistrict || activeNode;
+  const isHeatmap = vizMode === "heatmap";
 
   return (
-    <div className="relative w-full h-[calc(100vh-56px)] min-h-[560px] overflow-hidden bg-[#E2E8F0]">
+    <div className="relative w-full h-[100dvh] overflow-hidden bg-[#E2E8F0] [&_.maplibregl-ctrl-bottom-right]:!bottom-2 [&_.maplibregl-ctrl-bottom-right]:!right-2 [&_.maplibregl-ctrl-attrib]:!text-[9.5px]">
       {/* Full-Bleed MapLibre GL JS v6 Canvas */}
       <div ref={mapContainerRef} className="w-full h-full" />
 
-      {/* Top-Left Floating Neo-Brutalist Control Bar: Search + 6-Metric Cascade Lens + Month */}
-      <div className="absolute top-3 left-3 z-20 flex flex-col gap-2 max-w-[calc(100vw-1.5rem)] sm:max-w-[720px] pointer-events-none">
-        <div className="flex flex-wrap items-center gap-2 pointer-events-auto">
-          {/* Quick Search */}
-          <div className="relative w-52 sm:w-60">
-            <Search className="w-3.5 h-3.5 text-slate-600 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={isPm ? "Search state / district..." : "Search district..."}
-              aria-label="Search authorized state or district"
-              className="w-full h-9 pl-8 pr-3 bg-white/95 border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#0F172A] text-[12px] font-semibold text-[#0F172A] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500"
-            />
-            {searchResults.length > 0 && (
-              <div className="absolute left-0 right-0 top-full mt-1 bg-white border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[3px_3px_0_#0F172A] z-30 overflow-hidden">
-                {searchResults.map((res, idx) => (
-                  <button
-                    key={`${res.stateCode}-${res.label}-${idx}`}
-                    type="button"
-                    onClick={() => {
-                      flyToState(res.stateCode);
-                      setSearchQuery("");
-                    }}
-                    className="w-full px-3 py-2 text-left hover:bg-[#F1F5F9] flex items-center justify-between gap-2 text-[11.5px] cursor-pointer border-b last:border-b-0 border-slate-200"
-                  >
-                    <span className="font-bold text-[#0F172A] truncate">{res.label}</span>
-                    <span className="text-[10.5px] font-mono text-slate-600 shrink-0">
-                      {res.sub}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+      {/* 1. TOP-LEFT HUD: Back to Dashboard + Role Chip + Search + Reset + PNG */}
+      <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-1.5 max-w-[calc(100vw-24px)] lg:max-w-[54vw]">
+        <Link
+          href={backHref}
+          data-testid="map-back-dashboard-btn"
+          className="inline-flex items-center gap-1.5 h-9 px-3 bg-white/95 border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#0F172A] text-[11.5px] font-extrabold text-[#0F172A] hover:bg-[#F1F5F9] transition-colors shrink-0"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>Dashboard</span>
+        </Link>
 
-          {/* Month Filter */}
-          {availableMonths.length > 0 && (
-            <select
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
-              aria-label="Filter by screening month"
-              className="h-9 px-2.5 bg-white/95 border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#0F172A] text-[11.5px] font-bold text-[#0F172A] cursor-pointer"
-            >
-              <option value="">All Months</option>
-              {availableMonths.map((ym) => (
-                <option key={ym} value={ym}>
-                  {ym}
-                </option>
+        <span className="hidden sm:inline-flex items-center h-9 px-2.5 bg-[#0F172A] text-white border-[1.5px] border-[#0F172A] rounded-[2px] text-[10.5px] font-extrabold uppercase tracking-[0.06em] shrink-0">
+          {roleBadgeText}
+        </span>
+
+        {/* Search */}
+        <div className="relative w-44 sm:w-52">
+          <Search className="w-3.5 h-3.5 text-slate-600 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={isPm ? "Search state / district…" : "Search district…"}
+            aria-label="Search authorized state or district"
+            className="w-full h-9 pl-8 pr-2.5 bg-white/95 border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#0F172A] text-[11.5px] font-semibold text-[#0F172A] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500"
+          />
+          {searchResults.length > 0 && (
+            <div className="absolute left-0 right-0 top-full mt-1 bg-white border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[3px_3px_0_#0F172A] z-40 overflow-hidden">
+              {searchResults.map((res, idx) => (
+                <button
+                  key={`${res.stateCode}-${res.label}-${idx}`}
+                  type="button"
+                  onClick={() => {
+                    flyToState(res.stateCode, res.districtKey || null);
+                    setSearchQuery("");
+                  }}
+                  className="w-full px-3 py-2 text-left hover:bg-[#F1F5F9] flex items-center justify-between gap-2 text-[11.5px] cursor-pointer border-b last:border-b-0 border-slate-200"
+                >
+                  <span className="font-bold text-[#0F172A] truncate">{res.label}</span>
+                  <span className="text-[10px] font-mono text-slate-600 shrink-0">{res.sub}</span>
+                </button>
               ))}
-            </select>
+            </div>
           )}
-
-          {/* Reset Camera */}
-          <button
-            type="button"
-            onClick={handleResetCamera}
-            title={isPm ? "Reset to India Overview" : "Center on State"}
-            className="inline-flex items-center gap-1.5 h-9 px-2.5 bg-white/95 border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#0F172A] text-[11.5px] font-bold text-[#0F172A] hover:bg-[#F8FAFC] cursor-pointer"
-          >
-            <Compass className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{isPm ? "India" : "Center"}</span>
-          </button>
-
-          {/* PNG Export */}
-          <button
-            type="button"
-            onClick={handleExportPng}
-            title="Export PNG snapshot"
-            aria-label="Export PNG snapshot"
-            className="inline-flex items-center gap-1.5 h-9 px-2.5 bg-white/95 border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#0F172A] text-[11.5px] font-bold text-[#0F172A] hover:bg-[#F8FAFC] cursor-pointer"
-          >
-            <Camera className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">PNG</span>
-          </button>
         </div>
 
-        {/* 6-Metric Cascade Lens Pills */}
-        <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
-          {GIS_METRICS.map((m) => {
-            const active = m.id === activeMetric;
-            return (
-              <button
-                key={m.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setActiveMetric(m.id)}
-                className={`h-7 px-2.5 rounded-[2px] border-[1.5px] border-[#0F172A] text-[11px] font-bold tracking-[0.01em] transition-colors cursor-pointer ${
-                  active
-                    ? "bg-[#0F172A] text-white shadow-none"
-                    : "bg-white/95 text-[#0F172A] shadow-[1.5px_1.5px_0_#0F172A] hover:bg-[#F1F5F9]"
-                }`}
-              >
-                <span
-                  className="inline-block w-2 h-2 rounded-[1px] mr-1.5 align-middle"
-                  style={{ backgroundColor: m.accentHex }}
-                />
-                {m.shortLabel}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Bottom-Left Terrain & View Control Deck */}
-      <div className="absolute bottom-8 left-3 z-20 max-w-[calc(100vw-1.5rem)] sm:max-w-[560px]">
         <button
           type="button"
-          onClick={() => setControlsOpen((o) => !o)}
-          className="mb-1.5 inline-flex items-center gap-1.5 h-7 px-2.5 bg-white/95 border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[1.5px_1.5px_0_#0F172A] text-[10.5px] font-extrabold uppercase tracking-[0.06em] text-[#0F172A] cursor-pointer"
+          onClick={handleResetCamera}
+          title={isPm ? "Reset to India Overview" : "Center on State"}
+          className="inline-flex items-center gap-1 h-9 px-2.5 bg-white/95 border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#0F172A] text-[11.5px] font-bold text-[#0F172A] hover:bg-[#F1F5F9] cursor-pointer shrink-0"
         >
-          <Layers className="w-3.5 h-3.5" />
-          <span>Terrain &amp; Layers</span>
+          <Compass className="w-3.5 h-3.5" />
+          <span className="hidden md:inline">{isPm ? "India" : "Center"}</span>
         </button>
 
+        <button
+          type="button"
+          onClick={handleExportPng}
+          title="Export PNG snapshot"
+          aria-label="Export PNG snapshot"
+          className="inline-flex items-center gap-1 h-9 px-2.5 bg-white/95 border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#0F172A] text-[11.5px] font-bold text-[#0F172A] hover:bg-[#F1F5F9] cursor-pointer shrink-0"
+        >
+          <Camera className="w-3.5 h-3.5" />
+          <span className="hidden md:inline">PNG</span>
+        </button>
+      </div>
+
+      {/* 2. TOP-RIGHT HUD: 6 Cascade Metric Pills */}
+      <div
+        role="group"
+        aria-label="Cascade metric lens"
+        className="hidden sm:flex flex-wrap justify-end items-center gap-1.5 absolute top-3 right-3 z-20 max-w-[44vw]"
+      >
+        {GIS_METRICS.map((m) => {
+          const active = m.id === activeMetric;
+          return (
+            <button
+              key={m.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => setActiveMetric(m.id)}
+              className={`h-8 px-2.5 rounded-[2px] border-[1.5px] border-[#0F172A] text-[11px] font-bold tracking-[0.01em] transition-colors cursor-pointer shrink-0 ${
+                active
+                  ? "bg-[#0F172A] text-white shadow-none"
+                  : "bg-white/95 text-[#0F172A] shadow-[1.5px_1.5px_0_#0F172A] hover:bg-[#F1F5F9]"
+              }`}
+            >
+              <span
+                className="inline-block w-2 h-2 rounded-[1px] mr-1.5 align-middle"
+                style={{ backgroundColor: m.accentHex }}
+              />
+              {m.shortLabel}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 3. BOTTOM-LEFT: Vertical TERRAIN & LAYERS Drawer */}
+      <div ref={layersDrawerRef} className="absolute bottom-3 left-3 z-30 flex flex-col items-start">
         {controlsOpen && (
-          <div className="bg-white/95 backdrop-blur-sm border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[3px_3px_0_#0F172A] p-2.5 space-y-2">
-            {/* 7 Zero-Key Terrain Modes */}
-            <div className="flex flex-wrap gap-1">
+          <div
+            role="dialog"
+            aria-label="Terrain and Layers"
+            className="mb-2 w-[272px] max-h-[70dvh] overflow-y-auto bg-white/95 backdrop-blur-md border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[4px_4px_0_#0F172A] p-2.5 space-y-3"
+          >
+            <div className="flex items-center justify-between pb-1.5 border-b-[1.5px] border-[#0F172A]">
+              <span className="text-[10.5px] font-extrabold uppercase tracking-[0.08em] text-[#0F172A]">
+                Terrain &amp; Basemap
+              </span>
+              <button
+                type="button"
+                onClick={() => setControlsOpen(false)}
+                aria-label="Close layers drawer"
+                className="p-0.5 text-slate-500 hover:text-[#0F172A] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Section 1: Vertical List of 7 Terrain Modes */}
+            <div className="flex flex-col gap-1">
               {TERRAIN_MODES.map((m) => {
                 const active = m.id === terrainMode;
                 return (
                   <button
                     key={m.id}
                     type="button"
-                    title={m.description}
                     aria-pressed={active}
-                    onClick={() => setTerrainMode(m.id)}
-                    className={`h-7 px-2 rounded-[2px] border text-[10.5px] font-bold cursor-pointer transition-colors ${
+                    onClick={() => handleTerrainSelect(m.id)}
+                    className={`w-full flex items-center gap-2.5 px-2 py-1.5 rounded-[2px] border text-left transition-colors cursor-pointer ${
                       active
                         ? "border-[#0F172A] bg-[#0F172A] text-white"
-                        : "border-slate-300 bg-[#F8FAFC] text-[#0F172A] hover:border-[#0F172A]"
+                        : "border-slate-200 bg-[#F8FAFC] text-[#0F172A] hover:border-[#0F172A]"
                     }`}
                   >
-                    {m.shortLabel}
+                    <span
+                      className="w-8 h-6 rounded-[2px] border border-[#0F172A]/40 shrink-0"
+                      style={{ background: m.swatch }}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[11px] font-extrabold leading-tight truncate">
+                        {m.label}
+                      </span>
+                      <span
+                        className={`block text-[9.5px] leading-tight truncate ${
+                          active ? "text-slate-300" : "text-slate-500"
+                        }`}
+                      >
+                        {m.hint}
+                      </span>
+                    </span>
+                    {active && <Check className="w-3.5 h-3.5 shrink-0 text-emerald-300" />}
                   </button>
                 );
               })}
             </div>
 
-            {/* Second Row: Exaggeration, Globe/Mercator, Contours, Viz Mode */}
-            <div className="flex flex-wrap items-center gap-2.5 pt-1 border-t border-slate-200 text-[10.5px] font-bold text-[#0F172A]">
-              <label className="inline-flex items-center gap-1.5">
-                <Mountain className="w-3.5 h-3.5 text-slate-600" />
-                <span>{exaggeration.toFixed(1)}×</span>
+            {/* Section 2: 3D & Overlays */}
+            <div className="pt-2 border-t border-slate-200 space-y-2">
+              <div className="text-[10px] font-extrabold uppercase tracking-[0.08em] text-slate-600">
+                3D &amp; Overlays
+              </div>
+
+              <label className="flex flex-col gap-1 text-[10.5px] font-bold text-[#0F172A]">
+                <span className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1">
+                    <Mountain className="w-3.5 h-3.5 text-slate-600" />
+                    Vertical Exaggeration
+                  </span>
+                  <span className="font-mono tabular-nums">{exaggeration.toFixed(1)}×</span>
+                </span>
                 <input
                   type="range"
                   min={0}
@@ -1253,80 +1812,194 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
                   value={exaggeration}
                   onChange={(e) => setExaggeration(Number(e.target.value))}
                   aria-label="Terrain elevation exaggeration"
-                  className="w-20 accent-[#0F172A] cursor-pointer"
+                  className="w-full accent-[#0F172A] cursor-pointer"
                 />
               </label>
 
-              <button
-                type="button"
-                onClick={() => setProjection((p) => (p === "globe" ? "mercator" : "globe"))}
-                className="inline-flex items-center gap-1 h-6 px-2 rounded-[2px] border border-[#0F172A] bg-[#F8FAFC] hover:bg-[#E2E8F0] cursor-pointer"
-              >
-                <Globe className="w-3 h-3" />
-                {projection === "globe" ? "Globe" : "Mercator"}
-              </button>
+              <div className="grid grid-cols-3 gap-1">
+                <button
+                  type="button"
+                  aria-pressed={projection === "globe"}
+                  onClick={() => setProjection((p) => (p === "globe" ? "mercator" : "globe"))}
+                  className={`inline-flex items-center justify-center gap-1 h-7 px-1.5 rounded-[2px] border text-[10px] font-bold cursor-pointer ${
+                    projection === "globe"
+                      ? "border-[#0F172A] bg-[#0F172A] text-white"
+                      : "border-slate-300 bg-white text-[#0F172A]"
+                  }`}
+                >
+                  <Globe className="w-3 h-3" />
+                  <span>{projection === "globe" ? "Globe" : "Flat"}</span>
+                </button>
 
-              <button
-                type="button"
-                aria-pressed={showContours}
-                onClick={() => setShowContours((c) => !c)}
-                className={`h-6 px-2 rounded-[2px] border cursor-pointer ${
-                  showContours
-                    ? "border-[#0F172A] bg-[#E0F2FE] text-[#075985]"
-                    : "border-slate-300 bg-white text-slate-600"
-                }`}
-              >
-                Contours
-              </button>
+                <button
+                  type="button"
+                  aria-pressed={showContours}
+                  onClick={() => setShowContours((c) => !c)}
+                  className={`h-7 px-1.5 rounded-[2px] border text-[10px] font-bold cursor-pointer ${
+                    showContours
+                      ? "border-[#0F172A] bg-[#E0F2FE] text-[#075985]"
+                      : "border-slate-300 bg-white text-slate-600"
+                  }`}
+                >
+                  Contours
+                </button>
 
-              <div className="inline-flex rounded-[2px] border border-[#0F172A] overflow-hidden divide-x divide-[#0F172A]">
-                {(["choropleth", "pillars", "heatmap"] as const).map((vm) => (
-                  <button
-                    key={vm}
-                    type="button"
-                    aria-pressed={vizMode === vm}
-                    onClick={() => setVizMode(vm)}
-                    className={`h-6 px-2 text-[10px] font-bold uppercase cursor-pointer ${
-                      vizMode === vm
-                        ? "bg-[#0F172A] text-white"
-                        : "bg-white text-[#0F172A] hover:bg-slate-100"
-                    }`}
-                  >
-                    {vm === "choropleth" ? "Draped" : vm === "pillars" ? "3D Bars" : "Heat"}
-                  </button>
-                ))}
+                <button
+                  type="button"
+                  aria-pressed={showLabels}
+                  onClick={() => setShowLabels((l) => !l)}
+                  className={`inline-flex items-center justify-center gap-1 h-7 px-1.5 rounded-[2px] border text-[10px] font-bold cursor-pointer ${
+                    showLabels
+                      ? "border-[#0F172A] bg-[#DCFCE7] text-[#14532D]"
+                      : "border-slate-300 bg-white text-slate-600"
+                  }`}
+                >
+                  <Tag className="w-3 h-3" />
+                  <span>Labels</span>
+                </button>
               </div>
             </div>
           </div>
         )}
+
+        <button
+          type="button"
+          aria-expanded={controlsOpen}
+          onClick={() => setControlsOpen((o) => !o)}
+          className={`inline-flex items-center gap-1.5 h-9 px-3 border-[1.5px] border-[#0F172A] rounded-[2px] text-[11px] font-extrabold uppercase tracking-[0.06em] cursor-pointer transition-colors ${
+            controlsOpen
+              ? "bg-[#0F172A] text-white shadow-none"
+              : "bg-white/95 text-[#0F172A] shadow-[2px_2px_0_#0F172A] hover:bg-[#F1F5F9]"
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5" />
+          <span>Terrain &amp; Layers</span>
+        </button>
       </div>
 
-      {/* Bottom-Right Legend & Live Cursor Elevation Readout */}
-      <div className="hidden sm:flex flex-col items-end gap-1.5 absolute bottom-20 right-3 z-20 pointer-events-none">
-        <div className="bg-white/95 border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#0F172A] px-2.5 py-2 w-52 pointer-events-auto">
-          <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-[0.06em] text-[#0F172A] mb-1">
-            <span>{metricCfg.shortLabel}</span>
+      {/* 4. BOTTOM-CENTER: Floating Command Dock */}
+      <div className="hidden md:flex items-center gap-1.5 absolute bottom-3 left-1/2 -translate-x-1/2 z-30 bg-white/95 backdrop-blur-md border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[3px_3px_0_#0F172A] p-1">
+        {/* Render Mode Segmented Control */}
+        <div className="inline-flex rounded-[2px] border border-[#0F172A] overflow-hidden divide-x divide-[#0F172A]">
+          {(["choropleth", "pillars", "heatmap"] as const).map((vm) => (
+            <button
+              key={vm}
+              type="button"
+              aria-pressed={vizMode === vm}
+              onClick={() => setVizMode(vm)}
+              className={`h-7 px-2.5 text-[10.5px] font-extrabold uppercase tracking-[0.03em] cursor-pointer transition-colors ${
+                vizMode === vm
+                  ? "bg-[#0F172A] text-white"
+                  : "bg-white text-[#0F172A] hover:bg-slate-100"
+              }`}
+            >
+              {vm === "choropleth" ? "Draped" : vm === "pillars" ? "3D Bars" : "Heatmap"}
+            </button>
+          ))}
+        </div>
+
+        {/* Quick Satellite Toggle */}
+        <button
+          type="button"
+          aria-pressed={terrainMode === "satellite3d"}
+          onClick={handleSatelliteQuickToggle}
+          className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[2px] border text-[10.5px] font-extrabold cursor-pointer transition-colors ${
+            terrainMode === "satellite3d"
+              ? "border-[#0F172A] bg-[#1E3A5F] text-white"
+              : "border-slate-300 bg-[#F8FAFC] text-[#0F172A] hover:border-[#0F172A]"
+          }`}
+        >
+          <Satellite className="w-3.5 h-3.5" />
+          <span>Satellite</span>
+        </button>
+
+        {/* Strategic Mini Timeline Trigger Pill + Quick Play */}
+        <div
+          data-timeline-trigger="true"
+          className="inline-flex items-center rounded-[2px] border border-[#0F172A] overflow-hidden divide-x divide-[#0F172A]"
+        >
+          <button
+            type="button"
+            aria-expanded={timelineOpen}
+            onClick={() => setTimelineOpen((o) => !o)}
+            className={`inline-flex items-center gap-1.5 h-7 px-2.5 text-[10.5px] font-extrabold cursor-pointer transition-colors ${
+              timelineOpen || fromDate || toDate
+                ? "bg-[#FEF9C3] text-[#713F12]"
+                : "bg-white text-[#0F172A] hover:bg-slate-100"
+            }`}
+          >
+            <Calendar className="w-3.5 h-3.5" />
+            <span>{activeTimelineLabel}</span>
+          </button>
+          <button
+            type="button"
+            disabled={timelineBuckets.length < 2}
+            aria-label={isPlaying ? "Pause time-lapse" : "Play time-lapse"}
+            onClick={handleTogglePlay}
+            className="inline-flex items-center justify-center w-7 h-7 bg-[#0F172A] text-white hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+          >
+            {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+          </button>
+        </div>
+      </div>
+
+      {/* Strategic Mini Timeline Popover */}
+      <MapTimelineControl
+        open={timelineOpen}
+        onClose={() => setTimelineOpen(false)}
+        from={fromDate}
+        to={toDate}
+        onRangeChange={(f, t) => {
+          setIsPlaying(false);
+          setFromDate(f);
+          setToDate(t);
+        }}
+        includeOutliers={includeOutliers}
+        onToggleOutliers={setIncludeOutliers}
+        timelineBounds={timelineBounds}
+        timelineBuckets={timelineBuckets}
+        activeMetric={activeMetric}
+        metricCfg={metricCfg}
+        isPlaying={isPlaying}
+        playMode={playMode}
+        onPlayModeChange={setPlayMode}
+        onTogglePlay={handleTogglePlay}
+        activeLabel={activeTimelineLabel}
+      />
+
+      {/* 5. BOTTOM-RIGHT: Flush Legend + Live Lat/Lng/Elevation beside NavigationControl */}
+      <div className="hidden sm:flex flex-col items-end gap-1.5 absolute bottom-9 right-12 z-20 pointer-events-none">
+        <div className="bg-white/95 backdrop-blur-sm border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#0F172A] px-2.5 py-1.5 w-52 pointer-events-auto">
+          <div className="flex items-center justify-between text-[9.5px] font-extrabold uppercase tracking-[0.06em] text-[#0F172A] mb-1">
+            <span>
+              {isHeatmap ? `Thermal · ${metricCfg.shortLabel}` : metricCfg.shortLabel}
+              {legendRange.isDistrict ? " (Dist)" : ""}
+            </span>
             <span className="font-mono text-slate-500">
               {demSourceStatus === "offline"
                 ? "Offline"
                 : demSourceStatus === "aws"
                 ? "AWS DEM"
-                : "Mapterhorn"}
+                : `z${currentZoom.toFixed(1)}`}
             </span>
           </div>
           <div className="flex h-2.5 rounded-[1px] overflow-hidden border border-[#0F172A]/40">
-            {metricCfg.ramp.map((c) => (
+            {(isHeatmap ? THERMAL_LEGEND_SWATCHES : metricCfg.ramp).map((c) => (
               <span key={c} className="flex-1" style={{ backgroundColor: c }} />
             ))}
           </div>
           <div className="flex justify-between text-[9.5px] font-mono font-bold text-slate-600 mt-0.5 tabular-nums">
-            <span>0{metricCfg.isPercent ? "%" : ""}</span>
-            <span>{formatGisMetricValue(maxLegendVal, metricCfg)}</span>
+            <span>
+              {isHeatmap ? "Low" : `${formatGisMetricValue(legendRange.min, metricCfg)}`}
+            </span>
+            <span>
+              {isHeatmap ? "High (p95)" : formatGisMetricValue(legendRange.max, metricCfg)}
+            </span>
           </div>
         </div>
 
         {cursorInfo && (
-          <div className="bg-[#0F172A]/90 text-white border border-white/25 rounded-[2px] px-2 py-1 text-[10px] font-mono tabular-nums flex items-center gap-2">
+          <div className="bg-[#0F172A]/90 text-white border border-white/25 rounded-[2px] px-2 py-0.5 text-[9.5px] font-mono tabular-nums flex items-center gap-2">
             <span>
               {cursorInfo.lat.toFixed(3)}°N, {cursorInfo.lng.toFixed(3)}°E
             </span>
@@ -1337,56 +2010,156 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
         )}
       </div>
 
-      {/* Right-Side Cinematic State / District Drill-Down Drawer */}
-      {activeNode && (
+      {/* Hover Tooltip (District / State / Thermal Hotspot) */}
+      {tooltip && (
+        <div
+          className="fixed z-40 pointer-events-none w-56 bg-white/95 backdrop-blur-sm border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[3px_3px_0_#0F172A] p-2.5 text-[10.5px]"
+          style={{
+            left: Math.min(tooltip.x + 14, (typeof window !== "undefined" ? window.innerWidth : 1200) - 240),
+            top: Math.max(54, Math.min(tooltip.y + 14, (typeof window !== "undefined" ? window.innerHeight : 800) - 180)),
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-200">
+            <div className="min-w-0">
+              <div className="text-[9px] font-extrabold uppercase tracking-[0.06em] text-slate-500">
+                {tooltip.kind === "state" ? "State Summary" : `${tooltip.stateCode} District`}
+              </div>
+              <div className="font-extrabold text-[#0F172A] text-[12px] truncate">
+                {tooltip.name}
+              </div>
+            </div>
+            <span
+              className="px-1.5 py-0.5 rounded-[2px] text-[10px] font-mono font-extrabold text-white shrink-0"
+              style={{ backgroundColor: metricCfg.accentHex }}
+            >
+              {formatGisMetricValue(tooltip.value, metricCfg)}
+            </span>
+          </div>
+
+          {!tooltip.hasData ? (
+            <div className="pt-1.5 text-[10.5px] font-semibold text-slate-500">
+              0 records in selected range
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-x-2 gap-y-1 pt-1.5 font-mono text-[10px] tabular-nums">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Scr</span>
+                <span className="font-bold text-[#0F172A]">{tooltip.screened.toLocaleString("en-IN")}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Susp</span>
+                <span className="font-bold text-[#B45309]">{tooltip.suspected}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Ref</span>
+                <span className="font-bold text-[#0369A1]">{tooltip.referred}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Dx</span>
+                <span className="font-bold text-[#6D28D9]">{tooltip.diagnosedTotal}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">TB%</span>
+                <span className="font-bold text-[#047857]">{tooltip.tbLinkagePct}%</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">ART%</span>
+                <span className="font-bold text-[#0284C7]">{tooltip.artLinkagePct}%</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Pend</span>
+                <span className="font-bold text-[#DC2626]">{tooltip.pendingFollowUp}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Fac</span>
+                <span className="font-bold text-[#0F172A]">{tooltip.facilityCount}</span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Right-Side Slide-Over Breadcrumb Drill-Down Drawer */}
+      {drawerOpen && activeNode && drawerTarget && (
         <aside
           aria-label={`${activeNode.name} GIS details`}
-          className="absolute top-3 right-3 z-30 w-[308px] max-w-[calc(100vw-1.5rem)] max-h-[calc(100vh-140px)] overflow-y-auto bg-white/95 backdrop-blur-sm border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[4px_4px_0_#0F172A] p-3.5"
+          className="absolute top-[52px] right-3 z-30 w-[308px] max-w-[calc(100vw-24px)] max-h-[calc(100dvh-185px)] overflow-y-auto bg-white/95 backdrop-blur-md border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[4px_4px_0_#0F172A] p-3"
         >
-          <div className="flex items-start justify-between gap-2 pb-2.5 border-b-[1.5px] border-[#0F172A]">
-            <div>
-              <div className="inline-flex items-center gap-1.5">
-                <span className="bg-[#0F172A] text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-[2px] font-mono">
+          {/* Breadcrumb */}
+          <div className="flex items-center justify-between gap-2 pb-2 border-b-[1.5px] border-[#0F172A]">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1 text-[9.5px] font-bold uppercase tracking-[0.04em] text-slate-500 flex-wrap">
+                {isPm && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleResetCamera}
+                      className="hover:text-[#0F172A] hover:underline cursor-pointer"
+                    >
+                      India
+                    </button>
+                    <ChevronRight className="w-2.5 h-2.5" />
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedDistrictKey(null)}
+                  className={`hover:text-[#0F172A] hover:underline cursor-pointer ${
+                    !activeDistrict ? "text-[#0F172A] font-extrabold" : ""
+                  }`}
+                >
                   {activeNode.code}
-                </span>
-                <span className="text-[10.5px] font-bold uppercase tracking-[0.06em] text-slate-500">
-                  {drilldown?.districts.length || activeNode.districtCount} Districts
-                </span>
+                </button>
+                {activeDistrict && (
+                  <>
+                    <ChevronRight className="w-2.5 h-2.5" />
+                    <span className="text-[#0F172A] font-extrabold truncate">
+                      {activeDistrict.districtName}
+                    </span>
+                  </>
+                )}
               </div>
-              <h2 className="text-[16px] font-extrabold text-[#0F172A] mt-1 leading-tight">
-                {activeNode.name}
+              <h2 className="text-[15px] font-extrabold text-[#0F172A] mt-0.5 leading-tight truncate">
+                {activeDistrict ? activeDistrict.districtName : activeNode.name}
               </h2>
             </div>
-            {isPm && (
-              <button
-                type="button"
-                onClick={handleResetCamera}
-                aria-label="Close state drawer"
-                className="p-1 text-slate-500 hover:text-[#0F172A] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                if (activeDistrict) {
+                  setSelectedDistrictKey(null);
+                } else if (isPm) {
+                  handleResetCamera();
+                } else {
+                  setDrawerOpen(false);
+                }
+              }}
+              aria-label="Close drawer"
+              className="p-1 text-slate-500 hover:text-[#0F172A] cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
 
           {/* 6 Cascade KPI Grid */}
-          <div className="grid grid-cols-2 gap-1.5 mt-3">
+          <div className="grid grid-cols-2 gap-1.5 mt-2.5">
             {[
-              { label: "Screened", val: activeNode.screened, color: "text-[#1E3A8A]" },
-              { label: "Pending", val: activeNode.pendingFollowUp, color: "text-[#DC2626]" },
-              { label: "Suspected %", val: `${activeNode.suspectedPct}%`, color: "text-[#B45309]" },
-              { label: "TB / HIV Dx", val: activeNode.diagnosedTotal, color: "text-[#6D28D9]" },
-              { label: "TB Tx Init", val: activeNode.tbTreatment, color: "text-[#047857]" },
-              { label: "ART Init", val: activeNode.artInitiated, color: "text-[#0369A1]" },
+              { label: "Screened", val: drawerTarget.screened, color: "text-[#1E3A8A]" },
+              { label: "Pending", val: drawerTarget.pendingFollowUp, color: "text-[#DC2626]" },
+              { label: "Suspected %", val: `${drawerTarget.suspectedPct}%`, color: "text-[#B45309]" },
+              { label: "TB / HIV Dx", val: drawerTarget.diagnosedTotal, color: "text-[#6D28D9]" },
+              { label: "TB Tx Init", val: drawerTarget.tbTreatment, color: "text-[#047857]" },
+              { label: "ART Init", val: drawerTarget.artInitiated, color: "text-[#0369A1]" },
             ].map((item) => (
               <div
                 key={item.label}
-                className="border border-slate-300 bg-[#F8FAFC] rounded-[2px] px-2 py-1.5"
+                className="border border-slate-300 bg-[#F8FAFC] rounded-[2px] px-2 py-1"
               >
-                <div className="text-[9.5px] font-bold uppercase tracking-[0.06em] text-slate-500">
+                <div className="text-[9px] font-bold uppercase tracking-[0.06em] text-slate-500">
                   {item.label}
                 </div>
-                <div className={`text-[15px] font-extrabold tabular-nums ${item.color}`}>
+                <div className={`text-[14px] font-extrabold tabular-nums ${item.color}`}>
                   {typeof item.val === "number" ? item.val.toLocaleString("en-IN") : item.val}
                 </div>
               </div>
@@ -1394,13 +2167,13 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
           </div>
 
           {/* Linkage Progress Bars */}
-          <div className="mt-3 space-y-2">
+          <div className="mt-2.5 space-y-1.5">
             {[
-              { label: "TB Linkage", pct: activeNode.tbLinkagePct, bar: "#059669" },
-              { label: "ART Linkage", pct: activeNode.artLinkagePct, bar: "#0284C7" },
+              { label: "TB Linkage", pct: drawerTarget.tbLinkagePct, bar: "#059669" },
+              { label: "ART Linkage", pct: drawerTarget.artLinkagePct, bar: "#0284C7" },
             ].map((bar) => (
               <div key={bar.label}>
-                <div className="flex justify-between text-[10.5px] font-bold text-[#0F172A] mb-0.5 tabular-nums">
+                <div className="flex justify-between text-[10px] font-bold text-[#0F172A] mb-0.5 tabular-nums">
                   <span>{bar.label}</span>
                   <span>{bar.pct}%</span>
                 </div>
@@ -1417,42 +2190,72 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
             ))}
           </div>
 
-          {/* Ranked District List */}
-          <div className="mt-3 pt-2.5 border-t border-slate-200">
-            <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-[0.08em] text-slate-600 mb-1.5">
-              <span className="inline-flex items-center gap-1">
-                <MapPin className="w-3 h-3" />
-                District Ranking
-              </span>
-              <span>{metricCfg.shortLabel}</span>
-            </div>
-            {drilldownLoading ? (
-              <div className="text-[11px] text-slate-500 py-2">Loading districts…</div>
-            ) : !drilldown || drilldown.districts.length === 0 ? (
-              <div className="text-[11px] text-slate-500 py-2">No district rows in selected scope.</div>
+          {/* Facilities (when District focused) OR Ranked District List (when State focused) */}
+          <div className="mt-2.5 pt-2 border-t border-slate-200">
+            {activeDistrict ? (
+              <>
+                <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-[0.07em] text-slate-600 mb-1.5">
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin className="w-3 h-3" />
+                    Facilities ({activeDistrict.facilityCount})
+                  </span>
+                  <span>Scr / Pend</span>
+                </div>
+                <div className="space-y-1 max-h-40 overflow-y-auto pr-0.5">
+                  {activeDistrict.facilities.map((fac) => (
+                    <div
+                      key={fac.name}
+                      className="flex items-center justify-between text-[10.5px] px-2 py-1 rounded-[2px] bg-[#F8FAFC] border border-slate-200"
+                    >
+                      <span className="font-semibold text-[#0F172A] truncate pr-2">{fac.name}</span>
+                      <span className="font-mono font-bold tabular-nums shrink-0 text-[#0F172A]">
+                        {fac.screened} / <span className="text-[#DC2626]">{fac.pendingFollowUp}</span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </>
             ) : (
-              <div className="space-y-1 max-h-44 overflow-y-auto pr-0.5">
-                {drilldown.districts.slice(0, 12).map((d) => (
-                  <div
-                    key={d.districtKey}
-                    className="flex items-center justify-between text-[11px] px-2 py-1 rounded-[2px] bg-[#F8FAFC] border border-slate-200"
-                  >
-                    <span className="font-semibold text-[#0F172A] truncate pr-2">
-                      {d.districtName}
-                    </span>
-                    <span className="font-mono font-bold tabular-nums text-[#0F172A] shrink-0">
-                      {formatGisMetricValue(getMetricValue(d, activeMetric), metricCfg)}
-                    </span>
+              <>
+                <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-[0.07em] text-slate-600 mb-1.5">
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin className="w-3 h-3" />
+                    Districts ({drilldown?.districts.length || activeNode.districtCount})
+                  </span>
+                  <span>{metricCfg.shortLabel}</span>
+                </div>
+                {drilldownLoading ? (
+                  <div className="text-[11px] text-slate-500 py-2">Loading districts…</div>
+                ) : !drilldown || drilldown.districts.length === 0 ? (
+                  <div className="text-[11px] text-slate-500 py-2">
+                    0 records in selected range.
                   </div>
-                ))}
-              </div>
+                ) : (
+                  <div className="space-y-1 max-h-40 overflow-y-auto pr-0.5">
+                    {drilldown.districts.slice(0, 15).map((d) => (
+                      <button
+                        key={d.districtKey}
+                        type="button"
+                        onClick={() => setSelectedDistrictKey(d.districtKey)}
+                        className="w-full flex items-center justify-between text-[10.5px] px-2 py-1 rounded-[2px] bg-[#F8FAFC] border border-slate-200 hover:border-[#0F172A] cursor-pointer text-left"
+                      >
+                        <span className="font-semibold text-[#0F172A] truncate pr-2">
+                          {d.districtName}
+                        </span>
+                        <span className="font-mono font-bold tabular-nums text-[#0F172A] shrink-0">
+                          {formatGisMetricValue(getMetricValue(d, activeMetric), metricCfg)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
             )}
           </div>
 
-          {/* Direct State Linelist Link */}
           <Link
             href={`/dashboard/${activeNode.code}`}
-            className="mt-3 w-full h-9 inline-flex items-center justify-center gap-1.5 bg-[#0F172A] text-white border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#94A3B8] text-[11.5px] font-bold hover:bg-slate-800 transition-colors"
+            className="mt-2.5 w-full h-9 inline-flex items-center justify-center gap-1.5 bg-[#0F172A] text-white border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[2px_2px_0_#94A3B8] text-[11.5px] font-bold hover:bg-slate-800 transition-colors"
           >
             <span>Open State Linelist</span>
             <ArrowRight className="w-3.5 h-3.5" />
@@ -1462,14 +2265,14 @@ export default function GisAtlasCanvas({ onScopeChange }: GisAtlasCanvasProps) {
 
       {/* Loading / Error Banner */}
       {loading && !summary && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#E2E8F0]/80 pointer-events-none">
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#E2E8F0]/80 pointer-events-none">
           <div className="bg-white border-[1.5px] border-[#0F172A] rounded-[2px] shadow-[3px_3px_0_#0F172A] px-4 py-2.5 text-[12px] font-bold text-[#0F172A]">
             Initializing 3D Multi-Terrain GIS Atlas…
           </div>
         </div>
       )}
       {errorMsg && (
-        <div className="absolute top-28 left-3 z-30 bg-rose-50 border-[1.5px] border-rose-700 rounded-[2px] shadow-[2px_2px_0_#881337] px-3 py-2 text-[11.5px] font-bold text-rose-900">
+        <div className="absolute top-16 left-3 z-40 bg-rose-50 border-[1.5px] border-rose-700 rounded-[2px] shadow-[2px_2px_0_#881337] px-3 py-2 text-[11.5px] font-bold text-rose-900">
           {errorMsg}
         </div>
       )}

@@ -13,6 +13,8 @@ export interface TerrainModeConfig {
   id: TerrainModeId;
   label: string;
   shortLabel: string;
+  hint: string;
+  swatch: string;
   description: string;
   dark: boolean;
   external: boolean;
@@ -45,6 +47,8 @@ export const TERRAIN_MODES: readonly TerrainModeConfig[] = [
     id: "topo3d",
     label: "Topo 3D Relief",
     shortLabel: "Topo 3D",
+    hint: "DEM + contours",
+    swatch: "linear-gradient(135deg,#cbd5e1 0%,#a7d4a8 48%,#e9dec3 100%)",
     description: "OpenFreeMap Liberty + Mapterhorn 3D DEM + metric contours",
     dark: false,
     external: true,
@@ -69,6 +73,8 @@ export const TERRAIN_MODES: readonly TerrainModeConfig[] = [
     id: "satellite3d",
     label: "Satellite 3D Hybrid",
     shortLabel: "Satellite",
+    hint: "Aerial imagery",
+    swatch: "linear-gradient(135deg,#102a43 0%,#2b4c3f 55%,#5b4a33 100%)",
     description: "Esri World Imagery draped on 3D DEM with crisp boundaries",
     dark: true,
     external: true,
@@ -92,6 +98,8 @@ export const TERRAIN_MODES: readonly TerrainModeConfig[] = [
     id: "daylight",
     label: "Clinical Daylight",
     shortLabel: "Daylight",
+    hint: "Minimalist briefing",
+    swatch: "linear-gradient(135deg,#f8fafc 0%,#e2e8f0 55%,#cbd5e1 100%)",
     description: "OpenFreeMap Positron + subtle shaded relief for presentations",
     dark: false,
     external: true,
@@ -116,6 +124,8 @@ export const TERRAIN_MODES: readonly TerrainModeConfig[] = [
     id: "tactical",
     label: "Tactical Command Dark",
     shortLabel: "Command",
+    hint: "High-contrast dark",
+    swatch: "linear-gradient(135deg,#020617 0%,#0f172a 55%,#334155 100%)",
     description: "High-contrast dark vector style with glowing 3D columns",
     dark: true,
     external: true,
@@ -140,6 +150,8 @@ export const TERRAIN_MODES: readonly TerrainModeConfig[] = [
     id: "hypsometric",
     label: "Hypsometric Elevation",
     shortLabel: "Elevation",
+    hint: "Color altitude ramp",
+    swatch: "linear-gradient(135deg,#2b7a78 0%,#a9cc7a 40%,#d49e6a 75%,#f8fafc 100%)",
     description: "DEM color-relief ramp + hillshade + bold metric contour lines",
     dark: false,
     external: true,
@@ -163,6 +175,8 @@ export const TERRAIN_MODES: readonly TerrainModeConfig[] = [
     id: "logistics",
     label: "Road & Referral Logistics",
     shortLabel: "Logistics",
+    hint: "Highway corridors",
+    swatch: "linear-gradient(135deg,#e0f2fe 0%,#fde68a 52%,#f8fafc 100%)",
     description: "OpenFreeMap Bright emphasizing highway & referral corridors",
     dark: false,
     external: true,
@@ -187,6 +201,8 @@ export const TERRAIN_MODES: readonly TerrainModeConfig[] = [
     id: "offline",
     label: "Offline Sovereign Vector",
     shortLabel: "Offline",
+    hint: "Local GeoJSON only",
+    swatch: "linear-gradient(135deg,#dbeafe 0%,#eaf1f7 60%,#94a3b8 100%)",
     description: "Local GeoJSON/TopoJSON only — zero external tile requests",
     dark: false,
     external: false,
