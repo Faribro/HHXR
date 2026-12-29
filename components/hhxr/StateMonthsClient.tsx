@@ -7,6 +7,7 @@ import { ArrowLeft, ArrowUpRight } from "lucide-react";
 import type { MonthSummaryCard, StateMonthsPayload } from "@/types/hhxr";
 import { getRelativeMinutesLabel } from "@/lib/dateUtils";
 import { computeCoInfected } from "@/lib/monthNav";
+import { fromCascadeKpis } from "@/lib/metrics/cascadeMetrics";
 import { TopHeader } from "./TopHeader";
 import { CascadeKpiStrip } from "./CascadeKpiStrip";
 import { ConsistencyHeatmap } from "./ConsistencyHeatmap";
@@ -308,6 +309,8 @@ export function StateMonthsClient({ initialData }: StateMonthsClientProps) {
     [data.months]
   );
 
+  const stateCanonical = useMemo(() => fromCascadeKpis(data.kpis), [data.kpis]);
+
   return (
     <MotionConfig reducedMotion="user">
       <div className="min-h-screen flex flex-col bg-[#F8FAFC]">
@@ -424,6 +427,14 @@ export function StateMonthsClient({ initialData }: StateMonthsClientProps) {
             year={data.year}
             availableYears={data.availableYears}
             onYearChange={handleYearChange}
+            fallbackFullYearFunnel={{
+              screened: stateCanonical.screened,
+              suspected: stateCanonical.suspected,
+              referred: stateCanonical.referred,
+              diagnosed: stateCanonical.diagnosedTotal,
+              linked: stateCanonical.linkedPatients,
+              pendingFollowUp: stateCanonical.pendingFollowUp,
+            }}
           />
         </main>
       </div>

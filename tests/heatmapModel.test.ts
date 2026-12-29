@@ -117,7 +117,9 @@ test("Pass 26B: computeCascadeFunnel aggregates full year and single clicked day
       level: 4 as const,
       screened: 412,
       followUps: 48,
-      referred: 48,
+      suspected: 48,
+      documented: 12,
+      referred: 12,
       diagnosed: 14,
       linked: 11,
       pendingFollowUp: 3,
@@ -128,6 +130,8 @@ test("Pass 26B: computeCascadeFunnel aggregates full year and single clicked day
       level: 1 as const,
       screened: 0,
       followUps: 5,
+      suspected: 0,
+      documented: 0,
       referred: 0,
       diagnosed: 0,
       linked: 0,
@@ -137,7 +141,8 @@ test("Pass 26B: computeCascadeFunnel aggregates full year and single clicked day
 
   const fullYear = computeCascadeFunnel(buckets, 2026, null);
   assert.equal(fullYear.screened, 412);
-  assert.equal(fullYear.referred, 48);
+  assert.equal(fullYear.suspected, 48);
+  assert.equal(fullYear.referred, 12);
   assert.equal(fullYear.diagnosed, 14);
   assert.equal(fullYear.linked, 11);
   assert.equal(fullYear.pendingFollowUp, 8);
@@ -150,8 +155,9 @@ test("Pass 26B: computeCascadeFunnel aggregates full year and single clicked day
   const zeroScreenDay = computeCascadeFunnel(buckets, 2026, "2026-10-29");
   assert.equal(zeroScreenDay.screened, 0);
   assert.equal(zeroScreenDay.pendingFollowUp, 5);
-  assert.equal(formatPercentLabel(zeroScreenDay.referred, zeroScreenDay.screened), "0%");
+  assert.equal(formatPercentLabel(zeroScreenDay.suspected, zeroScreenDay.screened), "0%");
   assert.equal(formatPercentLabel(48, 412), "11.7%");
+  assert.equal(formatPercentLabel(6737, 118), "100%"); // clamped; never 5709%!
   assert.equal(computeSqrtBarWidth(0, 412), 0);
   assert.ok(computeSqrtBarWidth(14, 412) >= 6);
   assert.equal(formatDmySlash("2026-10-28"), "28/10/2026");
@@ -176,9 +182,12 @@ test("Pass 26B: Follow-Ups uses red-shade palette & cobalt Today ring; old KPIs 
   assert.equal(src.includes("PEAK DAY"), false);
   assert.equal(src.includes("LONGEST STREAK"), false);
   assert.equal(src.includes("1. SCREENED"), true);
-  assert.equal(src.includes("2. REFERRED"), true);
+  assert.equal(src.includes("2. SUSPECTED"), true);
+  assert.equal(src.includes("2. REFERRED"), false);
   assert.equal(src.includes("3. DIAGNOSED"), true);
-  assert.equal(src.includes("4. LINKED"), true);
+  assert.equal(src.includes("4. LINKED / INITIATED"), true);
   assert.equal(src.includes("5. PENDING FOLLOW-UP"), true);
   assert.equal(src.includes("Filtered Day"), true);
+  assert.equal(src.includes("formatPercentLabel(funnel.pendingFollowUp, funnel.diagnosed)"), false);
+  assert.equal(src.includes("formatPercentLabel(funnel.pendingFollowUp, funnel.suspected)"), true);
 });

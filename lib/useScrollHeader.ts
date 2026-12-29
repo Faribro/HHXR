@@ -67,6 +67,10 @@ export function formatHeaderRouteContext(
     return "";
   }
 
+  if (parts[0] === "vision") {
+    return "MEDICAL FILES · ARCHIVE";
+  }
+
   const routeState = parts[0] === "dashboard" && parts[1] ? decodeURIComponent(parts[1]) : undefined;
   const code = (options?.stateCode || routeState || "STATE").toUpperCase();
   const stateLabel = options?.stateName

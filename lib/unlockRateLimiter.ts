@@ -1,5 +1,6 @@
 const MAX_FAILED_ATTEMPTS = 5;
 const WINDOW_MS = 15 * 60 * 1000;
+const MAX_BUCKET_KEYS = 10_000;
 
 interface RateLimitEntry {
   failures: number[];
@@ -55,6 +56,21 @@ export function recordUnlockFailure(
   key: string,
   now = Date.now()
 ): RateLimitStatus {
+  if (bucket.size >= 512 || bucket.size >= MAX_BUCKET_KEYS) {
+    for (const [k, v] of bucket.entries()) {
+      prune(v, now);
+      if (v.failures.length === 0) bucket.delete(k);
+    }
+    if (bucket.size >= MAX_BUCKET_KEYS) {
+      const overflow = bucket.size - MAX_BUCKET_KEYS + 1;
+      let removed = 0;
+      for (const k of bucket.keys()) {
+        bucket.delete(k);
+        removed += 1;
+        if (removed >= overflow) break;
+      }
+    }
+  }
   const entry = bucket.get(key) || { failures: [] };
   prune(entry, now);
   entry.failures.push(now);

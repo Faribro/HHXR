@@ -77,7 +77,7 @@ test("Every /api/vision route handler enforces requirePmSession() server-side", 
     const content = fs.readFileSync(file, "utf8");
     const rel = path.relative(process.cwd(), file);
     assert.match(content, /requirePmSession\(/, `Missing requirePmSession() in ${rel}`);
-    const handlers = [...content.matchAll(/export\s+async\s+function\s+(GET|POST|PUT|DELETE|PATCH)\b/g)];
+    const handlers = [...content.matchAll(/export\s+async\s+function\s+(GET|POST|PUT|DELETE|PATCH|HEAD)\b/g)];
     assert.ok(handlers.length > 0, `No HTTP handlers found in ${rel}`);
     const guards = [...content.matchAll(/const\s+__pmGuard\s*=\s*await\s+requirePmSession\(\)/g)];
     assert.equal(

@@ -60,43 +60,62 @@ export default function MissingFilesCard({
                       {entry.name} MISSING
                     </span>
                     <div className={`mt-2 text-[17px] leading-tight font-extrabold font-mono tabular-nums ${totalColor}`}>
-                      {entry.missingTotal.toLocaleString("en-IN")} FILES
+                      {entry.hasTargetBaseline
+                        ? `${entry.missingTotal.toLocaleString("en-IN")} FILES`
+                        : "Baseline unavailable"}
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <div className="border border-[#CBD5E1] bg-white px-2 py-1.5">
-                      <div className="flex items-center gap-1 text-[10.5px] font-bold text-[#0F172A] font-mono tabular-nums">
-                        <ScanLine className="h-3 w-3 shrink-0 text-[#0F766E]" aria-hidden="true" />
-                        <span>{entry.missingDcm.toLocaleString("en-IN")}</span>
+                  {entry.hasTargetBaseline ? (
+                    <>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <div className="border border-[#CBD5E1] bg-white px-2 py-1.5">
+                          <div className="flex items-center gap-1 text-[10.5px] font-bold text-[#0F172A] font-mono tabular-nums">
+                            <ScanLine className="h-3 w-3 shrink-0 text-[#0F766E]" aria-hidden="true" />
+                            <span>{entry.missingDcm.toLocaleString("en-IN")}</span>
+                          </div>
+                          <div className="text-[9.5px] font-medium text-[#475569]">DICOM (.dcm)</div>
+                        </div>
+                        <div className="border border-[#CBD5E1] bg-white px-2 py-1.5">
+                          <div className="flex items-center gap-1 text-[10.5px] font-bold text-[#0F172A] font-mono tabular-nums">
+                            <FileText className="h-3 w-3 shrink-0 text-[#BE123C]" aria-hidden="true" />
+                            <span>{entry.missingPdf.toLocaleString("en-IN")}</span>
+                          </div>
+                          <div className="text-[9.5px] font-medium text-[#475569]">Reports (.pdf)</div>
+                        </div>
                       </div>
-                      <div className="text-[9.5px] font-medium text-[#475569]">DICOM (.dcm)</div>
-                    </div>
-                    <div className="border border-[#CBD5E1] bg-white px-2 py-1.5">
-                      <div className="flex items-center gap-1 text-[10.5px] font-bold text-[#0F172A] font-mono tabular-nums">
-                        <FileText className="h-3 w-3 shrink-0 text-[#BE123C]" aria-hidden="true" />
-                        <span>{entry.missingPdf.toLocaleString("en-IN")}</span>
-                      </div>
-                      <div className="text-[9.5px] font-medium text-[#475569]">Reports (.pdf)</div>
-                    </div>
-                  </div>
 
-                  <div className={`text-[10.5px] font-bold font-mono tabular-nums ${totalColor}`}>
-                    {entry.queueSharePercent.toFixed(1)}% of queue
-                  </div>
+                      <div className={`text-[10.5px] font-bold font-mono tabular-nums ${totalColor}`}>
+                        {entry.queueSharePercent.toFixed(1)}% of queue
+                      </div>
+                    </>
+                  ) : (
+                    <div className="text-[10.5px] font-medium text-[#64748B]">
+                      Tracker Sheet baseline unavailable for {entry.name}.
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
         )}
 
-        <div className="mt-3 pt-2.5 border-t border-[#E2E8F0] text-[10.5px] font-medium text-[#475569] tabular-nums">
-          {totalConducted.toLocaleString("en-IN")} conducted &minus;{" "}
-          {totalReady.toLocaleString("en-IN")} in Drive ={" "}
-          <strong className="text-[#0F172A]">
-            {totalDcmMiss.toLocaleString("en-IN")} DCM &bull;{" "}
-            {totalPdfMiss.toLocaleString("en-IN")} PDF pending
-          </strong>
+        <div className="mt-3 pt-2.5 border-t border-[#E2E8F0] space-y-1 text-[10.5px] font-medium text-[#475569] tabular-nums">
+          <div>
+            {totalConducted.toLocaleString("en-IN")} conducted &minus;{" "}
+            {totalReady.toLocaleString("en-IN")} ready ={" "}
+            <strong className="text-[#0F172A]">
+              {totalMissing.toLocaleString("en-IN")} encounters missing &ge;1 file
+            </strong>
+          </div>
+          <div className="text-[10px] text-[#64748B]">
+            Per-modality gap:{" "}
+            <strong className="text-[#0F172A]">
+              {totalDcmMiss.toLocaleString("en-IN")} DCM &bull;{" "}
+              {totalPdfMiss.toLocaleString("en-IN")} PDF
+            </strong>{" "}
+            (an encounter may be missing both)
+          </div>
         </div>
       </div>
     </section>

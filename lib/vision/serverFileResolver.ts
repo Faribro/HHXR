@@ -12,7 +12,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getMedicalDb } from '@/lib/vision/db'
 import { streamDriveFile } from '@/lib/vision/driveClient'
-import { listIndexedDriveFiles, resolveDriveFileNode } from '@/lib/vision/driveIndex'
+import { listIndexedDriveFiles, resolveDriveFileNode, verifyFolderInMedicalRoot } from '@/lib/vision/driveIndex'
 
 export interface ResolvedBatchFile {
   id: string
@@ -52,6 +52,22 @@ export async function streamClinicalFile(
   const rangeHeader = request.headers.get('range')
 
   try {
+    if (driveFileId) {
+      const allowed = await verifyFolderInMedicalRoot(driveFileId)
+      if (!allowed) {
+        return NextResponse.json(
+          { available: false, error: 'Forbidden: file is outside the Medical_Files archive.' },
+          {
+            status: 403,
+            headers: {
+              'Cache-Control': 'private, no-store',
+              'X-Content-Type-Options': 'nosniff',
+            },
+          }
+        )
+      }
+    }
+
     const node = await resolveDriveFileNode({
       driveFileId,
       patientId,

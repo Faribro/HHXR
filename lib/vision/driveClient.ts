@@ -1,5 +1,5 @@
-import { getSharedDriveAccessToken } from '@/lib/googleDriveAuth'
-import { getDriveRootFolderId } from './env'
+import { getSharedDriveAccessToken } from '../googleDriveAuth.ts'
+import { getDriveRootFolderId } from './env.ts'
 
 export const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder'
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3'

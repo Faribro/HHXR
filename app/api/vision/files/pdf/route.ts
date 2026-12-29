@@ -10,5 +10,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function HEAD(request: NextRequest) {
+  const __pmGuard = await requirePmSession();
+  if (!__pmGuard.ok) return pmGuardResponse(__pmGuard);
+
   return streamClinicalFile(request, 'pdf')
 }

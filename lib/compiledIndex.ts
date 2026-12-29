@@ -16,8 +16,17 @@ import type {
   StateManifest,
   StateMonthsPayload,
   StateSummaryRow,
+  UndatedRecordsSummary,
   VertexCalendarPayload,
 } from "../types/hhxr.ts";
+import {
+  clampPct,
+  isDiagnosedRecord,
+  isDocumentedReferralRecord,
+  isLinkedRecord,
+  isPendingFollowUpRecord,
+  isSuspectedRecord,
+} from "./metrics/cascadeMetrics.ts";
 import { AVAILABLE_YEARS } from "./monthNav.ts";
 import {
   formatMonthFull,
@@ -66,7 +75,8 @@ interface DayHeatmapAgg {
   total: number;
   screened: number;
   followUps: number;
-  referred: number;
+  suspected: number;
+  documented: number;
   diagnosed: number;
   linked: number;
   pendingFollowUp: number;
@@ -95,16 +105,27 @@ function emptyHeat(): DayHeatmapAgg {
     total: 0,
     screened: 0,
     followUps: 0,
-    referred: 0,
+    suspected: 0,
+    documented: 0,
     diagnosed: 0,
     linked: 0,
     pendingFollowUp: 0,
   };
 }
 
-function pct(num: number, den: number): number {
-  if (den <= 0) return 0;
-  return Math.round((num / den) * 100);
+function emptyUndated(): UndatedRecordsSummary {
+  return {
+    screened: 0,
+    suspected: 0,
+    referred: 0,
+    diagnosed: 0,
+    diagnosedTb: 0,
+    diagnosedHiv: 0,
+    tbTreatmentInitiated: 0,
+    artInitiated: 0,
+    linked: 0,
+    pendingFollowUp: 0,
+  };
 }
 
 function finalizeKpis(a: RawAgg): CascadeKpis {
@@ -113,19 +134,19 @@ function finalizeKpis(a: RawAgg): CascadeKpis {
   return {
     screened: a.screened,
     readyInDrive: a.readyInDrive,
-    readyPct: pct(a.readyInDrive, a.screened),
+    readyPct: clampPct(a.readyInDrive, a.screened, 1),
     referred: a.referred,
-    referredPct: pct(a.referred, a.screened),
+    referredPct: clampPct(a.referred, a.screened, 1),
     documented: a.documented,
     diagnosedTotal: a.diagnosedTotal,
-    diagnosedPct: pct(a.diagnosedTotal, a.referred),
+    diagnosedPct: clampPct(a.diagnosedTotal, a.referred, 1),
     diagnosedTb: a.diagnosedTb,
     diagnosedHiv: a.diagnosedHiv,
     tbTreatmentInitiated: a.tbTreatmentInitiated,
-    tbLinkagePct: pct(a.tbTreatmentInitiated, a.diagnosedTb),
+    tbLinkagePct: clampPct(a.tbTreatmentInitiated, a.diagnosedTb, 1),
     tbPending,
     artInitiated: a.artInitiated,
-    artLinkagePct: pct(a.artInitiated, a.diagnosedHiv),
+    artLinkagePct: clampPct(a.artInitiated, a.diagnosedHiv, 1),
     artPending,
     pendingFollowUp: a.pendingFollowUp,
     completed: a.completed,
@@ -148,11 +169,11 @@ function diffDaysFast(fromIso: string, toIso: string): number | null {
 function addRecordToAgg(a: RawAgg, r: InmateRecord, isoDate: string) {
   a.screened += 1;
   if (r.hasDriveReady) a.readyInDrive += 1;
-  if (r.isPresumptive || r.isReferred) a.referred += 1;
-  if (r.isReferred && (r.referralDate || r.referralFacility)) a.documented += 1;
+  if (isSuspectedRecord(r)) a.referred += 1;
+  if (isDocumentedReferralRecord(r)) a.documented += 1;
   if (r.isTbDiagnosed) a.diagnosedTb += 1;
   if (r.isHivPositive) a.diagnosedHiv += 1;
-  if (r.isTbDiagnosed || r.isHivPositive) a.diagnosedTotal += 1;
+  if (isDiagnosedRecord(r)) a.diagnosedTotal += 1;
   if (r.isTbTreatmentInitiated) {
     a.tbTreatmentInitiated += 1;
     const d = diffDaysFast(isoDate, r.tbTreatmentDate);
@@ -162,8 +183,8 @@ function addRecordToAgg(a: RawAgg, r: InmateRecord, isoDate: string) {
     }
   }
   if (r.isArtInitiated) a.artInitiated += 1;
-  if (r.derivedStatus === "completed") a.completed += 1;
-  else a.pendingFollowUp += 1;
+  if (isPendingFollowUpRecord(r)) a.pendingFollowUp += 1;
+  else a.completed += 1;
 }
 
 function finalizeHeatmap(map: Map<string, DayHeatmapAgg>): HeatmapBucket[] {
@@ -182,7 +203,9 @@ function finalizeHeatmap(map: Map<string, DayHeatmapAgg>): HeatmapBucket[] {
       level,
       screened: e.screened,
       followUps: e.followUps,
-      referred: e.referred,
+      suspected: e.suspected,
+      documented: e.documented,
+      referred: e.documented,
       diagnosed: e.diagnosed,
       linked: e.linked,
       pendingFollowUp: e.pendingFollowUp,
@@ -216,11 +239,15 @@ export function buildCompiledDashboardIndex(
   const pmYearAgg = new Map<number, RawAgg>();
   const pmYearHeat = new Map<number, Map<string, DayHeatmapAgg>>();
   const pmStateRowsByYear = new Map<number, StateSummaryRow[]>();
+  const undatedSummary = emptyUndated();
+  const datedCountByYear = new Map<number, number>();
+  let totalDatedRecords = 0;
 
   for (const y of years) {
     pmYearAgg.set(y, emptyAgg());
     pmYearHeat.set(y, new Map());
     pmStateRowsByYear.set(y, []);
+    datedCountByYear.set(y, 0);
   }
 
   const stateMonthsByKey: Record<string, StateMonthsPayload> = {};
@@ -258,13 +285,25 @@ export function buildCompiledDashboardIndex(
     for (let i = 0; i < state.records.length; i++) {
       const r = state.records[i];
       const iso = fastIsoDate(r.cxrDate);
-      const isRef = r.isPresumptive || r.isReferred;
-      const isDiag = r.isTbDiagnosed || r.isHivPositive;
-      const isLinked = r.isTbTreatmentInitiated || r.isArtInitiated;
-      const isPending = r.derivedStatus !== "completed";
+      const isSusp = isSuspectedRecord(r);
+      const isDocRef = isDocumentedReferralRecord(r);
+      const isDiag = isDiagnosedRecord(r);
+      const isLinked = isLinkedRecord(r);
+      const isPending = isPendingFollowUpRecord(r);
 
       if (!iso) {
-        // Undated record rolls into all configured years to match prior getPmSummary behavior
+        // Undated record rolls into all configured years to match canonical Cascade Train totals
+        undatedSummary.screened += 1;
+        if (isSusp) undatedSummary.suspected += 1;
+        if (isDocRef) undatedSummary.referred += 1;
+        if (isDiag) undatedSummary.diagnosed += 1;
+        if (r.isTbDiagnosed) undatedSummary.diagnosedTb += 1;
+        if (r.isHivPositive) undatedSummary.diagnosedHiv += 1;
+        if (r.isTbTreatmentInitiated) undatedSummary.tbTreatmentInitiated += 1;
+        if (r.isArtInitiated) undatedSummary.artInitiated += 1;
+        if (isLinked) undatedSummary.linked += 1;
+        if (isPending) undatedSummary.pendingFollowUp += 1;
+
         for (const y of years) {
           addRecordToAgg(pmYearAgg.get(y)!, r, "");
           addRecordToAgg(stYearAgg.get(y)!, r, "");
@@ -272,8 +311,10 @@ export function buildCompiledDashboardIndex(
         continue;
       }
 
+      totalDatedRecords += 1;
       const year = Number(iso.slice(0, 4));
       if (!yearSet.has(year)) continue;
+      datedCountByYear.set(year, (datedCountByYear.get(year) || 0) + 1);
 
       const ym = iso.slice(0, 7);
 
@@ -312,7 +353,8 @@ export function buildCompiledDashboardIndex(
       const pmH = getHeat(pmYearHeat.get(year)!, iso);
       pmH.total += 1;
       pmH.screened += 1;
-      if (isRef) pmH.referred += 1;
+      if (isSusp) pmH.suspected += 1;
+      if (isDocRef) pmH.documented += 1;
       if (isDiag) pmH.diagnosed += 1;
       if (isLinked) pmH.linked += 1;
       if (isPending) pmH.pendingFollowUp += 1;
@@ -320,7 +362,8 @@ export function buildCompiledDashboardIndex(
       const stH = getHeat(stYearHeat.get(year)!, iso);
       stH.total += 1;
       stH.screened += 1;
-      if (isRef) stH.referred += 1;
+      if (isSusp) stH.suspected += 1;
+      if (isDocRef) stH.documented += 1;
       if (isDiag) stH.diagnosed += 1;
       if (isLinked) stH.linked += 1;
       if (isPending) stH.pendingFollowUp += 1;
@@ -461,6 +504,8 @@ export function buildCompiledDashboardIndex(
       heatmap: finalizeHeatmap(pmYearHeat.get(y)!),
       year: y,
       availableYears: years,
+      undatedSummary,
+      otherYearCount: Math.max(0, totalDatedRecords - (datedCountByYear.get(y) || 0)),
       dataSource,
       lastSyncedAt,
     };

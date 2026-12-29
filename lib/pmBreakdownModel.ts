@@ -1,8 +1,10 @@
 import type { StateSummaryRow } from "../types/hhxr.ts";
+import { clampPct, fromCascadeKpis } from "./metrics/cascadeMetrics.ts";
 
 export type PmSortKey =
   | "name"
   | "screened"
+  | "suspected"
   | "referred"
   | "diagnosed"
   | "tbLinkage"
@@ -14,7 +16,8 @@ export type SortDirection = "asc" | "desc";
 export interface ConsolidatedTotals {
   totalStates: number;
   screened: number;
-  referred: number;
+  suspected: number; // Canonical Car 02: isPresumptive || isReferred
+  referred: number; // Canonical Car 03: documented referrals (isReferred && (referralDate || referralFacility))
   diagnosed: number;
   pendingFollowUp: number;
   tbNum: number;
@@ -101,8 +104,16 @@ export function filterAndSortStateRows(
     switch (sortKey) {
       case "screened":
         return (a.kpis.screened - b.kpis.screened) * dir || a.name.localeCompare(b.name);
+      case "suspected":
+        return (
+          (fromCascadeKpis(a.kpis).suspected - fromCascadeKpis(b.kpis).suspected) * dir ||
+          a.name.localeCompare(b.name)
+        );
       case "referred":
-        return (a.kpis.referred - b.kpis.referred) * dir || a.name.localeCompare(b.name);
+        return (
+          (fromCascadeKpis(a.kpis).referred - fromCascadeKpis(b.kpis).referred) * dir ||
+          a.name.localeCompare(b.name)
+        );
       case "diagnosed":
         return (a.kpis.diagnosedTotal - b.kpis.diagnosedTotal) * dir || a.name.localeCompare(b.name);
       case "tbLinkage":
@@ -122,6 +133,7 @@ export function computeConsolidatedTotals(
   rows: readonly StateSummaryRow[]
 ): ConsolidatedTotals {
   let screened = 0;
+  let suspected = 0;
   let referred = 0;
   let diagnosed = 0;
   let pendingFollowUp = 0;
@@ -132,14 +144,16 @@ export function computeConsolidatedTotals(
   let trackersLinkedCount = 0;
 
   for (const row of rows) {
-    screened += row.kpis.screened || 0;
-    referred += row.kpis.referred || 0;
-    diagnosed += row.kpis.diagnosedTotal || 0;
-    pendingFollowUp += row.kpis.pendingFollowUp || 0;
-    tbNum += row.kpis.tbTreatmentInitiated || 0;
-    tbDenom += row.kpis.diagnosedTb || 0;
-    artNum += row.kpis.artInitiated || 0;
-    artDenom += row.kpis.diagnosedHiv || 0;
+    const m = fromCascadeKpis(row.kpis);
+    screened += m.screened;
+    suspected += m.suspected;
+    referred += m.referred;
+    diagnosed += m.diagnosedTotal;
+    pendingFollowUp += m.pendingFollowUp;
+    tbNum += m.tbTreatmentInitiated;
+    tbDenom += m.diagnosedTb;
+    artNum += m.artInitiated;
+    artDenom += m.diagnosedHiv;
     if (row.pcTrackerUrl && row.spmTrackerUrl) {
       trackersLinkedCount += 1;
     }
@@ -148,15 +162,16 @@ export function computeConsolidatedTotals(
   return {
     totalStates: rows.length,
     screened,
+    suspected,
     referred,
     diagnosed,
     pendingFollowUp,
     tbNum,
     tbDenom,
-    tbLinkagePct: tbDenom > 0 ? (tbNum / tbDenom) * 100 : null,
+    tbLinkagePct: tbDenom > 0 ? clampPct(tbNum, tbDenom, 1) : null,
     artNum,
     artDenom,
-    artLinkagePct: artDenom > 0 ? (artNum / artDenom) * 100 : null,
+    artLinkagePct: artDenom > 0 ? clampPct(artNum, artDenom, 1) : null,
     trackersLinkedCount,
   };
 }
@@ -177,6 +192,7 @@ export function buildPmBreakdownCsv(
     "State",
     "Code",
     "Screened",
+    "Suspected",
     "Referred",
     "Diagnosed",
     "TB Linkage %",
@@ -188,16 +204,18 @@ export function buildPmBreakdownCsv(
 
   const lines = [header.join(",")];
   for (const row of rows) {
+    const m = fromCascadeKpis(row.kpis);
     lines.push(
       [
         csvEscape(row.name),
         csvEscape(row.code),
-        row.kpis.screened,
-        row.kpis.referred,
-        row.kpis.diagnosedTotal,
-        `${Math.round(row.kpis.tbLinkagePct)}%`,
-        `${Math.round(row.kpis.artLinkagePct)}%`,
-        row.kpis.pendingFollowUp,
+        m.screened,
+        m.suspected,
+        m.referred,
+        m.diagnosedTotal,
+        `${Math.round(m.tbLinkagePct)}%`,
+        `${Math.round(m.artLinkagePct)}%`,
+        m.pendingFollowUp,
         row.pcTrackerUrl ? "YES" : "NO",
         row.spmTrackerUrl ? "YES" : "NO",
       ].join(",")
@@ -209,6 +227,7 @@ export function buildPmBreakdownCsv(
       csvEscape(`CONSOLIDATED TOTAL (${totals.totalStates} STATES)`),
       "ALL",
       totals.screened,
+      totals.suspected,
       totals.referred,
       totals.diagnosed,
       totals.tbLinkagePct !== null ? `${Math.round(totals.tbLinkagePct)}%` : "-",

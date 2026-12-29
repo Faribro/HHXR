@@ -2,13 +2,21 @@ import { feature } from "topojson-client";
 import type { GeometryCollection, Topology } from "topojson-specification";
 import type { Feature, FeatureCollection, Geometry, MultiPolygon, Polygon, Position } from "geojson";
 import { matchDistrictKey, normalizeGeographicKey } from "./normalizeGeographicKey.ts";
-import { getGisMetricConfig, interpolateRampColor, type GisMetricId } from "./mapMetrics.ts";
+import {
+  formatMetricBadge,
+  type GisMetricNodeLike,
+} from "./mapMetrics.ts";
 import type { GisStateConfig } from "./stateRegistry.ts";
 import type { GisDistrictHotspot, GisDistrictMetricNode } from "./mapAggregation.ts";
 
+/** Single source of truth for native WebGL zoom cutover (zero mixed state+district artifacts). */
+export const NATIONAL_MAX_ZOOM = 6.0;
+export const DISTRICT_MIN_ZOOM = 6.0;
+export const DISTRICT_DRILLDOWN_ENTER_ZOOM = NATIONAL_MAX_ZOOM;
+export const DISTRICT_DRILLDOWN_EXIT_ZOOM = 5.6;
+
 /**
  * Extracts a district display name cleanly across heterogeneous TopoJSON / GeoJSON schemas.
- * All 8 bundled HHXR TopoJSONs use `district`, with defensive fallbacks for future layers.
  */
 export function extractDistrictName(
   props: Record<string, unknown> | null | undefined,
@@ -128,26 +136,15 @@ export function pointInBbox(
   return lng >= bbox[0] && lng <= bbox[2] && lat >= bbox[1] && lat <= bbox[3];
 }
 
-export const DISTRICT_DRILLDOWN_ENTER_ZOOM = 5.8;
-export const DISTRICT_DRILLDOWN_EXIT_ZOOM = 5.5;
-
 export interface ZoomDrilldownInput {
   zoom: number;
-  center: readonly [number, number]; // [lng, lat]
+  center: readonly [number, number];
   currentStateCode: string | null;
   authorizedStates: readonly Pick<GisStateConfig, "code" | "bbox" | "center">[];
   isPm: boolean;
-  /** Optional precise point-in-polygon override for overlapping bounding boxes */
   preciseMatchCode?: string | null;
 }
 
-/**
- * Pure semantic zoom resolver:
- * - Enters district drill-down at z >= 6.0 for the authorized state under the viewport center.
- * - Exits back to national state view at z < 5.6 (clearing selected state for PM).
- * - Preserves hysteresis between 5.6 and 6.0 to prevent flicker.
- * - STRICT RBAC: NEVER returns an unauthorized state code.
- */
 export function resolveZoomDrilldownState(input: ZoomDrilldownInput): string | null {
   const { zoom, center, currentStateCode, authorizedStates, isPm, preciseMatchCode } = input;
   const authSet = new Set(authorizedStates.map((s) => s.code.toUpperCase()));
@@ -157,15 +154,13 @@ export function resolveZoomDrilldownState(input: ZoomDrilldownInput): string | n
       : null;
 
   if (zoom < DISTRICT_DRILLDOWN_EXIT_ZOOM) {
-    return isPm ? null : currentSafe && authSet.has(currentSafe) ? null : null;
+    return isPm ? null : null;
   }
 
   if (zoom < DISTRICT_DRILLDOWN_ENTER_ZOOM) {
-    // Hysteresis zone (5.6 <= z < 6.0): keep current authorized state active, otherwise stay national
     return currentSafe;
   }
 
-  // z >= 6.0: hit-test center against authorized states only
   if (preciseMatchCode && authSet.has(preciseMatchCode.toUpperCase())) {
     return preciseMatchCode.toUpperCase();
   }
@@ -183,165 +178,20 @@ export function resolveZoomDrilldownState(input: ZoomDrilldownInput): string | n
     return candidates[0].code;
   }
 
-  // Center is outside all authorized states (e.g. ocean or unauthorized neighbor for SPM/M&E)
   return null;
 }
 
-export interface HydratedDistrictResult {
-  features: Array<Feature<Geometry>>;
-  matchedDistricts: number;
-  unmatchedSheetDistricts: number;
-  drillMinVal: number;
-  drillMaxVal: number;
-  districtLookup: Map<string, GisDistrictMetricNode>;
-}
-
-/**
- * Joins `/api/v1/map/state/[stateCode]` district aggregates onto every GeoJSON district feature.
- * Districts with zero records in the active timeline window get neutral fill (`hasData: false`)
- * rather than inheriting parent state totals.
- */
-export function hydrateStateDistrictFeatures(params: {
-  fc: FeatureCollection;
-  stateCode: string;
-  stateName: string;
-  districts: readonly GisDistrictMetricNode[];
-  metricId: GisMetricId;
-  dark: boolean;
-  idOffset?: number;
-}): HydratedDistrictResult {
-  const { fc, stateCode, stateName, districts, metricId, dark, idOffset = 0 } = params;
-  const metricCfg = getGisMetricConfig(metricId);
-
-  const geoKeys: string[] = [];
-  for (const f of fc.features) {
-    const dName = extractDistrictName(f.properties as Record<string, unknown> | null);
-    const key = normalizeGeographicKey(dName);
-    if (key) geoKeys.push(key);
-  }
-
-  const districtLookup = new Map<string, GisDistrictMetricNode>();
-  let unmatchedSheetDistricts = 0;
-
-  for (const d of districts) {
-    const matched = matchDistrictKey(
-      d.districtName,
-      d.facilities?.[0]?.name,
-      geoKeys
-    );
-    if (matched) {
-      // Merge defensively if multiple sheet variants map to the same TopoJSON district
-      const existing = districtLookup.get(matched);
-      if (!existing) {
-        districtLookup.set(matched, d);
-      } else {
-        const mergedScreened = existing.screened + d.screened;
-        const mergedSuspected = existing.suspected + d.suspected;
-        const mergedTbDx = existing.tbDiagnosed + d.tbDiagnosed;
-        const mergedHiv = existing.hivPositive + d.hivPositive;
-        const mergedTbTx = existing.tbTreatment + d.tbTreatment;
-        const mergedArt = existing.artInitiated + d.artInitiated;
-        districtLookup.set(matched, {
-          ...existing,
-          screened: mergedScreened,
-          suspected: mergedSuspected,
-          suspectedPct: mergedScreened > 0 ? Math.round((mergedSuspected / mergedScreened) * 100) : 0,
-          referred: existing.referred + d.referred,
-          tbDiagnosed: mergedTbDx,
-          hivPositive: mergedHiv,
-          tbHivCoinfected: existing.tbHivCoinfected + d.tbHivCoinfected,
-          diagnosedTotal: existing.diagnosedTotal + d.diagnosedTotal,
-          tbTreatment: mergedTbTx,
-          artInitiated: mergedArt,
-          pendingFollowUp: existing.pendingFollowUp + d.pendingFollowUp,
-          tbLinkagePct: mergedTbDx > 0 ? Math.round((mergedTbTx / mergedTbDx) * 100) : 0,
-          artLinkagePct: mergedHiv > 0 ? Math.round((mergedArt / mergedHiv) * 100) : 0,
-          facilityCount: existing.facilityCount + d.facilityCount,
-          facilities: [...existing.facilities, ...d.facilities].sort(
-            (a, b) => b.pendingFollowUp - a.pendingFollowUp || b.screened - a.screened
-          ),
-        });
-      }
-    } else if (d.screened > 0) {
-      unmatchedSheetDistricts += 1;
-    }
-  }
-
-  const matchedValues: number[] = [];
-  for (const f of fc.features) {
-    const dName = extractDistrictName(f.properties as Record<string, unknown> | null);
-    const key = normalizeGeographicKey(dName);
-    const node = districtLookup.get(key);
-    if (node && node.screened > 0) {
-      matchedValues.push(Number(node[metricId] ?? 0));
-    }
-  }
-
-  const drillMinVal =
-    matchedValues.length > 0 ? Math.min(...matchedValues) : 0;
-  const drillMaxVal = metricCfg.isPercent
-    ? 100
-    : Math.max(1, ...(matchedValues.length > 0 ? matchedValues : [1]));
-
-  const neutralFill = dark ? "#1E293B" : "#E2E8F0";
-  let matchedDistricts = 0;
-
-  const features: Array<Feature<Geometry>> = fc.features.map((f, idx) => {
-    const dName = extractDistrictName(f.properties as Record<string, unknown> | null);
-    const key = normalizeGeographicKey(dName);
-    const matchedNode = districtLookup.get(key);
-    const hasData = Boolean(matchedNode && matchedNode.screened > 0);
-    if (hasData) matchedDistricts += 1;
-
-    const val = hasData && matchedNode ? Number(matchedNode[metricId] ?? 0) : 0;
-    const fillColor = hasData
-      ? interpolateRampColor(val, drillMaxVal, metricCfg)
-      : neutralFill;
-
-    return {
-      type: "Feature",
-      id: idOffset + idx + 1,
-      geometry: f.geometry,
-      properties: {
-        kind: "district",
-        stateCode,
-        stateName,
-        name: dName,
-        districtKey: key,
-        value: val,
-        fillColor,
-        hasData,
-        screened: matchedNode?.screened || 0,
-        suspected: matchedNode?.suspected || 0,
-        suspectedPct: matchedNode?.suspectedPct || 0,
-        referred: matchedNode?.referred || 0,
-        diagnosedTotal: matchedNode?.diagnosedTotal || 0,
-        tbDiagnosed: matchedNode?.tbDiagnosed || 0,
-        hivPositive: matchedNode?.hivPositive || 0,
-        tbTreatment: matchedNode?.tbTreatment || 0,
-        artInitiated: matchedNode?.artInitiated || 0,
-        tbLinkagePct: matchedNode?.tbLinkagePct || 0,
-        artLinkagePct: matchedNode?.artLinkagePct || 0,
-        pendingFollowUp: matchedNode?.pendingFollowUp || 0,
-        facilityCount: matchedNode?.facilityCount || 0,
-      },
-    };
-  });
-
-  return {
-    features,
-    matchedDistricts,
-    unmatchedSheetDistricts,
-    drillMinVal,
-    drillMaxVal,
-    districtLookup,
-  };
+export function shouldClearDrilldownOnZoom(params: {
+  zoom: number;
+  isProgrammaticFly: boolean;
+  isPm: boolean;
+}): boolean {
+  return params.isPm && !params.isProgrammaticFly && params.zoom < DISTRICT_DRILLDOWN_EXIT_ZOOM;
 }
 
 /**
  * Converts role-scoped `summary.districtHotspots` directly into `GisDistrictMetricNode[]`
- * for zero-lag optimistic district hydration across DRAPED, 3D BARS, and HEATMAP modes
- * before `/api/v1/map/state/[stateCode]` completes in the background.
+ * preserving ALL 6 cascade metrics (zero dropped fields during optimistic hydration).
  */
 export function hotspotsToDistrictMetricNodes(
   hotspots: readonly GisDistrictHotspot[],
@@ -357,12 +207,12 @@ export function hotspotsToDistrictMetricNodes(
       suspected: h.suspected,
       suspectedPct: h.suspectedPct,
       referred: h.referred,
-      tbDiagnosed: h.diagnosedTotal,
-      hivPositive: 0,
-      tbHivCoinfected: 0,
+      tbDiagnosed: h.tbDiagnosed ?? h.diagnosedTotal,
+      hivPositive: h.hivPositive ?? 0,
+      tbHivCoinfected: h.tbHivCoinfected ?? 0,
       diagnosedTotal: h.diagnosedTotal,
-      tbTreatment: Math.round((h.diagnosedTotal * h.tbLinkagePct) / 100),
-      artInitiated: 0,
+      tbTreatment: h.tbTreatment ?? 0,
+      artInitiated: h.artInitiated ?? 0,
       pendingFollowUp: h.pendingFollowUp,
       tbLinkagePct: h.tbLinkagePct,
       artLinkagePct: h.artLinkagePct,
@@ -371,17 +221,157 @@ export function hotspotsToDistrictMetricNodes(
     }));
 }
 
+export interface BakedMetricProperties {
+  v_screened: number;
+  v_suspected: number;
+  v_diagnosed: number;
+  v_pending: number;
+  v_tbLinkPct: number;
+  v_artLinkPct: number;
+  lbl_screened: string;
+  lbl_suspected: string;
+  lbl_diagnosed: string;
+  lbl_pending: string;
+  lbl_tbLink: string;
+  lbl_artLink: string;
+}
+
 /**
- * Guards zoom-out reset so programmatic `flyTo`/`fitBounds` animations starting
- * from national zoom are never aborted mid-flight, while manual zoom-out below
- * `z < 5.6` cleanly clears both `zoomDrilledState` and `selectedState` for PM.
+ * Bakes all 6 numeric metric values AND all 6 dual count+percentage display labels
+ * onto a GeoJSON feature ONCE so switching metrics updates only GPU expressions (< 2ms).
  */
-export function shouldClearDrilldownOnZoom(params: {
-  zoom: number;
-  isProgrammaticFly: boolean;
-  isPm: boolean;
-}): boolean {
-  return params.isPm && !params.isProgrammaticFly && params.zoom < DISTRICT_DRILLDOWN_EXIT_ZOOM;
+export function buildBakedMetricProperties(node: GisMetricNodeLike): BakedMetricProperties {
+  return {
+    v_screened: Number(node.screened || 0),
+    v_suspected: Number(node.suspected || 0),
+    v_diagnosed: Number(node.diagnosedTotal || 0),
+    v_pending: Number(node.pendingFollowUp || 0),
+    v_tbLinkPct: Number(node.tbLinkagePct || 0),
+    v_artLinkPct: Number(node.artLinkagePct || 0),
+    lbl_screened: formatMetricBadge(node, "screened"),
+    lbl_suspected: formatMetricBadge(node, "suspected"),
+    lbl_diagnosed: formatMetricBadge(node, "diagnosedTotal"),
+    lbl_pending: formatMetricBadge(node, "pendingFollowUp"),
+    lbl_tbLink: formatMetricBadge(node, "tbLinkagePct"),
+    lbl_artLink: formatMetricBadge(node, "artLinkagePct"),
+  };
+}
+
+export function buildEmptyBakedProperties(): BakedMetricProperties {
+  return {
+    v_screened: 0,
+    v_suspected: 0,
+    v_diagnosed: 0,
+    v_pending: 0,
+    v_tbLinkPct: 0,
+    v_artLinkPct: 0,
+    lbl_screened: "0",
+    lbl_suspected: "0 (0%)",
+    lbl_diagnosed: "0",
+    lbl_pending: "0",
+    lbl_tbLink: "0 (0%)",
+    lbl_artLink: "0 (0%)",
+  };
+}
+
+/**
+ * Joins district metric nodes onto every TopoJSON polygon of a state, baking ALL 6
+ * metrics + dual labels once per summary update.
+ */
+export function buildBakedDistrictFeaturesForState(params: {
+  fc: FeatureCollection;
+  stateCode: string;
+  stateName: string;
+  districts: readonly GisDistrictMetricNode[];
+  idOffset?: number;
+}): {
+  features: Array<Feature<Geometry>>;
+  lookup: Map<string, GisDistrictMetricNode>;
+  matchedDistricts: number;
+} {
+  const { fc, stateCode, stateName, districts, idOffset = 0 } = params;
+  const geoKeys: string[] = [];
+  for (const f of fc.features) {
+    const key = normalizeGeographicKey(extractDistrictName(f.properties as Record<string, unknown> | null));
+    if (key) geoKeys.push(key);
+  }
+
+  const lookup = new Map<string, GisDistrictMetricNode>();
+  for (const d of districts) {
+    const matched = matchDistrictKey(d.districtName, d.facilities?.[0]?.name, geoKeys);
+    if (!matched) continue;
+    const prev = lookup.get(matched);
+    if (!prev) {
+      lookup.set(matched, d);
+    } else {
+      const screened = prev.screened + d.screened;
+      const suspected = prev.suspected + d.suspected;
+      const tbDiagnosed = prev.tbDiagnosed + d.tbDiagnosed;
+      const hivPositive = prev.hivPositive + d.hivPositive;
+      const tbTreatment = prev.tbTreatment + d.tbTreatment;
+      const artInitiated = prev.artInitiated + d.artInitiated;
+      lookup.set(matched, {
+        ...prev,
+        screened,
+        suspected,
+        suspectedPct: screened > 0 ? Math.round((suspected / screened) * 100) : 0,
+        referred: prev.referred + d.referred,
+        tbDiagnosed,
+        hivPositive,
+        tbHivCoinfected: prev.tbHivCoinfected + d.tbHivCoinfected,
+        diagnosedTotal: prev.diagnosedTotal + d.diagnosedTotal,
+        tbTreatment,
+        artInitiated,
+        pendingFollowUp: prev.pendingFollowUp + d.pendingFollowUp,
+        tbLinkagePct: tbDiagnosed > 0 ? Math.round((tbTreatment / tbDiagnosed) * 100) : 0,
+        artLinkagePct: hivPositive > 0 ? Math.round((artInitiated / hivPositive) * 100) : 0,
+        facilityCount: prev.facilityCount + d.facilityCount,
+        facilities: [...prev.facilities, ...d.facilities],
+      });
+    }
+  }
+
+  let matchedDistricts = 0;
+  const features: Array<Feature<Geometry>> = fc.features.map((f, idx) => {
+    const dName = extractDistrictName(f.properties as Record<string, unknown> | null);
+    const key = normalizeGeographicKey(dName);
+    const node = lookup.get(key);
+    const hasData = Boolean(node && node.screened > 0);
+    if (hasData) matchedDistricts += 1;
+
+    const baked = hasData && node ? buildBakedMetricProperties(node) : buildEmptyBakedProperties();
+
+    return {
+      type: "Feature",
+      id: idOffset + idx + 1,
+      geometry: f.geometry,
+      properties: {
+        kind: "district",
+        stateCode,
+        stateName,
+        name: dName,
+        districtKey: key,
+        hasData,
+        screened: node?.screened || 0,
+        suspected: node?.suspected || 0,
+        suspectedPct: node?.suspectedPct || 0,
+        referred: node?.referred || 0,
+        tbDiagnosed: node?.tbDiagnosed || 0,
+        hivPositive: node?.hivPositive || 0,
+        tbHivCoinfected: node?.tbHivCoinfected || 0,
+        diagnosedTotal: node?.diagnosedTotal || 0,
+        tbTreatment: node?.tbTreatment || 0,
+        artInitiated: node?.artInitiated || 0,
+        tbLinkagePct: node?.tbLinkagePct || 0,
+        artLinkagePct: node?.artLinkagePct || 0,
+        pendingFollowUp: node?.pendingFollowUp || 0,
+        facilityCount: node?.facilityCount || 0,
+        ...baked,
+      },
+    };
+  });
+
+  return { features, lookup, matchedDistricts };
 }
 
 /**
@@ -393,8 +383,8 @@ export function computeClampedTooltipPosition(
   cursorY: number,
   viewportW: number,
   viewportH: number,
-  cardW = 228,
-  cardH = 156,
+  cardW = 236,
+  cardH = 166,
   pad = 12,
   margin = 8
 ): { left: number; top: number } {

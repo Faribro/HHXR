@@ -57,7 +57,7 @@ function shiftDaysIso(refIso: string, deltaDays: number): string {
 function getBucketValue(b: GisTimelineBucket, metric: GisMetricId): number {
   if (metric === "pendingFollowUp") return b.pendingFollowUp;
   if (metric === "diagnosedTotal") return b.diagnosedTotal;
-  if (metric === "suspectedPct") return b.screened > 0 ? Math.round((b.suspected / b.screened) * 100) : 0;
+  if (metric === "suspected") return b.suspected;
   if (metric === "tbLinkagePct") return b.diagnosedTotal > 0 ? Math.round((b.tbTreatment / b.diagnosedTotal) * 100) : 0;
   if (metric === "artLinkagePct") return b.diagnosedTotal > 0 ? Math.round((b.artInitiated / b.diagnosedTotal) * 100) : 0;
   return b.screened;

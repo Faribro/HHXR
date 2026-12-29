@@ -3,10 +3,16 @@ import { NextRequest, NextResponse } from 'next/server'
 import { Readable } from 'stream'
 import { ZipArchive } from 'archiver'
 import { streamDriveFile } from '@/lib/vision/driveClient'
-import { listDriveFolderFilesRecursive } from '@/lib/vision/driveIndex'
+import { listIndexedFilesUnderFolder, verifyFolderInMedicalRoot } from '@/lib/vision/driveIndex'
 import { generateBatchLinelistCsv, resolveBatchInventory } from '@/lib/vision/serverFileResolver'
 
 export const dynamic = 'force-dynamic'
+
+const MAX_BATCH_ZIP_FILES = 500
+const SEC_HEADERS = {
+  'Cache-Control': 'private, no-store',
+  'X-Content-Type-Options': 'nosniff',
+} as const
 
 export async function GET(request: NextRequest) {
   const __pmGuard = await requirePmSession();
@@ -21,7 +27,14 @@ export async function GET(request: NextRequest) {
     let scopeId = 'drive_archive'
 
     if (driveFolderId) {
-      const files = await listDriveFolderFilesRecursive(driveFolderId)
+      const allowed = await verifyFolderInMedicalRoot(driveFolderId)
+      if (!allowed) {
+        return NextResponse.json(
+          { error: 'Forbidden: requested folder is outside the Medical_Files archive.' },
+          { status: 403, headers: SEC_HEADERS }
+        )
+      }
+      const files = listIndexedFilesUnderFolder(driveFolderId, { includeQuarantine: false })
       archiveFiles = files.map((f) => ({ id: f.id, relativePath: f.relativePath }))
       scopeId = driveFolderId.replace(/[^a-zA-Z0-9_-]/g, '_')
     } else {
@@ -43,17 +56,29 @@ export async function GET(request: NextRequest) {
         fileTypes,
         limit,
       })
-      archiveFiles = manifest.files.map((f) => ({
-        id: f.drive_file_id,
-        relativePath: f.relative_path,
-      }))
+      archiveFiles = manifest.files
+        .filter((f) => !/(^|\/)_QUARANTINE/i.test(f.relative_path))
+        .map((f) => ({
+          id: f.drive_file_id,
+          relativePath: f.relative_path,
+        }))
       scopeId = manifest.scope_id
     }
 
     if (archiveFiles.length === 0) {
       return NextResponse.json(
         { error: 'No matching files found in Google Drive for the requested criteria' },
-        { status: 404 }
+        { status: 404, headers: SEC_HEADERS }
+      )
+    }
+
+    if (archiveFiles.length > MAX_BATCH_ZIP_FILES) {
+      return NextResponse.json(
+        {
+          error: `Batch download is capped at ${MAX_BATCH_ZIP_FILES} files per ZIP (${archiveFiles.length.toLocaleString('en-IN')} matched). Open a specific month or day folder to download.`,
+          code: 'BATCH_ZIP_TOO_LARGE',
+        },
+        { status: 400, headers: SEC_HEADERS }
       )
     }
 

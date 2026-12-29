@@ -103,7 +103,8 @@ test("computeConsolidatedTotals sums integers and computes exact weighted linkag
   const totals = computeConsolidatedTotals(SAMPLE_ROWS);
   assert.equal(totals.totalStates, 3);
   assert.equal(totals.screened, 11);
-  assert.equal(totals.referred, 8);
+  assert.equal(totals.suspected, 8);
+  assert.equal(totals.referred, 7);
   assert.equal(totals.diagnosed, 6);
   assert.equal(totals.pendingFollowUp, 4);
   assert.equal(totals.tbNum, 4);
@@ -140,9 +141,9 @@ test("buildPmBreakdownCsv outputs filtered rows and consolidated total with zero
   const csv = buildPmBreakdownCsv(SAMPLE_ROWS, totals);
   const lines = csv.split("\n");
   assert.equal(lines.length, 5);
-  assert.ok(lines[0]!.startsWith("State,Code,Screened,Referred,Diagnosed"));
+  assert.ok(lines[0]!.startsWith("State,Code,Screened,Suspected,Referred,Diagnosed"));
   assert.ok(lines[4]!.includes("CONSOLIDATED TOTAL (3 STATES)"));
-  assert.ok(lines[4]!.includes(",11,8,6,80%,50%,4,"));
+  assert.ok(lines[4]!.includes(",11,8,7,6,80%,50%,4,"));
 });
 
 test("getStateBadgeColor returns exact light-comic pastel fills and deterministic fallback", () => {

@@ -18,6 +18,8 @@ interface SerializedState {
 }
 
 const DEFAULT_PERSIST_PATH = path.join(process.cwd(), ".hhxr-auth-dev.json");
+const MAX_RATE_LIMIT_KEYS = 10_000;
+const MAX_CHALLENGE_KEYS = 10_000;
 
 /**
  * Localhost-safe AuthStore anchored on `globalThis` (survives Next.js HMR).
@@ -97,7 +99,42 @@ export class LocalAuthStore implements AuthStore {
     return next;
   }
 
+  private pruneChallenges(nowMs: number): void {
+    for (const [id, rec] of this.challenges.entries()) {
+      if (rec.consumedAtMs !== null || nowMs > rec.expiresAtMs) {
+        this.challenges.delete(id);
+      }
+    }
+    if (this.challenges.size >= MAX_CHALLENGE_KEYS) {
+      const overflow = this.challenges.size - MAX_CHALLENGE_KEYS + 1;
+      let removed = 0;
+      for (const k of this.challenges.keys()) {
+        this.challenges.delete(k);
+        removed += 1;
+        if (removed >= overflow) break;
+      }
+    }
+  }
+
+  private pruneRateLimits(nowMs: number, maxWindowMs: number): void {
+    const cutoff = nowMs - maxWindowMs;
+    for (const [k, b] of this.rateLimits.entries()) {
+      b.hits = b.hits.filter((ts) => ts > cutoff);
+      if (b.hits.length === 0) this.rateLimits.delete(k);
+    }
+    if (this.rateLimits.size >= MAX_RATE_LIMIT_KEYS) {
+      const overflow = this.rateLimits.size - MAX_RATE_LIMIT_KEYS + 1;
+      let removed = 0;
+      for (const k of this.rateLimits.keys()) {
+        this.rateLimits.delete(k);
+        removed += 1;
+        if (removed >= overflow) break;
+      }
+    }
+  }
+
   async putChallenge(record: OtpChallengeRecord): Promise<void> {
+    this.pruneChallenges(Date.now());
     this.challenges.set(record.challengeId, { ...record });
     this.persist();
   }
@@ -163,6 +200,9 @@ export class LocalAuthStore implements AuthStore {
     windowMs: number,
     nowMs = Date.now()
   ): Promise<{ allowed: boolean; retryAfterSec: number }> {
+    if (this.rateLimits.size >= 512 || this.rateLimits.size >= MAX_RATE_LIMIT_KEYS) {
+      this.pruneRateLimits(nowMs, Math.max(windowMs, 3_600_000));
+    }
     const cutoff = nowMs - windowMs;
     const bucket = this.rateLimits.get(key) || { hits: [] };
     bucket.hits = bucket.hits.filter((ts) => ts > cutoff);

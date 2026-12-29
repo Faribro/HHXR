@@ -4,6 +4,15 @@ import type {
   HeatmapBucket,
   InmateRecord,
 } from "@/types/hhxr";
+import {
+  computeCascadeMetrics,
+  isDiagnosedRecord,
+  isDocumentedReferralRecord,
+  isLinkedRecord,
+  isPendingFollowUpRecord,
+  isSuspectedRecord,
+  toCascadeKpis,
+} from "./metrics/cascadeMetrics.ts";
 import { diffDaysIso } from "./dateUtils.ts";
 
 export interface HeaderColumnRef {
@@ -564,74 +573,8 @@ export function deriveClinicalStatus(record: {
   };
 }
 
-function pct(numerator: number, denominator: number): number {
-  if (denominator <= 0) return 0;
-  return Math.round((numerator / denominator) * 1000) / 10;
-}
-
 export function computeCascadeKpis(records: InmateRecord[]): CascadeKpis {
-  let readyInDrive = 0;
-  let referred = 0;
-  let documented = 0;
-  let diagnosedTb = 0;
-  let diagnosedHiv = 0;
-  let diagnosedTotal = 0;
-  let tbTreatmentInitiated = 0;
-  let artInitiated = 0;
-  let pendingFollowUp = 0;
-  let completed = 0;
-  let linkageDaysSum = 0;
-  let linkageDaysCount = 0;
-
-  for (const r of records) {
-    if (r.hasDriveReady) readyInDrive += 1;
-    if (r.isPresumptive || r.isReferred) referred += 1;
-    if (r.isReferred && (r.referralDate || r.referralFacility)) documented += 1;
-    if (r.isTbDiagnosed) diagnosedTb += 1;
-    if (r.isHivPositive) diagnosedHiv += 1;
-    if (r.isTbDiagnosed || r.isHivPositive) diagnosedTotal += 1;
-    if (r.isTbTreatmentInitiated) {
-      tbTreatmentInitiated += 1;
-      const d = diffDaysIso(r.cxrDate, r.tbTreatmentDate);
-      if (d !== null) {
-        linkageDaysSum += d;
-        linkageDaysCount += 1;
-      }
-    }
-    if (r.isArtInitiated) artInitiated += 1;
-    if (r.derivedStatus === "completed") {
-      completed += 1;
-    } else {
-      pendingFollowUp += 1;
-    }
-  }
-
-  const screened = records.length;
-  const tbPending = Math.max(0, diagnosedTb - tbTreatmentInitiated);
-  const artPending = Math.max(0, diagnosedHiv - artInitiated);
-
-  return {
-    screened,
-    readyInDrive,
-    readyPct: pct(readyInDrive, screened),
-    referred,
-    referredPct: pct(referred, screened),
-    documented,
-    diagnosedTotal,
-    diagnosedPct: pct(diagnosedTotal, referred),
-    diagnosedTb,
-    diagnosedHiv,
-    tbTreatmentInitiated,
-    tbLinkagePct: pct(tbTreatmentInitiated, diagnosedTb),
-    tbPending,
-    artInitiated,
-    artLinkagePct: pct(artInitiated, diagnosedHiv),
-    artPending,
-    pendingFollowUp,
-    completed,
-    avgLinkageDays:
-      linkageDaysCount > 0 ? Math.round((linkageDaysSum / linkageDaysCount) * 10) / 10 : 0,
-  };
+  return toCascadeKpis(computeCascadeMetrics(records));
 }
 
 export function computeHeatmapBuckets(
@@ -642,7 +585,8 @@ export function computeHeatmapBuckets(
     total: number;
     screened: number;
     followUps: number;
-    referred: number;
+    suspected: number;
+    documented: number;
     diagnosed: number;
     linked: number;
     pendingFollowUp: number;
@@ -657,7 +601,8 @@ export function computeHeatmapBuckets(
         total: 0,
         screened: 0,
         followUps: 0,
-        referred: 0,
+        suspected: 0,
+        documented: 0,
         diagnosed: 0,
         linked: 0,
         pendingFollowUp: 0,
@@ -672,15 +617,11 @@ export function computeHeatmapBuckets(
       const e = getEntry(r.cxrDate);
       e.screened += 1;
       e.total += 1;
-      if (r.isReferred) e.referred += 1;
-      if (r.isTbDiagnosed || r.isHivPositive) e.diagnosed += 1;
-      if (r.isTbTreatmentInitiated || r.isArtInitiated) e.linked += 1;
-      if (
-        r.derivedStatus === "pending_referral" ||
-        r.derivedStatus === "pending_diagnosis" ||
-        r.derivedStatus === "pending_treatment" ||
-        r.derivedStatus === "pending_art"
-      ) {
+      if (isSuspectedRecord(r)) e.suspected += 1;
+      if (isDocumentedReferralRecord(r)) e.documented += 1;
+      if (isDiagnosedRecord(r)) e.diagnosed += 1;
+      if (isLinkedRecord(r)) e.linked += 1;
+      if (isPendingFollowUpRecord(r)) {
         e.pendingFollowUp += 1;
       }
     }
@@ -715,7 +656,9 @@ export function computeHeatmapBuckets(
       level,
       screened: entry.screened,
       followUps: entry.followUps,
-      referred: entry.referred,
+      suspected: entry.suspected,
+      documented: entry.documented,
+      referred: entry.documented,
       diagnosed: entry.diagnosed,
       linked: entry.linked,
       pendingFollowUp: entry.pendingFollowUp,

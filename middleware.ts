@@ -1,5 +1,11 @@
 import { withAuth } from "next-auth/middleware";
 import { NextResponse } from "next/server";
+import { sanitizeRelativeRedirectPath } from "./lib/auth/redirects";
+
+const API_SECURITY_HEADERS = {
+  "Cache-Control": "private, no-store",
+  "X-Content-Type-Options": "nosniff",
+} as const;
 
 export default withAuth(
   function middleware(req) {
@@ -26,7 +32,8 @@ export default withAuth(
     if (pathname === "/vision" || pathname.startsWith("/vision/")) {
       if (!token?.role) {
         const loginUrl = new URL("/login", req.url);
-        loginUrl.searchParams.set("next", pathname + req.nextUrl.search);
+        const safeNext = sanitizeRelativeRedirectPath(pathname + req.nextUrl.search, "/vision");
+        loginUrl.searchParams.set("next", safeNext);
         return NextResponse.redirect(loginUrl);
       }
       if (token.role !== "PM") {
@@ -43,13 +50,13 @@ export default withAuth(
       if (!token?.role) {
         return NextResponse.json(
           { error: "Authentication required. Please sign in as Program Manager (PM)." },
-          { status: 401 }
+          { status: 401, headers: API_SECURITY_HEADERS }
         );
       }
       if (token.role !== "PM") {
         return NextResponse.json(
-          { error: "Forbidden. VISION is strictly restricted to the Program Manager (PM) role." },
-          { status: 403 }
+          { error: "Forbidden. Medical Files archive is strictly restricted to Program Manager (PM)." },
+          { status: 403, headers: API_SECURITY_HEADERS }
         );
       }
       return NextResponse.next();

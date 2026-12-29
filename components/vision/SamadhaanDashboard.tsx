@@ -154,14 +154,14 @@ export default function SamadhaanDashboard({ initialFolderName }: { initialFolde
     }
   }, [loadFolder, tree])
 
-  // Gentle cold-start poll ONLY when zero nodes are indexed yet; rely on SWR + manual refresh afterward
+  // Keep refreshing while background flat bulk scan is indexing until ready or error
   useEffect(() => {
-    if (!tree || tree.crawlState !== 'indexing' || tree.indexedNodes > 0) return
+    if (!tree || tree.crawlState !== 'indexing') return
     const timer = setTimeout(() => {
       void fetchTree(tree.currentFolder.isRoot ? undefined : tree.currentFolder.id)
         .then((next) => setTree(next))
         .catch(() => undefined)
-    }, 6000)
+    }, 4500)
     return () => clearTimeout(timer)
   }, [tree, fetchTree])
 
@@ -211,8 +211,29 @@ export default function SamadhaanDashboard({ initialFolderName }: { initialFolde
         {isRoot && tree && <KpiSummaryBar kpis={tree.kpis} isLoading={isLoading} />}
 
         {error && (
-          <div className="border-2 border-[#E11D48] bg-[#FFE4E6] px-4 py-3 text-sm font-semibold text-[#9F1239] shadow-[3px_3px_0_#9F1239]">
-            {error}
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 border-2 border-[#E11D48] bg-[#FFE4E6] px-4 py-3 text-sm font-semibold text-[#9F1239] shadow-[3px_3px_0_#9F1239]"
+          >
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => void loadFolder(folderIdFromUrl || undefined, false)}
+              className="inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#9F1239] bg-white px-3 py-1 text-xs font-bold text-[#9F1239] hover:bg-rose-50 cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {!error && tree?.warnings && tree.warnings.length > 0 && (
+          <div
+            role="status"
+            className="border-2 border-[#B45309] bg-[#FEF3C7] px-4 py-2.5 text-xs font-semibold text-[#78350F] shadow-[3px_3px_0_#B45309] space-y-1"
+          >
+            {tree.warnings.map((w, idx) => (
+              <div key={idx}>{w}</div>
+            ))}
           </div>
         )}
 
@@ -366,7 +387,7 @@ export default function SamadhaanDashboard({ initialFolderName }: { initialFolde
                       className={`grid gap-6 ${
                         isRoot
                           ? sortedFolders.length <= 2
-                            ? 'grid-cols-1 sm:grid-cols-2'
+                            ? 'grid-cols-1 sm:grid-cols-2 max-w-[920px]'
                             : 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-3'
                           : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5'
                       }`}
@@ -593,9 +614,22 @@ export default function SamadhaanDashboard({ initialFolderName }: { initialFolde
                   </div>
                 )}
 
-                {sortedFolders.length === 0 && pdfFiles.length === 0 && dcmFiles.length === 0 && (
+                {!error && sortedFolders.length === 0 && pdfFiles.length === 0 && dcmFiles.length === 0 && (
                   <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-10 text-center text-sm text-slate-500">
-                    This Drive folder is currently empty.
+                    {tree?.crawlState === 'error' && tree.crawlError ? (
+                      <div className="space-y-3">
+                        <p className="font-semibold text-rose-700">{tree.crawlError}</p>
+                        <button
+                          type="button"
+                          onClick={() => void loadFolder(folderIdFromUrl || undefined, false)}
+                          className="inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#0F172A] bg-white px-3 py-1.5 text-xs font-bold text-[#0F172A] shadow-[2px_2px_0_#0F172A] hover:bg-[#FEF3C7] cursor-pointer"
+                        >
+                          Retry Loading Folder
+                        </button>
+                      </div>
+                    ) : (
+                      'This Drive folder is currently empty.'
+                    )}
                   </div>
                 )}
               </div>

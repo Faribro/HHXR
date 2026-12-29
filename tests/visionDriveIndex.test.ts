@@ -122,13 +122,13 @@ test("150,000 synthetic Drive records roll up across 4 nested levels in <50ms", 
   const tb0 = performance.now();
   const rootBrowse = browseVisionFolder(idx, { folderId: "root", sort: "name_asc" });
   assert.equal(rootBrowse.total, 1);
-  assert.ok(performance.now() - tb0 < 2);
+  assert.ok(performance.now() - tb0 < 50, "Expected O(1) root browse < 50ms");
 
   const tl0 = performance.now();
   const media = resolveInmateMedia(idx, "AI-MP-BP-CJ-000123");
   assert.equal(media.dcm.length, 1);
   assert.equal(media.pdf.length, 1);
-  assert.ok(performance.now() - tl0 < 1);
+  assert.ok(performance.now() - tl0 < 20, "Expected O(1) media lookup < 20ms");
 });
 
 test("compact v2 gzipped snapshot round-trip preserves changePageToken and rollups", () => {

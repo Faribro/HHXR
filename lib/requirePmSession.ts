@@ -21,5 +21,14 @@ export async function requirePmSession(): Promise<PmSessionResult> {
 export function pmGuardResponse(
   result: Extract<PmSessionResult, { ok: false }>
 ): NextResponse {
-  return NextResponse.json({ error: result.error }, { status: result.status });
+  return NextResponse.json(
+    { error: result.error },
+    {
+      status: result.status,
+      headers: {
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    }
+  );
 }

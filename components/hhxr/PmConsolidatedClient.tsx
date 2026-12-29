@@ -21,6 +21,7 @@ import {
   type PmSortKey,
   type SortDirection,
 } from "@/lib/pmBreakdownModel";
+import { fromCascadeKpis } from "@/lib/metrics/cascadeMetrics";
 import { TopHeader } from "./TopHeader";
 import { CascadeKpiStrip } from "./CascadeKpiStrip";
 import { ConsistencyHeatmap } from "./ConsistencyHeatmap";
@@ -362,6 +363,7 @@ export function PmConsolidatedClient({
   const [sortDir, setSortDir] = useState<SortDirection>("asc");
   const [openMenuCode, setOpenMenuCode] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [heatmapScope, setHeatmapScope] = useState<"all" | number>("all");
   const heatmapCacheRef = useRef<Map<number, HeatmapBucket[]>>(
     new Map([[initialData.year, initialData.heatmap]])
   );
@@ -433,6 +435,14 @@ export function PmConsolidatedClient({
       // Keep cached/empty state safely
     }
   };
+
+  const handleHeatmapScopeChange = async (scope: "all" | number) => {
+    setHeatmapScope(scope);
+    if (scope === "all") return;
+    await handleYearChange(scope);
+  };
+
+  const activeCanonical = useMemo(() => fromCascadeKpis(activeKpis), [activeKpis]);
 
   const paddedCount = String(visibleStates.length).padStart(2, "0");
 
@@ -514,6 +524,15 @@ export function PmConsolidatedClient({
                   </th>
                   <th className="py-3 px-4 bg-[#EAF4FF] border-r border-[#CBD5E1] whitespace-nowrap">
                     <SortHeaderButton
+                      label="Suspected"
+                      sortKey="suspected"
+                      activeKey={sortKey}
+                      sortDir={sortDir}
+                      onSort={handleSort}
+                    />
+                  </th>
+                  <th className="py-3 px-4 bg-[#EAF4FF] border-r border-[#CBD5E1] whitespace-nowrap">
+                    <SortHeaderButton
                       label="Referred"
                       sortKey="referred"
                       activeKey={sortKey}
@@ -568,7 +587,8 @@ export function PmConsolidatedClient({
 
               <tbody>
                 {visibleStates.map((row) => {
-                  const hasPending = row.kpis.pendingFollowUp > 0;
+                  const rowM = fromCascadeKpis(row.kpis);
+                  const hasPending = rowM.pendingFollowUp > 0;
                   return (
                     <tr
                       key={row.code}
@@ -588,17 +608,22 @@ export function PmConsolidatedClient({
 
                       {/* SCREENED */}
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-medium text-[#0F172A] border-r border-[#CBD5E1] whitespace-nowrap">
-                        {row.kpis.screened.toLocaleString("en-IN")}
+                        {rowM.screened.toLocaleString("en-IN")}
                       </td>
 
-                      {/* REFERRED */}
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-medium text-[#0F172A] border-r border-[#CBD5E1] whitespace-nowrap">
-                        {row.kpis.referred.toLocaleString("en-IN")}
+                      {/* SUSPECTED */}
+                      <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-medium text-[#92400E] border-r border-[#CBD5E1] whitespace-nowrap">
+                        {rowM.suspected.toLocaleString("en-IN")}
+                      </td>
+
+                      {/* REFERRED (DOCUMENTED) */}
+                      <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-medium text-[#5B21B6] border-r border-[#CBD5E1] whitespace-nowrap">
+                        {rowM.referred.toLocaleString("en-IN")}
                       </td>
 
                       {/* DIAGNOSED */}
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-medium text-[#0F172A] border-r-[1.5px] border-[#0F172A] whitespace-nowrap">
-                        {row.kpis.diagnosedTotal.toLocaleString("en-IN")}
+                        {rowM.diagnosedTotal.toLocaleString("en-IN")}
                       </td>
 
                       {/* TB LINKAGE */}
@@ -648,7 +673,7 @@ export function PmConsolidatedClient({
                 {visibleStates.length === 0 && (
                   <tr className="border-b border-[#E2E8F0]">
                     <td
-                      colSpan={8}
+                      colSpan={9}
                       className="py-10 text-center text-[13px] text-[#64748B]"
                     >
                       {pendingOnly
@@ -669,7 +694,10 @@ export function PmConsolidatedClient({
                   <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-bold text-[#0F172A] border-r border-[#CBD5E1] whitespace-nowrap">
                     {totals.screened.toLocaleString("en-IN")}
                   </td>
-                  <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-bold text-[#0F172A] border-r border-[#CBD5E1] whitespace-nowrap">
+                  <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-bold text-[#92400E] border-r border-[#CBD5E1] whitespace-nowrap">
+                    {totals.suspected.toLocaleString("en-IN")}
+                  </td>
+                  <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-bold text-[#5B21B6] border-r border-[#CBD5E1] whitespace-nowrap">
                     {totals.referred.toLocaleString("en-IN")}
                   </td>
                   <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-bold text-[#0F172A] border-r-[1.5px] border-[#0F172A] whitespace-nowrap">
@@ -704,13 +732,18 @@ export function PmConsolidatedClient({
           buckets={data.heatmap}
           year={data.year}
           availableYears={data.availableYears}
+          yearScope={heatmapScope}
+          onYearScopeChange={handleHeatmapScopeChange}
           onYearChange={handleYearChange}
+          undatedSummary={data.undatedSummary}
+          otherYearCount={data.otherYearCount}
           fallbackFullYearFunnel={{
-            screened: activeKpis.screened,
-            referred: activeKpis.referred,
-            diagnosed: activeKpis.diagnosedTotal,
-            linked: activeKpis.tbTreatmentInitiated + activeKpis.artInitiated,
-            pendingFollowUp: activeKpis.pendingFollowUp,
+            screened: activeCanonical.screened,
+            suspected: activeCanonical.suspected,
+            referred: activeCanonical.referred,
+            diagnosed: activeCanonical.diagnosedTotal,
+            linked: activeCanonical.linkedPatients,
+            pendingFollowUp: activeCanonical.pendingFollowUp,
           }}
         />
       </main>

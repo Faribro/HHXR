@@ -1,4 +1,11 @@
 import type { CascadeKpis, InmateRecord } from "../../types/hhxr.ts";
+import {
+  clampPct,
+  computeCascadeMetrics,
+  fromCascadeKpis as fromCanonicalCascadeKpis,
+  isPendingFollowUpRecord,
+  isSuspectedRecord,
+} from "../metrics/cascadeMetrics.ts";
 import { normalizeGeographicKey } from "./normalizeGeographicKey.ts";
 import { getGisStateConfig } from "./stateRegistry.ts";
 
@@ -43,20 +50,12 @@ export interface GisDistrictMetricNode extends GisCascadeMetrics {
   }>;
 }
 
-export interface GisDistrictHotspot {
+export interface GisDistrictHotspot extends GisCascadeMetrics {
   stateCode: string;
   districtKey: string;
   districtName: string;
   lng: number;
   lat: number;
-  screened: number;
-  suspected: number;
-  suspectedPct: number;
-  referred: number;
-  diagnosedTotal: number;
-  pendingFollowUp: number;
-  tbLinkagePct: number;
-  artLinkagePct: number;
   facilityCount: number;
 }
 
@@ -77,8 +76,7 @@ export interface GisTimelineBucket {
 }
 
 function pct(num: number, den: number): number {
-  if (den <= 0) return 0;
-  return Math.round((num / den) * 100);
+  return clampPct(num, den, 0);
 }
 
 export function isValidIsoDate(val: string | null | undefined): val is string {
@@ -94,13 +92,51 @@ export function isValidIsoDate(val: string | null | undefined): val is string {
   );
 }
 
+/**
+ * Parses heterogeneous sheet date formats (ISO, ISO timestamp, DD/MM/YYYY, DD-MM-YYYY,
+ * DD/MM/YY, MM/DD/YYYY fallback, or Excel serial numbers) into canonical `YYYY-MM-DD`.
+ * Never throws; returns `null` when missing or unparseable.
+ */
 export function extractIsoDate(rawDate: string | null | undefined): string | null {
   if (!rawDate) return null;
-  const s = rawDate.trim();
-  if (s.length >= 10 && /^\d{4}-\d{2}-\d{2}/.test(s)) {
+  const s = String(rawDate).trim();
+  if (!s) return null;
+
+  // 1. ISO date or timestamp: 2026-04-09 / 2026-04-09T12:00:00Z
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
     const candidate = s.slice(0, 10);
     return isValidIsoDate(candidate) ? candidate : null;
   }
+
+  // 2. Numeric Excel serial date (roughly 1990..2050 -> 32874..54789)
+  if (/^\d{5}(\.\d+)?$/.test(s)) {
+    const serial = Math.floor(Number(s));
+    if (serial >= 32874 && serial <= 54789) {
+      const utcMs = Date.UTC(1899, 11, 30) + serial * 86_400_000;
+      const iso = new Date(utcMs).toISOString().slice(0, 10);
+      return isValidIsoDate(iso) ? iso : null;
+    }
+  }
+
+  // 3. Slash/dash numeric dates: DD/MM/YYYY, DD-MM-YYYY, DD/MM/YY, or MM/DD/YYYY
+  const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
+  if (m) {
+    const p1 = Number(m[1]);
+    const p2 = Number(m[2]);
+    let y = Number(m[3]);
+    if (y < 100) y += y >= 70 ? 1900 : 2000;
+
+    // Prefer DD/MM/YYYY (MoHFW Indian register convention)
+    const dmy = `${y}-${String(p2).padStart(2, "0")}-${String(p1).padStart(2, "0")}`;
+    if (isValidIsoDate(dmy)) return dmy;
+
+    // Fallback to MM/DD/YYYY if first part <= 12
+    if (p1 <= 12) {
+      const mdy = `${y}-${String(p1).padStart(2, "0")}-${String(p2).padStart(2, "0")}`;
+      if (isValidIsoDate(mdy)) return mdy;
+    }
+  }
+
   return null;
 }
 
@@ -139,77 +175,44 @@ export function emptyGisMetrics(): GisCascadeMetrics {
 }
 
 export function fromCascadeKpis(k: CascadeKpis): GisCascadeMetrics {
-  const screened = k.screened || 0;
-  const suspected = k.referred || 0;
-  const tbDiagnosed = k.diagnosedTb || 0;
-  const hivPositive = k.diagnosedHiv || 0;
-  const diagnosedTotal = k.diagnosedTotal || 0;
+  const m = fromCanonicalCascadeKpis(k);
   return {
-    screened,
-    suspected,
-    suspectedPct: pct(suspected, screened),
-    referred: k.documented || 0,
-    tbDiagnosed,
-    hivPositive,
-    tbHivCoinfected: Math.max(0, tbDiagnosed + hivPositive - diagnosedTotal),
-    diagnosedTotal,
-    tbTreatment: k.tbTreatmentInitiated || 0,
-    artInitiated: k.artInitiated || 0,
-    pendingFollowUp: k.pendingFollowUp || 0,
-    tbLinkagePct: k.tbLinkagePct ?? pct(k.tbTreatmentInitiated || 0, tbDiagnosed),
-    artLinkagePct: k.artLinkagePct ?? pct(k.artInitiated || 0, hivPositive),
+    screened: m.screened,
+    suspected: m.suspected,
+    suspectedPct: Math.round(m.suspectedPct),
+    referred: m.referred,
+    tbDiagnosed: m.diagnosedTb,
+    hivPositive: m.diagnosedHiv,
+    tbHivCoinfected: m.tbHivCoinfected,
+    diagnosedTotal: m.diagnosedTotal,
+    tbTreatment: m.tbTreatmentInitiated,
+    artInitiated: m.artInitiated,
+    pendingFollowUp: m.pendingFollowUp,
+    tbLinkagePct: Math.round(m.tbLinkagePct),
+    artLinkagePct: Math.round(m.artLinkagePct),
   };
 }
 
 export function isPendingRecord(r: InmateRecord): boolean {
-  return (
-    r.derivedStatus === "pending_referral" ||
-    r.derivedStatus === "pending_diagnosis" ||
-    r.derivedStatus === "pending_treatment" ||
-    r.derivedStatus === "pending_art"
-  );
+  return isPendingFollowUpRecord(r);
 }
 
 export function aggregateRecordsToGisMetrics(records: readonly InmateRecord[]): GisCascadeMetrics {
-  let screened = 0;
-  let suspected = 0;
-  let referred = 0;
-  let tbDiagnosed = 0;
-  let hivPositive = 0;
-  let tbHivCoinfected = 0;
-  let diagnosedTotal = 0;
-  let tbTreatment = 0;
-  let artInitiated = 0;
-  let pendingFollowUp = 0;
-
-  for (const r of records) {
-    screened += 1;
-    const isSusp = Boolean(r.isPresumptive || r.isReferred);
-    if (isSusp) suspected += 1;
-    if (r.isReferred && (r.referralDate || r.referralFacility)) referred += 1;
-    if (r.isTbDiagnosed) tbDiagnosed += 1;
-    if (r.isHivPositive) hivPositive += 1;
-    if (r.isTbDiagnosed && r.isHivPositive) tbHivCoinfected += 1;
-    if (r.isTbDiagnosed || r.isHivPositive) diagnosedTotal += 1;
-    if (r.isTbTreatmentInitiated) tbTreatment += 1;
-    if (r.isArtInitiated) artInitiated += 1;
-    if (isPendingRecord(r)) pendingFollowUp += 1;
-  }
-
+  const m = computeCascadeMetrics(records);
   return {
-    screened,
-    suspected,
-    suspectedPct: pct(suspected, screened),
-    referred,
-    tbDiagnosed,
-    hivPositive,
-    tbHivCoinfected,
-    diagnosedTotal,
-    tbTreatment,
-    artInitiated,
-    pendingFollowUp,
-    tbLinkagePct: pct(tbTreatment, tbDiagnosed),
-    artLinkagePct: pct(artInitiated, hivPositive),
+    screened: m.screened,
+    suspected: m.suspected,
+    suspectedPct: Math.round(m.suspectedPct),
+    referred: m.referred,
+    tbDiagnosed: m.diagnosedTb,
+    hivPositive: m.diagnosedHiv,
+    tbHivCoinfected: m.tbHivCoinfected,
+    diagnosedTotal: m.diagnosedTotal,
+    tbTreatment: m.tbTreatmentInitiated,
+    artInitiated: m.artInitiated,
+    pendingFollowUp: m.pendingFollowUp,
+    tbLinkagePct: Math.round(m.tbLinkagePct),
+    artLinkagePct: Math.round(m.artLinkagePct),
   };
 }
 
@@ -220,7 +223,10 @@ export function filterRecordsByMonth(
   if (!monthParam) return [...records];
   const ym = monthParam.trim();
   if (!/^\d{4}-\d{2}$/.test(ym)) return [...records];
-  return records.filter((r) => typeof r.cxrDate === "string" && r.cxrDate.startsWith(ym));
+  return records.filter((r) => {
+    const iso = extractIsoDate(r.cxrDate);
+    return iso ? iso.startsWith(ym) : false;
+  });
 }
 
 export interface DateFilterOptions {
@@ -232,8 +238,9 @@ export interface DateFilterOptions {
 }
 
 /**
- * Partitions records against the valid program date window (`2024-01-01` .. `today + 30d`)
- * so typo/DOB rows (e.g. `2000-08`..`2011-08`) do not pollute the default timeline bounds.
+ * Partitions records against the valid program date window (`2024-01-01` .. `today + 30d`).
+ * CRITICAL: Rows with missing or unparseable screening dates are ALWAYS preserved in default
+ * totals so states with partial date formatting (e.g. MP) never silently drop to 0.
  */
 export function partitionRecordsByDateHygiene(
   records: readonly InmateRecord[],
@@ -290,7 +297,7 @@ export function buildTimelineBuckets(records: readonly InmateRecord[]): GisTimel
     b.screened += 1;
     if (isPendingRecord(r)) b.pendingFollowUp += 1;
     if (r.isTbDiagnosed || r.isHivPositive) b.diagnosedTotal += 1;
-    if (r.isPresumptive || r.isReferred) b.suspected += 1;
+    if (isSuspectedRecord(r)) b.suspected += 1;
     if (r.isTbTreatmentInitiated) b.tbTreatment += 1;
     if (r.isArtInitiated) b.artInitiated += 1;
   }
@@ -306,6 +313,13 @@ export function filterRecordsByDateRange(
   timelineBuckets: GisTimelineBucket[];
   availableMonths: string[];
 } {
+  const validFrom = isValidIsoDate(options.from) ? options.from.trim() : null;
+  const validTo = isValidIsoDate(options.to) ? options.to.trim() : null;
+  const validMonth =
+    options.month && /^\d{4}-\d{2}$/.test(options.month.trim())
+      ? options.month.trim()
+      : null;
+
   const { hygieneRecords, outlierCount, minDate, maxDate } = partitionRecordsByDateHygiene(
     records,
     { includeOutliers: options.includeOutliers, maxDate: options.maxDate }
@@ -313,13 +327,6 @@ export function filterRecordsByDateRange(
 
   const timelineBuckets = buildTimelineBuckets(hygieneRecords);
   const availableMonths = timelineBuckets.map((b) => b.month);
-
-  const validFrom = isValidIsoDate(options.from) ? options.from.trim() : null;
-  const validTo = isValidIsoDate(options.to) ? options.to.trim() : null;
-  const validMonth =
-    options.month && /^\d{4}-\d{2}$/.test(options.month.trim())
-      ? options.month.trim()
-      : null;
 
   let filtered = hygieneRecords;
   if (validFrom || validTo) {
@@ -437,7 +444,7 @@ export function buildAuthorizedStateNode(
 
 /**
  * Pure role-scoped helper producing lightweight, PII-free district hotspot points
- * for the district-resolution thermal heatmap.
+ * preserving ALL 6 cascade metrics so optimistic district hydration never drops counts.
  */
 export function buildDistrictHotspots(params: {
   stateCode: string;
@@ -467,7 +474,12 @@ export function buildDistrictHotspots(params: {
         suspected: d.suspected,
         suspectedPct: d.suspectedPct,
         referred: d.referred,
+        tbDiagnosed: d.tbDiagnosed,
+        hivPositive: d.hivPositive,
+        tbHivCoinfected: d.tbHivCoinfected,
         diagnosedTotal: d.diagnosedTotal,
+        tbTreatment: d.tbTreatment,
+        artInitiated: d.artInitiated,
         pendingFollowUp: d.pendingFollowUp,
         tbLinkagePct: d.tbLinkagePct,
         artLinkagePct: d.artLinkagePct,
@@ -476,16 +488,25 @@ export function buildDistrictHotspots(params: {
     } else {
       const screened = existing.screened + d.screened;
       const suspected = existing.suspected + d.suspected;
-      const pendingFollowUp = existing.pendingFollowUp + d.pendingFollowUp;
-      const diagnosedTotal = existing.diagnosedTotal + d.diagnosedTotal;
+      const tbDiagnosed = existing.tbDiagnosed + d.tbDiagnosed;
+      const hivPositive = existing.hivPositive + d.hivPositive;
+      const tbTreatment = existing.tbTreatment + d.tbTreatment;
+      const artInitiated = existing.artInitiated + d.artInitiated;
       merged.set(key, {
         ...existing,
         screened,
         suspected,
         suspectedPct: pct(suspected, screened),
         referred: existing.referred + d.referred,
-        diagnosedTotal,
-        pendingFollowUp,
+        tbDiagnosed,
+        hivPositive,
+        tbHivCoinfected: existing.tbHivCoinfected + d.tbHivCoinfected,
+        diagnosedTotal: existing.diagnosedTotal + d.diagnosedTotal,
+        tbTreatment,
+        artInitiated,
+        pendingFollowUp: existing.pendingFollowUp + d.pendingFollowUp,
+        tbLinkagePct: pct(tbTreatment, tbDiagnosed),
+        artLinkagePct: pct(artInitiated, hivPositive),
         facilityCount: existing.facilityCount + d.facilityCount,
       });
     }

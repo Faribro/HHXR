@@ -199,10 +199,25 @@ export interface HeatmapBucket {
   level: 0 | 1 | 2 | 3 | 4;
   screened?: number;
   followUps?: number;
-  referred?: number;
+  suspected?: number; // Canonical Card 02: isPresumptive || isReferred
+  documented?: number; // Canonical Card 03: isReferred && (referralDate || referralFacility)
+  referred?: number; // Legacy field kept for backward compatibility (prefer `suspected` / `documented`)
   diagnosed?: number;
   linked?: number;
   pendingFollowUp?: number;
+}
+
+export interface UndatedRecordsSummary {
+  screened: number;
+  suspected: number;
+  referred: number;
+  diagnosed: number;
+  diagnosedTb: number;
+  diagnosedHiv: number;
+  tbTreatmentInitiated: number;
+  artInitiated: number;
+  linked: number;
+  pendingFollowUp: number;
 }
 
 export interface PmSummaryPayload {
@@ -211,6 +226,8 @@ export interface PmSummaryPayload {
   heatmap: HeatmapBucket[];
   year: number;
   availableYears: number[];
+  undatedSummary?: UndatedRecordsSummary;
+  otherYearCount?: number;
   dataSource: "sheets" | "snapshot" | "demo";
   lastSyncedAt: string | null;
 }

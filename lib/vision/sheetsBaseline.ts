@@ -1,5 +1,5 @@
-import { getSharedDriveAccessToken } from '@/lib/googleDriveAuth'
-import { getDriveSyncIntervalMs, getTrackerSheetConfigs } from './env'
+import { getSharedDriveAccessToken } from '../googleDriveAuth.ts'
+import { getDriveSyncIntervalMs, getTrackerSheetConfigs } from './env.ts'
 
 export interface MonthlyBaselineBucket {
   key: string
@@ -24,7 +24,13 @@ export interface PartnerSheetBaseline {
   monthly: MonthlyBaselineBucket[]
 }
 
-let cachedBaselines: { fetchedAt: number; data: Map<string, PartnerSheetBaseline> } | null = null
+export interface BaselinesFetchResult {
+  baselines: Map<string, PartnerSheetBaseline>
+  warnings: string[]
+}
+
+let cachedBaselines: { fetchedAt: number; partial: boolean; data: BaselinesFetchResult } | null = null
+const PARTIAL_RETRY_TTL_MS = 15_000
 
 function parseNum(raw: unknown): number {
   const cleaned = String(raw ?? '').replace(/[^0-9.-]/g, '')
@@ -49,31 +55,56 @@ function parseSheetMonth(raw: unknown): { key: string; label: string } | null {
   return { key: `${match[2]}-${String(idx + 1).padStart(2, '0')}`, label: `${SHORT_MONTHS[idx]} ${match[2].slice(-2)}` }
 }
 
+/** Case-insensitive lookup helper so partner keys never mismatch between Sheets and Drive. */
+export function lookupPartnerBaseline(
+  baselines: ReadonlyMap<string, PartnerSheetBaseline>,
+  partnerName: string
+): PartnerSheetBaseline | undefined {
+  const target = (partnerName || '').trim().toUpperCase()
+  if (!target) return undefined
+  const direct = baselines.get(target)
+  if (direct) return direct
+  for (const [k, v] of baselines.entries()) {
+    if (k.toUpperCase() === target || v.partnerKey.toUpperCase() === target) {
+      return v
+    }
+  }
+  return undefined
+}
+
 /**
  * Fetches live `Overall Summary` Row 5 baselines + Rows 6..16 monthly buckets from GOOGLE_TRACKER_SHEET_IDS.
- * Never throws: gracefully skips inaccessible or unconfigured sheets so Drive-only mode keeps working.
+ * - Normalizes all map keys to UPPERCASE (`AKROSS`, `DAVO`).
+ * - Never caches a partial failure for 15 minutes (retries in 15s if any configured sheet failed).
+ * - Never throws: returns non-secret `warnings` for any inaccessible sheet.
  */
-export async function getLiveTrackerBaselines(): Promise<Map<string, PartnerSheetBaseline>> {
+export async function getLiveTrackerBaselinesWithStatus(): Promise<BaselinesFetchResult> {
   const configs = getTrackerSheetConfigs()
-  if (configs.length === 0) return new Map()
+  if (configs.length === 0) return { baselines: new Map(), warnings: [] }
 
-  const ttl = getDriveSyncIntervalMs()
+  const ttl = cachedBaselines?.partial ? PARTIAL_RETRY_TTL_MS : getDriveSyncIntervalMs()
   if (cachedBaselines && Date.now() - cachedBaselines.fetchedAt < ttl) {
     return cachedBaselines.data
   }
 
   const out = new Map<string, PartnerSheetBaseline>()
+  const warnings: string[] = []
   let token = ''
   try {
     token = await getSharedDriveAccessToken(['https://www.googleapis.com/auth/spreadsheets.readonly'])
   } catch (err) {
-    console.warn('[sheetsBaseline] Unable to acquire Sheets OAuth token:', err)
-    return out
+    const msg = err instanceof Error ? err.message : 'OAuth error'
+    warnings.push(`Tracker Sheets auth unavailable: ${msg}`)
+    return { baselines: out, warnings }
   }
-  if (!token) return out
+  if (!token) {
+    warnings.push('Tracker Sheets OAuth token missing.')
+    return { baselines: out, warnings }
+  }
 
   await Promise.all(
     configs.map(async (cfg) => {
+      const label = (cfg.name || cfg.id).trim()
       try {
         const range = encodeURIComponent("'Overall Summary'!A5:S16")
         const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(cfg.id)}/values/${range}?valueRenderOption=UNFORMATTED_VALUE`
@@ -82,13 +113,16 @@ export async function getLiveTrackerBaselines(): Promise<Map<string, PartnerShee
           cache: 'no-store',
         })
         if (!res.ok) {
-          console.warn(`[sheetsBaseline] Sheet ${cfg.id} returned HTTP ${res.status}`)
+          warnings.push(`${label.toUpperCase()} tracker sheet returned HTTP ${res.status}.`)
           return
         }
         const json = (await res.json()) as { values?: unknown[][] }
         const rows = json.values || []
         const row = rows[0]
-        if (!row || row.length < 12) return
+        if (!row || row.length < 12) {
+          warnings.push(`${label.toUpperCase()} tracker sheet Overall Summary Row 5 is incomplete.`)
+          return
+        }
 
         // Overall Summary Row 5 schema (0-indexed):
         // 4: Conducted | 5: Suspected | 6: TB Positive | 9: Ready in Drive
@@ -116,9 +150,9 @@ export async function getLiveTrackerBaselines(): Promise<Map<string, PartnerShee
           })
         }
 
-        const key = (cfg.name || cfg.id).toLowerCase()
+        const key = label.toUpperCase()
         out.set(key, {
-          partnerKey: cfg.name || cfg.id,
+          partnerKey: key,
           sheetId: cfg.id,
           sheetUrl: `https://docs.google.com/spreadsheets/d/${encodeURIComponent(cfg.id)}/edit`,
           conducted,
@@ -133,13 +167,24 @@ export async function getLiveTrackerBaselines(): Promise<Map<string, PartnerShee
           monthly,
         })
       } catch (err) {
-        console.warn(`[sheetsBaseline] Failed reading sheet ${cfg.id}:`, err)
+        const msg = err instanceof Error ? err.message : 'fetch error'
+        warnings.push(`${label.toUpperCase()} tracker sheet failed: ${msg}`)
       }
     })
   )
 
-  cachedBaselines = { fetchedAt: Date.now(), data: out }
-  return out
+  const data: BaselinesFetchResult = { baselines: out, warnings }
+  cachedBaselines = {
+    fetchedAt: Date.now(),
+    partial: out.size < configs.length,
+    data,
+  }
+  return data
+}
+
+export async function getLiveTrackerBaselines(): Promise<Map<string, PartnerSheetBaseline>> {
+  const res = await getLiveTrackerBaselinesWithStatus()
+  return res.baselines
 }
 
 export function clearSheetsBaselineCache(): void {

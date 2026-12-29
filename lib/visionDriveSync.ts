@@ -1,5 +1,5 @@
-import { getSharedDriveAccessToken } from "@/lib/googleDriveAuth";
-import { getDriveExcludedFolders, getDriveRootFolderId } from "@/lib/vision/env";
+import { getSharedDriveAccessToken } from "./googleDriveAuth.ts";
+import { getDriveExcludedFolders, getDriveRootFolderId } from "./vision/env.ts";
 import {
   applyDriveChangesDelta,
   canTriggerManualDelta,
@@ -11,29 +11,36 @@ import {
   type VisionDriveChange,
   type VisionDriveIndex,
   type VisionIndexStore,
-} from "@/lib/visionDriveIndex";
+} from "./visionDriveIndex.ts";
 
 const DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
 const DRIVE_SCOPE = ["https://www.googleapis.com/auth/drive.readonly"];
 
-async function fetchDriveJson<T>(url: string): Promise<{
+async function fetchDriveJson<T>(url: string, maxRetries = 3): Promise<{
   status: number;
   data?: T;
   retryAfterSec?: number;
 }> {
   const token = await getSharedDriveAccessToken(DRIVE_SCOPE);
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${token}` },
-    cache: "no-store",
-  });
-  if (res.ok) {
-    return { status: res.status, data: (await res.json()) as T };
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    });
+    if (res.ok) {
+      return { status: res.status, data: (await res.json()) as T };
+    }
+    const retryAfter = Number(res.headers.get("retry-after") || "0");
+    const retryAfterSec =
+      Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined;
+    if ((res.status === 429 || res.status === 503) && attempt < maxRetries) {
+      const waitMs = Math.min(5000, retryAfterSec ? retryAfterSec * 1000 : 350 * Math.pow(2, attempt));
+      await new Promise((r) => setTimeout(r, waitMs));
+      continue;
+    }
+    return { status: res.status, retryAfterSec };
   }
-  const retryAfter = Number(res.headers.get("retry-after") || "0");
-  return {
-    status: res.status,
-    retryAfterSec: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined,
-  };
+  return { status: 503 };
 }
 
 async function getRootMetadata(rootFolderId: string): Promise<{

@@ -1,4 +1,5 @@
 import type { HeatmapBucket } from "../types/hhxr.ts";
+import { clampPct } from "./metrics/cascadeMetrics.ts";
 
 export type HeatmapMetric = "all" | "screened" | "followUps";
 
@@ -273,7 +274,8 @@ export function computeHeatmapKpis(
 
 export interface CascadeFunnelCounts {
   screened: number;
-  referred: number;
+  suspected: number; // Canonical Card 02: isPresumptive || isReferred
+  referred: number; // Canonical Card 03: documented referrals (isReferred && (referralDate || referralFacility))
   diagnosed: number;
   linked: number;
   pendingFollowUp: number;
@@ -327,11 +329,16 @@ export function formatIstUpperDate(isoDate: string): string {
   return formatIstTooltipDate(isoDate).toUpperCase();
 }
 
-export function formatPercentLabel(num: number, denom: number): string {
+export function formatPercentLabel(
+  num: number,
+  denom: number,
+  options?: { clamp?: boolean }
+): string {
   if (!Number.isFinite(num) || !Number.isFinite(denom) || denom <= 0) {
     return "0%";
   }
-  const pct = (num / denom) * 100;
+  const shouldClamp = options?.clamp !== false;
+  const pct = shouldClamp ? clampPct(num, denom, 1) : (num / denom) * 100;
   return `${pct >= 100 || Number.isInteger(pct) ? Math.round(pct) : pct.toFixed(1)}%`;
 }
 
@@ -346,12 +353,27 @@ export function computeSqrtBarWidth(count: number, baseline: number): number {
 
 export function computeCascadeFunnel(
   buckets: readonly HeatmapBucket[],
-  year: number,
+  year: number | "all",
   selectedDate: string | null,
   fallbackFullYear?: Partial<CascadeFunnelCounts>
 ): CascadeFunnelCounts {
-  const prefix = `${year}-`;
+  // When viewing canonical "All" scope with no single day clicked, use canonical KPI totals directly
+  // so Cascade Train, State Table, Heatmap, and 3D Map always agree to the exact patient count.
+  if (year === "all" && !selectedDate && fallbackFullYear) {
+    return {
+      screened: fallbackFullYear.screened ?? 0,
+      suspected: fallbackFullYear.suspected ?? fallbackFullYear.referred ?? 0,
+      referred: fallbackFullYear.referred ?? 0,
+      diagnosed: fallbackFullYear.diagnosed ?? 0,
+      linked: fallbackFullYear.linked ?? 0,
+      pendingFollowUp: fallbackFullYear.pendingFollowUp ?? 0,
+      hasCascadeFields: true,
+    };
+  }
+
+  const prefix = year === "all" ? "" : `${year}-`;
   let screened = 0;
+  let suspected = 0;
   let referred = 0;
   let diagnosed = 0;
   let linked = 0;
@@ -359,10 +381,12 @@ export function computeCascadeFunnel(
   let hasCascadeFields = false;
 
   for (const b of buckets) {
-    if (!b.date.startsWith(prefix)) continue;
+    if (prefix && !b.date.startsWith(prefix)) continue;
     if (selectedDate && b.date !== selectedDate) continue;
 
     if (
+      typeof b.suspected === "number" ||
+      typeof b.documented === "number" ||
       typeof b.referred === "number" ||
       typeof b.diagnosed === "number" ||
       typeof b.linked === "number" ||
@@ -372,7 +396,14 @@ export function computeCascadeFunnel(
     }
 
     screened += typeof b.screened === "number" ? b.screened : b.count;
-    referred += typeof b.referred === "number" ? b.referred : 0;
+    // Support both new canonical buckets (`suspected` / `documented`) and legacy cached buckets (`referred` = suspected pool)
+    if (typeof b.suspected === "number") {
+      suspected += b.suspected;
+      referred += typeof b.documented === "number" ? b.documented : 0;
+    } else {
+      suspected += typeof b.referred === "number" ? b.referred : 0;
+      referred += typeof b.documented === "number" ? b.documented : 0;
+    }
     diagnosed += typeof b.diagnosed === "number" ? b.diagnosed : 0;
     linked += typeof b.linked === "number" ? b.linked : 0;
     pendingFollowUp += typeof b.pendingFollowUp === "number" ? b.pendingFollowUp : 0;
@@ -382,6 +413,7 @@ export function computeCascadeFunnel(
   if (!selectedDate && !hasCascadeFields && fallbackFullYear) {
     return {
       screened: fallbackFullYear.screened ?? screened,
+      suspected: fallbackFullYear.suspected ?? 0,
       referred: fallbackFullYear.referred ?? 0,
       diagnosed: fallbackFullYear.diagnosed ?? 0,
       linked: fallbackFullYear.linked ?? 0,
@@ -392,6 +424,7 @@ export function computeCascadeFunnel(
 
   return {
     screened,
+    suspected,
     referred,
     diagnosed,
     linked,

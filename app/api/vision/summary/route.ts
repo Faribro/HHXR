@@ -5,6 +5,8 @@ import { triggerBackgroundVisionSyncIfNeeded } from "@/lib/visionDriveSync";
 
 export const dynamic = "force-dynamic";
 
+const NO_STORE = { "Cache-Control": "private, no-store" } as const;
+
 export async function GET() {
   const __pmGuard = await requirePmSession();
   if (!__pmGuard.ok) return pmGuardResponse(__pmGuard);
@@ -25,11 +27,9 @@ export async function GET() {
       indexedNodes: store.index.nodesById.size,
       summary: store.index.compiledSummary,
     };
-    const etag = `W/"vsum-${store.index.compiledSummary.totalFiles}-${store.index.lastSyncedAt || "0"}"`;
     return NextResponse.json(body, {
       headers: {
-        ETag: etag,
-        "Cache-Control": "private, max-age=10, stale-while-revalidate=60",
+        ...NO_STORE,
         "Server-Timing": `index;dur=${dur}, mode;desc=ram`,
       },
     });
@@ -45,7 +45,7 @@ export async function GET() {
     },
     {
       headers: {
-        "Cache-Control": "no-store",
+        ...NO_STORE,
         "Server-Timing": `index;dur=${dur}, mode;desc=warming`,
       },
     }

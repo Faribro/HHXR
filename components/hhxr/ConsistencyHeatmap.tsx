@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ArrowRight, X } from "lucide-react";
-import type { HeatmapBucket } from "@/types/hhxr";
+import type { HeatmapBucket, UndatedRecordsSummary } from "@/types/hhxr";
 import { AVAILABLE_YEARS } from "@/lib/monthNav";
 import {
   buildYearCalendarGrid,
@@ -29,11 +29,15 @@ interface ConsistencyHeatmapProps {
   buckets: HeatmapBucket[];
   year: number;
   availableYears?: number[];
+  yearScope?: "all" | number;
+  onYearScopeChange?: (scope: "all" | number) => void;
   onYearChange?: (year: number) => void;
   onSelectDate?: (isoDate: string | null) => void;
   selectedDate?: string | null;
   stateCode?: string;
   fallbackFullYearFunnel?: Partial<CascadeFunnelCounts>;
+  undatedSummary?: UndatedRecordsSummary;
+  otherYearCount?: number;
 }
 
 const CELL_GAP_PX = 4;
@@ -44,11 +48,15 @@ export function ConsistencyHeatmap({
   buckets,
   year,
   availableYears = [...AVAILABLE_YEARS],
+  yearScope,
+  onYearScopeChange,
   onYearChange,
   onSelectDate,
   selectedDate = null,
   stateCode,
   fallbackFullYearFunnel,
+  undatedSummary,
+  otherYearCount = 0,
 }: ConsistencyHeatmapProps) {
   const router = useRouter();
   const params = useParams<{ state?: string }>();
@@ -57,7 +65,10 @@ export function ConsistencyHeatmap({
 
   const [metric, setMetric] = useState<HeatmapMetric>("all");
   const [hoveredCell, setHoveredCell] = useState<CalendarGridCell | null>(null);
+  const [hoveredStageKey, setHoveredStageKey] = useState<string | null>(null);
   const [internalSelectedDate, setInternalSelectedDate] = useState<string | null>(null);
+  const activeScope: "all" | number = yearScope ?? year;
+  const isAllScope = activeScope === "all";
 
   const activeSelectedDate = onSelectDate ? selectedDate : internalSelectedDate;
   const todayIst = useMemo(() => getCurrentIstDateIso(), []);
@@ -97,12 +108,38 @@ export function ConsistencyHeatmap({
     () =>
       computeCascadeFunnel(
         buckets,
-        year,
+        isAllScope ? "all" : year,
         activeSelectedDate,
         fallbackFullYearFunnel
       ),
-    [buckets, year, activeSelectedDate, fallbackFullYearFunnel]
+    [buckets, isAllScope, year, activeSelectedDate, fallbackFullYearFunnel]
   );
+
+  // Exact count of undated / out-of-year rows excluded from the rendered calendar grid
+  const yearDatedFunnel = useMemo(
+    () => computeCascadeFunnel(buckets, year, null),
+    [buckets, year]
+  );
+
+  const excludedScreenedCount = useMemo(() => {
+    if (typeof undatedSummary?.screened === "number") {
+      return undatedSummary.screened + (isAllScope ? 0 : otherYearCount);
+    }
+    if (fallbackFullYearFunnel && typeof fallbackFullYearFunnel.screened === "number") {
+      return Math.max(0, fallbackFullYearFunnel.screened - yearDatedFunnel.screened);
+    }
+    return 0;
+  }, [undatedSummary, isAllScope, otherYearCount, fallbackFullYearFunnel, yearDatedFunnel.screened]);
+
+  const excludedDiagnosedCount = useMemo(() => {
+    if (typeof undatedSummary?.diagnosed === "number") {
+      return undatedSummary.diagnosed;
+    }
+    if (fallbackFullYearFunnel && typeof fallbackFullYearFunnel.diagnosed === "number") {
+      return Math.max(0, fallbackFullYearFunnel.diagnosed - yearDatedFunnel.diagnosed);
+    }
+    return 0;
+  }, [undatedSummary, fallbackFullYearFunnel, yearDatedFunnel.diagnosed]);
 
   const quartile = useMemo(() => {
     const counts: number[] = [];
@@ -151,6 +188,8 @@ export function ConsistencyHeatmap({
 
   const isFollowUps = metric === "followUps";
 
+  const hasDocRefData = funnel.referred > 0 || isAllScope;
+
   const funnelStages = [
     {
       key: "screened",
@@ -161,22 +200,24 @@ export function ConsistencyHeatmap({
       subColor: "#0284C7",
       barFill: "#38BDF8",
       subNote: funnel.screened > 0 ? "100% baseline" : "No records",
-      pctTitle: funnel.screened > 0 ? "100% baseline" : "0%",
+      tooltip: funnel.screened > 0 ? "100% baseline intake records" : "No records in scope",
       widthPct: funnel.screened > 0 ? 100 : 0,
       accentLeft: false,
       highlightRing: false,
     },
     {
-      key: "referred",
-      label: "2. REFERRED",
-      count: funnel.referred,
+      key: "suspected",
+      label: "2. SUSPECTED",
+      count: funnel.suspected,
       bg: "#EEF2FF",
       labelColor: "#3730A3",
       subColor: "#4F46E5",
       barFill: "#6366F1",
-      subNote: `${formatPercentLabel(funnel.referred, funnel.screened)} of screened`,
-      pctTitle: `${formatPercentLabel(funnel.referred, funnel.screened)} of screened`,
-      widthPct: computeSqrtBarWidth(funnel.referred, funnel.screened),
+      subNote: hasDocRefData
+        ? `${formatPercentLabel(funnel.suspected, funnel.screened)} screened · ${funnel.referred.toLocaleString("en-IN")} referred`
+        : `${formatPercentLabel(funnel.suspected, funnel.screened)} of screened`,
+      tooltip: `${funnel.suspected.toLocaleString("en-IN")} suspected (${formatPercentLabel(funnel.suspected, funnel.screened)} of screened)${hasDocRefData ? ` · ${funnel.referred.toLocaleString("en-IN")} referred (${formatPercentLabel(funnel.referred, funnel.suspected)})` : ""}`,
+      widthPct: computeSqrtBarWidth(funnel.suspected, funnel.screened),
       accentLeft: false,
       highlightRing: false,
     },
@@ -188,22 +229,22 @@ export function ConsistencyHeatmap({
       labelColor: "#92400E",
       subColor: "#B45309",
       barFill: "#FBBF24",
-      subNote: `${formatPercentLabel(funnel.diagnosed, funnel.referred)} of referred`,
-      pctTitle: `${formatPercentLabel(funnel.diagnosed, funnel.referred)} of referred`,
+      subNote: `${formatPercentLabel(funnel.diagnosed, funnel.suspected)} of suspected`,
+      tooltip: `${funnel.diagnosed.toLocaleString("en-IN")} unique TB+/HIV+ (${formatPercentLabel(funnel.diagnosed, funnel.suspected)} of suspected)`,
       widthPct: computeSqrtBarWidth(funnel.diagnosed, funnel.screened),
       accentLeft: false,
       highlightRing: false,
     },
     {
       key: "linked",
-      label: "4. LINKED",
+      label: "4. LINKED / INITIATED",
       count: funnel.linked,
       bg: "#ECFDF5",
       labelColor: "#065F46",
       subColor: "#047857",
       barFill: "#34D399",
       subNote: `${formatPercentLabel(funnel.linked, funnel.diagnosed)} of diagnosed`,
-      pctTitle: `${formatPercentLabel(funnel.linked, funnel.diagnosed)} of diagnosed`,
+      tooltip: `${funnel.linked.toLocaleString("en-IN")} initiated (${formatPercentLabel(funnel.linked, funnel.diagnosed)} of diagnosed)`,
       widthPct: computeSqrtBarWidth(funnel.linked, funnel.screened),
       accentLeft: false,
       highlightRing: false,
@@ -216,8 +257,8 @@ export function ConsistencyHeatmap({
       labelColor: "#9F1239",
       subColor: "#BE123C",
       barFill: "#E11D48",
-      subNote: `${formatPercentLabel(funnel.pendingFollowUp, funnel.diagnosed)} pending`,
-      pctTitle: `${formatPercentLabel(funnel.pendingFollowUp, funnel.diagnosed)} pending`,
+      subNote: `${formatPercentLabel(funnel.pendingFollowUp, funnel.suspected)} of suspected`,
+      tooltip: `${funnel.pendingFollowUp.toLocaleString("en-IN")} pending (${formatPercentLabel(funnel.pendingFollowUp, funnel.suspected)} of suspected pool)`,
       widthPct: computeSqrtBarWidth(funnel.pendingFollowUp, funnel.screened),
       accentLeft: true,
       highlightRing: isFollowUps,
@@ -291,8 +332,8 @@ export function ConsistencyHeatmap({
             })}
           </div>
 
-          {/* Year Toggle */}
-          {onYearChange && (
+          {/* Year Scope Toggle (All | 2026 | 2027) */}
+          {(onYearScopeChange || onYearChange) && (
             <div
               role="group"
               aria-label="Select heatmap year"
@@ -303,8 +344,26 @@ export function ConsistencyHeatmap({
               }}
               className="inline-flex divide-x divide-[#0F172A]"
             >
+              {onYearScopeChange && (
+                <button
+                  type="button"
+                  aria-pressed={isAllScope}
+                  onClick={() => {
+                    setHoveredCell(null);
+                    setSelected(null);
+                    onYearScopeChange("all");
+                  }}
+                  style={{
+                    backgroundColor: isAllScope ? "#0F172A" : "#FFFFFF",
+                    color: isAllScope ? "#FFFFFF" : "#0F172A",
+                  }}
+                  className="px-3 py-1.5 text-[11px] font-bold leading-none cursor-pointer transition-colors"
+                >
+                  All
+                </button>
+              )}
               {availableYears.map((y) => {
-                const active = y === year;
+                const active = !isAllScope && y === year;
                 return (
                   <button
                     key={y}
@@ -313,7 +372,11 @@ export function ConsistencyHeatmap({
                     onClick={() => {
                       setHoveredCell(null);
                       setSelected(null);
-                      onYearChange(y);
+                      if (onYearScopeChange) {
+                        onYearScopeChange(y);
+                      } else if (onYearChange) {
+                        onYearChange(y);
+                      }
                     }}
                     style={{
                       backgroundColor: active ? "#0F172A" : "#FFFFFF",
@@ -335,43 +398,67 @@ export function ConsistencyHeatmap({
         aria-live="polite"
         style={{ borderBottom: "1.5px solid #0F172A", backgroundColor: "#FFFFFF" }}
       >
-        {/* Funnel Scope Sub-Bar — only shown when a specific day tile is actively filtered */}
-        {activeSelectedDate && (
+        {/* Funnel Scope Sub-Bar — shows active day filter OR year-scope reconciliation badge & excluded rows note */}
+        {(activeSelectedDate || !isAllScope || excludedScreenedCount > 0 || otherYearCount > 0) && (
           <div
             style={{ borderBottom: "1px solid #CBD5E1" }}
-            className="min-h-[36px] px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 bg-white"
+            className="min-h-[34px] px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 bg-white"
           >
             <div className="flex flex-wrap items-center gap-2">
-              <span className="font-mono text-[11px] font-bold tracking-[0.05em] uppercase text-[#0F172A]">
-                {formatIstUpperDate(activeSelectedDate)}
-              </span>
+              {activeSelectedDate ? (
+                <>
+                  <span className="font-mono text-[11px] font-bold tracking-[0.05em] uppercase text-[#0F172A]">
+                    {formatIstUpperDate(activeSelectedDate)}
+                  </span>
 
-              <button
-                type="button"
-                onClick={() => setSelected(null)}
-                style={{
-                  backgroundColor: "#FFE4E6",
-                  border: "1.25px solid #0F172A",
-                  color: "#9F1239",
-                }}
-                className="inline-flex items-center gap-1 font-mono text-[10.5px] font-semibold px-2 py-0.5 cursor-pointer hover:bg-[#FECDD3] transition-colors"
-              >
-                <span>Filtered Day ×</span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelected(null)}
+                    style={{
+                      backgroundColor: "#FFE4E6",
+                      border: "1.25px solid #0F172A",
+                      color: "#9F1239",
+                    }}
+                    className="inline-flex items-center gap-1 font-mono text-[10.5px] font-semibold px-2 py-0.5 cursor-pointer hover:bg-[#FECDD3] transition-colors"
+                  >
+                    <span>Filtered Day ×</span>
+                  </button>
+                </>
+              ) : isAllScope ? (
+                <span className="inline-flex items-center font-mono text-[10.5px] font-bold uppercase tracking-[0.04em] bg-[#ECFDF5] border border-[#059669] text-[#065F46] px-2 py-0.5 tabular-nums">
+                  ALL RECORDS · MATCHES CASCADE TRAIN
+                </span>
+              ) : (
+                <span className="inline-flex items-center font-mono text-[10.5px] font-bold uppercase tracking-[0.04em] bg-[#FEF3C7] border border-[#B45309] text-[#78350F] px-2 py-0.5 tabular-nums">
+                  {year} ONLY · {funnel.screened.toLocaleString("en-IN")} of{" "}
+                  {(fallbackFullYearFunnel?.screened ?? funnel.screened).toLocaleString("en-IN")} total
+                </span>
+              )}
+
+              {!activeSelectedDate && (excludedScreenedCount > 0 || excludedDiagnosedCount > 0) && (
+                <span className="font-mono text-[10.5px] text-[#64748B] tabular-nums">
+                  {isAllScope
+                    ? `${excludedScreenedCount.toLocaleString("en-IN")} undated${excludedDiagnosedCount > 0 ? ` (${excludedDiagnosedCount.toLocaleString("en-IN")} diagnosed)` : ""} included in KPIs; omitted from ${year} grid`
+                    : `${excludedScreenedCount.toLocaleString("en-IN")} undated/other-year${excludedDiagnosedCount > 0 ? ` (${excludedDiagnosedCount.toLocaleString("en-IN")} diagnosed)` : ""} excluded from ${year} calendar grid`}
+                </span>
+              )}
             </div>
 
-            <span className="font-mono text-[11px] italic text-[#64748B]">
-              {hintText}
-            </span>
+            {activeSelectedDate && (
+              <span className="font-mono text-[11px] italic text-[#64748B]">
+                {hintText}
+              </span>
+            )}
           </div>
         )}
 
         {/* 5 Connected Horizontal Cascade Stage Blocks */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-[#CBD5E1]">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-[#CBD5E1] overflow-visible">
           {funnelStages.map((stage, idx) => (
             <div
               key={stage.key}
-              title={stage.pctTitle}
+              onMouseEnter={() => setHoveredStageKey(stage.key)}
+              onMouseLeave={() => setHoveredStageKey(null)}
               style={{
                 backgroundColor: stage.bg,
                 boxShadow: stage.accentLeft
@@ -383,6 +470,16 @@ export function ConsistencyHeatmap({
               }}
               className="px-4 py-3 flex flex-col justify-between gap-2.5"
             >
+              {/* Positioned hover tooltip anchored cleanly ABOVE card — never overlaps adjacent KPI numbers */}
+              {hoveredStageKey === stage.key && (
+                <div
+                  role="tooltip"
+                  className="hidden sm:block pointer-events-none absolute bottom-[calc(100%+6px)] left-1/2 -translate-x-1/2 z-40 whitespace-nowrap rounded-[2px] border-[1.5px] border-[#0F172A] bg-[#0F172A] px-2.5 py-1 font-mono text-[10.5px] font-semibold text-white shadow-[2px_2px_0_rgba(15,23,42,0.28)]"
+                >
+                  {stage.tooltip}
+                </div>
+              )}
+
               {/* Inline right-pointing chevron badge centered on divider at lg+ */}
               {idx < funnelStages.length - 1 && (
                 <span

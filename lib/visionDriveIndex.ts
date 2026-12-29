@@ -132,6 +132,22 @@ export const DELTA_SYNC_COOLDOWN_MS = 15_000;
 const SOFT_TTL_MS = 5 * 60_000;
 const RETRY_DELAYS_MS = [3000, 6000, 12_000, 24_000, 60_000] as const;
 
+/**
+ * Pure filter hiding internal/housekeeping top-level folders (`_ROOT_SWEEP`,
+ * `_AUTOMATION_TEST`, and configured `GOOGLE_DRIVE_EXCLUDED_FOLDERS` entries)
+ * so the root Medical Files archive always presents clean partner folders (`AKROSS`, `DAVO`).
+ */
+export function isVisibleRootPartnerFolder(
+  name: string,
+  excludedFolders: ReadonlySet<string> = new Set()
+): boolean {
+  const trimmed = (name || "").trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("_")) return false;
+  if (excludedFolders.has(trimmed.toLowerCase())) return false;
+  return true;
+}
+
 const INMATE_ID_REGEX = /\b([A-Z]{2}-[A-Z]{2}-[A-Z0-9]{2,6}-[A-Z0-9]{2,6}-\d{3,6})\b/i;
 
 export function normalizeVisionInmateId(nameOrId: string): string | null {
