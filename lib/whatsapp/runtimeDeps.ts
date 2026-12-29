@@ -5,9 +5,21 @@ import { fromCascadeKpis } from "@/lib/metrics/cascadeMetrics";
 import { getEngineCache, getPmSummary, updateFollowUpRow } from "@/lib/sheetsEngine";
 import { getLiveTrackerBaselinesWithStatus } from "@/lib/vision/sheetsBaseline";
 import type { InmateRecord } from "@/types/hhxr";
+import { sendTypingIndicator } from "./client";
+import {
+  isLlmEnabled as isOpenAiLlmEnabled,
+  OpenAICompatibleAgentAdapter,
+  readLlmConfigFromEnv,
+} from "./llmAgentAdapter";
 import type { ResolvedAclIdentity } from "./onboarding";
-import type { RouterDeps } from "./router";
+import { wrapWithReadCache } from "./readCache";
+import type { ConversationalAgentRunner, RouterDeps } from "./router";
 import { getWhatsAppStore } from "./store";
+import { enqueueAgentTurnTask } from "./taskDispatcher";
+import {
+  readVertexGeminiConfigFromEnv,
+  VertexGeminiAgentAdapter,
+} from "./vertexGeminiAdapter";
 import {
   DIAGNOSED_ATT_DAYS,
   REFERRED_RESULT_DAYS,
@@ -122,8 +134,11 @@ export async function resolveWhatsAppIdentityByEmail(
   return null;
 }
 
+const gWa = globalThis as typeof globalThis & { __HHXR_WA_DATA_PROVIDER__?: WhatsAppDataProvider };
+
 export function createProductionWhatsAppDataProvider(): WhatsAppDataProvider {
-  return {
+  if (gWa.__HHXR_WA_DATA_PROVIDER__) return gWa.__HHXR_WA_DATA_PROVIDER__;
+  const base: WhatsAppDataProvider = {
     async getNationalCascade() {
       const pm = await getPmSummary(2026);
       return fromCascadeKpis(pm.nationalKpis);
@@ -303,6 +318,24 @@ export function createProductionWhatsAppDataProvider(): WhatsAppDataProvider {
       );
     },
   };
+  const wrapped = wrapWithReadCache(base);
+  gWa.__HHXR_WA_DATA_PROVIDER__ = wrapped;
+  return wrapped;
+}
+
+export function resolveConversationalAdapterFromEnv(
+  env: Record<string, string | undefined> = process.env
+): ConversationalAgentRunner | undefined {
+  if ((env.WHATSAPP_LLM_ENABLED || "").trim().toLowerCase() !== "true") {
+    return undefined;
+  }
+  const provider = (env.WHATSAPP_LLM_PROVIDER || "vertex-gemini").trim().toLowerCase();
+  if (provider === "openai-compatible") {
+    return isOpenAiLlmEnabled(env)
+      ? new OpenAICompatibleAgentAdapter(readLlmConfigFromEnv(env))
+      : undefined;
+  }
+  return new VertexGeminiAgentAdapter(readVertexGeminiConfigFromEnv(env));
 }
 
 export function getProductionRouterDeps(): RouterDeps {
@@ -315,11 +348,26 @@ export function getProductionRouterDeps(): RouterDeps {
     (process.env.NEXTAUTH_SECRET || "").trim() ||
     "dev-only-hhxr-wa-pepper";
 
+  const tasksMode =
+    (process.env.WHATSAPP_TASKS_MODE || "inline").trim().toLowerCase() === "cloud-tasks"
+      ? "cloud-tasks"
+      : "inline";
+  const conversationalAdapter = resolveConversationalAdapterFromEnv();
+
   return {
     store: getWhatsAppStore(),
     data: createProductionWhatsAppDataProvider(),
     pepper,
     writeMode,
+    conversationalAdapter,
+    tasksMode,
+    enqueueConversationalTurn:
+      tasksMode === "cloud-tasks"
+        ? async (event) => enqueueAgentTurnTask({ event })
+        : undefined,
+    onTypingNeeded: (messageId) => {
+      void sendTypingIndicator(messageId);
+    },
     resolveIdentityByEmail: resolveWhatsAppIdentityByEmail,
     sendOtpEmail: async ({ email, otp, role, stateLabel }) => {
       const designation: Designation = role === "ME" ? "M&E" : role;

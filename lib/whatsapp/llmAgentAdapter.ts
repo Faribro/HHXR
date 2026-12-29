@@ -1,0 +1,507 @@
+import type { AgentToolDescriptor } from "./agentAdapter.ts";
+import type { OutboundWhatsAppMessage } from "./client.ts";
+import {
+  CONVERSATION_MAX_TURNS,
+  CONVERSATION_TTL_MS,
+  type WaBindingRecord,
+  type WaConversationTurn,
+} from "./store.ts";
+import {
+  executeRegisteredTool,
+  type ToolContext,
+  type ToolResult,
+} from "./tools/registry.ts";
+
+export type LlmAuthMode = "gcp-id-token" | "bearer" | "none";
+
+export interface OpenAICompatibleLlmConfig {
+  baseUrl: string;
+  model: string;
+  authMode: LlmAuthMode;
+  apiKey?: string;
+  timeoutMs: number;
+  maxRounds: number;
+  temperature: number;
+  maxTokens: number;
+  fetchFn?: typeof fetch;
+  getIdentityToken?: (audience: string) => Promise<string>;
+}
+
+interface ChatMessage {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string | null;
+  tool_calls?: ParsedToolCall[];
+  tool_call_id?: string;
+  name?: string;
+}
+
+interface ParsedToolCall {
+  id: string;
+  type: "function";
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+interface OpenAIChatCompletionResponse {
+  choices?: Array<{
+    message?: {
+      role?: string;
+      content?: string | null;
+      tool_calls?: Array<{
+        id?: string;
+        type?: string;
+        function?: {
+          name?: string;
+          arguments?: string | Record<string, unknown>;
+        };
+      }>;
+    };
+  }>;
+}
+
+export interface ConversationalTurnResult {
+  status: 200 | 400 | 403 | 404 | 409 | 500;
+  reply: OutboundWhatsAppMessage;
+  usedFallback?: boolean;
+  toolCallsExecuted: string[];
+  rounds: number;
+  updatedTurns: WaConversationTurn[];
+}
+
+const MAX_REPLY_CHARS = 850;
+const MAX_TOOL_JSON_CHARS = 1800;
+
+export function readLlmConfigFromEnv(
+  env: Record<string, string | undefined> = process.env
+): OpenAICompatibleLlmConfig {
+  const baseUrl = (env.WHATSAPP_LLM_BASE_URL || "").trim().replace(/\/+$/, "");
+  const model = (env.WHATSAPP_LLM_MODEL || "qwen3-4b-hhxr").trim();
+  const rawAuth = (env.WHATSAPP_LLM_AUTH_MODE || "none").trim().toLowerCase();
+  const authMode: LlmAuthMode =
+    rawAuth === "gcp-id-token" || rawAuth === "bearer" ? rawAuth : "none";
+  const timeoutParsed = Number(env.WHATSAPP_LLM_TIMEOUT_MS || "45000");
+  const timeoutMs =
+    Number.isFinite(timeoutParsed) && timeoutParsed >= 1000 && timeoutParsed <= 120_000
+      ? Math.floor(timeoutParsed)
+      : 45_000;
+  return {
+    baseUrl,
+    model,
+    authMode,
+    apiKey: (env.WHATSAPP_LLM_API_KEY || "").trim() || undefined,
+    timeoutMs,
+    maxRounds: 3,
+    temperature: 0.3,
+    maxTokens: 450,
+  };
+}
+
+export function isLlmEnabled(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return (
+    (env.WHATSAPP_LLM_ENABLED || "").trim().toLowerCase() === "true" &&
+    Boolean((env.WHATSAPP_LLM_BASE_URL || "").trim())
+  );
+}
+
+/**
+ * Fetches a GCP OIDC identity token from the Cloud Run metadata server for calling
+ * private `--no-allow-unauthenticated` Cloud Run workers (`hhxr-qwen3-4b`).
+ */
+export async function fetchGcpIdentityToken(
+  audience: string,
+  fetchFn: typeof fetch = fetch
+): Promise<string> {
+  const url = `http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=${encodeURIComponent(
+    audience
+  )}&format=full`;
+  const res = await fetchFn(url, {
+    headers: { "Metadata-Flavor": "Google" },
+    signal: AbortSignal.timeout(4000),
+  });
+  if (!res.ok) {
+    throw new Error(`Metadata identity token HTTP ${res.status}`);
+  }
+  const token = (await res.text()).trim();
+  if (!token) throw new Error("Empty metadata identity token");
+  return token;
+}
+
+export function buildSystemPrompt(user: WaBindingRecord): string {
+  const scopeLabel =
+    user.role === "PM"
+      ? "all 8 states (GA, GJ, JK, MP, MH, MN, MZ, UK) — strictly READ-ONLY"
+      : `${user.states.join(", ")} (${user.canWriteSheets ? "Editor — can stage follow-up updates" : "Viewer — read-only"})`;
+
+  return [
+    "You are SAMADHAAN HHXR's warm, sharp, concise field operations colleague on WhatsApp.",
+    `Active user: role=${user.role}, authorized scope=${scopeLabel}.`,
+    "Language: Reply naturally in English or Hinglish matching the user's tone. Keep it crisp and human (no stiff menus unless helpful).",
+    "Strict grounding rules:",
+    "1. Every number, state metric, overdue count, or case status MUST come from a tool result in this turn — NEVER guess, recall from memory, or fabricate counts.",
+    "2. Keep WhatsApp replies scannable (<= 850 chars), using short paragraphs or tight bullets and NO markdown headings (#).",
+    "3. Stay within SAMADHAAN HHXR public health / TB-HIV / Medical Files / referral operations. Greet warmly on thanks/hi, and gently steer unrelated off-topic questions back to HHXR.",
+    "4. Never output inmate full names combined with HIV/TB diagnoses.",
+    user.role !== "PM" && user.canWriteSheets
+      ? "5. When this authorized user asks to update a case in English or Hinglish (e.g. 'mark MH-104 referred today'), call stage_followup_update so the system shows a safe Before -> After confirmation card."
+      : "5. This session is read-only. Never claim to edit or save sheet records.",
+  ].join("\n");
+}
+
+function toOpenAiTools(tools: readonly AgentToolDescriptor[]) {
+  return tools.map((t) => ({
+    type: "function" as const,
+    function: {
+      name: t.name,
+      description: t.description,
+      parameters: t.parametersSchema,
+    },
+  }));
+}
+
+function parseToolArgsSafe(raw: unknown): { ok: true; args: Record<string, unknown> } | { ok: false } {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return { ok: true, args: raw as Record<string, unknown> };
+  }
+  if (typeof raw !== "string") return { ok: false };
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, args: {} };
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return { ok: true, args: parsed as Record<string, unknown> };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * Defensive parser for inline XML `<tool_call>{...}</tool_call>` blocks in case an
+ * open-weight model emits tool JSON inside `message.content` instead of `tool_calls`.
+ */
+function extractInlineXmlToolCalls(content: string | null): ParsedToolCall[] {
+  if (!content || !content.includes("<tool_call>")) return [];
+  const calls: ParsedToolCall[] = [];
+  const re = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+  while ((match = re.exec(content)) !== null) {
+    try {
+      const parsed = JSON.parse(match[1]!) as {
+        name?: unknown;
+        arguments?: unknown;
+      };
+      if (typeof parsed.name === "string" && parsed.name.trim()) {
+        calls.push({
+          id: `xml_call_${idx++}`,
+          type: "function",
+          function: {
+            name: parsed.name.trim(),
+            arguments:
+              typeof parsed.arguments === "string"
+                ? parsed.arguments
+                : JSON.stringify(parsed.arguments ?? {}),
+          },
+        });
+      }
+    } catch {
+      // Ignore malformed inline tag
+    }
+  }
+  return calls;
+}
+
+function summarizeToolResultForLlm(res: ToolResult): string {
+  const msgText =
+    res.message.kind === "text"
+      ? res.message.body
+      : res.message.kind === "buttons"
+      ? res.message.body
+      : `${res.message.body}`;
+  const payload = JSON.stringify({
+    ok: res.ok,
+    status: res.status,
+    errorCode: res.errorCode,
+    summary: msgText.slice(0, MAX_TOOL_JSON_CHARS - 200),
+  });
+  return payload.length > MAX_TOOL_JSON_CHARS
+    ? payload.slice(0, MAX_TOOL_JSON_CHARS)
+    : payload;
+}
+
+function clampReplyBody(text: string): string {
+  const cleaned = text
+    .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
+    .replace(/^#{1,6}\s+/gm, "")
+    .trim();
+  if (!cleaned) return "";
+  return cleaned.length > MAX_REPLY_CHARS
+    ? cleaned.slice(0, MAX_REPLY_CHARS - 1).trimEnd() + "…"
+    : cleaned;
+}
+
+function sanitizeHistorySummary(text: string): string {
+  return text.replace(/\s+/g, " ").trim().slice(0, 480);
+}
+
+function buildGracefulFallbackMessage(user: WaBindingRecord): OutboundWhatsAppMessage {
+  const scopeNote =
+    user.role === "PM"
+      ? "I couldn't reach the assistant just now, so here's the quick menu for national summaries and pending counts."
+      : `I couldn't reach the assistant just now, so here's the quick menu for ${user.states.join(", ")}.`;
+  return {
+    kind: "buttons",
+    header: "SAMADHAAN HHXR",
+    body: scopeNote,
+    buttons: [
+      { id: "menu:home", title: "Open Menu" },
+      { id: "menu:pending", title: "Pending Backlog" },
+    ],
+  };
+}
+
+export class OpenAICompatibleAgentAdapter {
+  private config: OpenAICompatibleLlmConfig;
+
+  constructor(config: OpenAICompatibleLlmConfig) {
+    this.config = config;
+  }
+
+  private async buildAuthHeaders(): Promise<Record<string, string>> {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (this.config.authMode === "gcp-id-token") {
+      const getId =
+        this.config.getIdentityToken ??
+        ((aud: string) => fetchGcpIdentityToken(aud, this.config.fetchFn ?? fetch));
+      const idToken = await getId(this.config.baseUrl);
+      headers.Authorization = `Bearer ${idToken}`;
+    } else if (this.config.authMode === "bearer" && this.config.apiKey) {
+      headers.Authorization = `Bearer ${this.config.apiKey}`;
+    }
+    return headers;
+  }
+
+  private async callChatCompletions(
+    messages: ChatMessage[],
+    tools: readonly AgentToolDescriptor[]
+  ): Promise<OpenAIChatCompletionResponse> {
+    const fetchFn = this.config.fetchFn ?? fetch;
+    const headers = await this.buildAuthHeaders();
+    const url = `${this.config.baseUrl.replace(/\/+$/, "")}/v1/chat/completions`;
+    const body: Record<string, unknown> = {
+      model: this.config.model,
+      messages,
+      temperature: this.config.temperature,
+      max_tokens: this.config.maxTokens,
+    };
+    if (tools.length > 0) {
+      body.tools = toOpenAiTools(tools);
+      body.tool_choice = "auto";
+    }
+
+    const res = await fetchFn(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(this.config.timeoutMs),
+    });
+    if (!res.ok) {
+      throw new Error(`LLM worker HTTP ${res.status}`);
+    }
+    return (await res.json()) as OpenAIChatCompletionResponse;
+  }
+
+  async runTurn(params: {
+    user: WaBindingRecord;
+    userText: string;
+    history: readonly WaConversationTurn[];
+    allowedTools: readonly AgentToolDescriptor[];
+    toolCtx: ToolContext;
+    nowMs?: number;
+  }): Promise<ConversationalTurnResult> {
+    const now = params.nowMs ?? Date.now();
+    const messages: ChatMessage[] = [
+      { role: "system", content: buildSystemPrompt(params.user) },
+      ...params.history.slice(-CONVERSATION_MAX_TURNS).map((t) => ({
+        role: t.role,
+        content: t.content,
+      })),
+      { role: "user", content: params.userText.trim() },
+    ];
+
+    const toolCallsExecuted: string[] = [];
+    let rounds = 0;
+
+    try {
+      while (rounds < this.config.maxRounds) {
+        rounds += 1;
+        const data = await this.callChatCompletions(messages, params.allowedTools);
+        const msg = data.choices?.[0]?.message;
+        if (!msg) {
+          throw new Error("Empty LLM response choice");
+        }
+
+        const rawCalls =
+          Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0
+            ? msg.tool_calls.map((c, idx) => ({
+                id: typeof c.id === "string" && c.id ? c.id : `call_${rounds}_${idx}`,
+                type: "function" as const,
+                function: {
+                  name: String(c.function?.name || "").trim(),
+                  arguments:
+                    typeof c.function?.arguments === "string"
+                      ? c.function.arguments
+                      : JSON.stringify(c.function?.arguments ?? {}),
+                },
+              }))
+            : extractInlineXmlToolCalls(msg.content ?? null);
+
+        // Final natural-language answer
+        if (rawCalls.length === 0) {
+          const replyBody = clampReplyBody(msg.content || "");
+          if (!replyBody) {
+            throw new Error("Empty assistant text");
+          }
+          const updatedTurns: WaConversationTurn[] = [
+            ...params.history,
+            { role: "user" as const, content: sanitizeHistorySummary(params.userText), timestamp: now },
+            { role: "assistant" as const, content: sanitizeHistorySummary(replyBody), timestamp: now },
+          ].slice(-CONVERSATION_MAX_TURNS);
+
+          if (params.toolCtx.store.saveConversation) {
+            await params.toolCtx.store.saveConversation({
+              waIdHash: params.user.waIdHash,
+              turns: updatedTurns,
+              updatedAt: now,
+              expiresAt: now + CONVERSATION_TTL_MS,
+            });
+          }
+
+          return {
+            status: 200,
+            reply: { kind: "text", body: replyBody },
+            toolCallsExecuted,
+            rounds,
+            updatedTurns,
+          };
+        }
+
+        // Push assistant tool_calls turn
+        messages.push({
+          role: "assistant",
+          content: msg.content ?? null,
+          tool_calls: rawCalls,
+        });
+
+        for (const call of rawCalls) {
+          const toolName = call.function.name;
+          toolCallsExecuted.push(toolName);
+          const parsedArgs = parseToolArgsSafe(call.function.arguments);
+
+          if (!parsedArgs.ok) {
+            messages.push({
+              role: "tool",
+              tool_call_id: call.id,
+              name: toolName,
+              content: JSON.stringify({
+                ok: false,
+                status: 400,
+                errorCode: "MALFORMED_TOOL_ARGS",
+                summary: "Tool arguments must be valid JSON object.",
+              }),
+            });
+            continue;
+          }
+
+          // Server-side RBAC & state-lock re-validation runs inside executeRegisteredTool
+          const toolRes = await executeRegisteredTool(
+            toolName,
+            params.toolCtx,
+            parsedArgs.args
+          );
+
+          // Record audit when an LLM tries a disallowed/write tool
+          if (!toolRes.ok && toolRes.status === 403 && toolName === "stage_followup_update") {
+            await params.toolCtx.store.appendAuditLog({
+              id: `aud_llm_${now}_${toolCallsExecuted.length}`,
+              waIdHash: params.user.waIdHash,
+              email: params.user.email,
+              role: params.user.role,
+              action: "LLM_TOOL_DENIED",
+              dryRun: params.toolCtx.writeMode !== "live",
+              ok: false,
+              errorCode: toolRes.errorCode || "FORBIDDEN",
+              timestamp: now,
+            });
+          }
+
+          // Mandatory deterministic interactive handoff for staged writes (Before -> After buttons)
+          if (
+            toolName === "stage_followup_update" &&
+            toolRes.ok &&
+            toolRes.message.kind === "buttons"
+          ) {
+            const assistantNote = `Staged update confirmation card for review.`;
+            const updatedTurns: WaConversationTurn[] = [
+              ...params.history,
+              { role: "user" as const, content: sanitizeHistorySummary(params.userText), timestamp: now },
+              { role: "assistant" as const, content: assistantNote, timestamp: now },
+            ].slice(-CONVERSATION_MAX_TURNS);
+
+            if (params.toolCtx.store.saveConversation) {
+              await params.toolCtx.store.saveConversation({
+                waIdHash: params.user.waIdHash,
+                turns: updatedTurns,
+                updatedAt: now,
+                expiresAt: now + CONVERSATION_TTL_MS,
+              });
+            }
+
+            return {
+              status: 200,
+              reply: toolRes.message,
+              toolCallsExecuted,
+              rounds,
+              updatedTurns,
+            };
+          }
+
+          messages.push({
+            role: "tool",
+            tool_call_id: call.id,
+            name: toolName,
+            content: summarizeToolResultForLlm(toolRes),
+          });
+        }
+      }
+
+      // Exceeded maxRounds cleanly without infinite loop
+      return {
+        status: 200,
+        reply: buildGracefulFallbackMessage(params.user),
+        usedFallback: true,
+        toolCallsExecuted,
+        rounds,
+        updatedTurns: [...params.history].slice(-CONVERSATION_MAX_TURNS),
+      };
+    } catch {
+      // NEVER log raw prompts, user text, or wa_id
+      console.warn("[whatsapp/llm] Conversational turn fell back to deterministic menu.");
+      return {
+        status: 200,
+        reply: buildGracefulFallbackMessage(params.user),
+        usedFallback: true,
+        toolCallsExecuted,
+        rounds,
+        updatedTurns: [...params.history].slice(-CONVERSATION_MAX_TURNS),
+      };
+    }
+  }
+}

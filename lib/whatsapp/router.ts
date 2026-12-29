@@ -3,6 +3,8 @@ import {
   type NaturalLanguageAgentAdapter,
 } from "./agentAdapter.ts";
 import type { OutboundWhatsAppMessage } from "./client.ts";
+import type { ConversationalTurnResult } from "./llmAgentAdapter.ts";
+import type { MultimodalMediaInput } from "./vertexGeminiAdapter.ts";
 import {
   buildWelcomeMenuForRole,
   handleLogout,
@@ -10,10 +12,13 @@ import {
   refreshBindingIfStale,
   type ResolvedAclIdentity,
 } from "./onboarding.ts";
-import type { WaRole, WhatsAppStore } from "./store.ts";
+import type { WaBindingRecord, WaConversationTurn, WaRole, WhatsAppStore } from "./store.ts";
+import type { QueueableInboundEvent } from "./taskDispatcher.ts";
 import {
   executeRegisteredTool,
   getAllowedToolsForRole,
+  getLlmToolsForUser,
+  type ToolContext,
   type WhatsAppDataProvider,
 } from "./tools/registry.ts";
 import {
@@ -21,6 +26,18 @@ import {
   hashWaId,
   type InboundWhatsAppEvent,
 } from "./webhook.ts";
+
+export interface ConversationalAgentRunner {
+  runTurn(params: {
+    user: WaBindingRecord;
+    userText: string;
+    history: readonly WaConversationTurn[];
+    allowedTools: readonly import("./agentAdapter.ts").AgentToolDescriptor[];
+    toolCtx: ToolContext;
+    media?: MultimodalMediaInput;
+    nowMs?: number;
+  }): Promise<ConversationalTurnResult>;
+}
 
 export const MSG_RATE_MAX = 20;
 export const MSG_RATE_WINDOW_MS = 60 * 1000; // 20 msgs / min
@@ -38,12 +55,19 @@ export interface RouterDeps {
     stateLabel: string;
   }) => Promise<boolean>;
   agentAdapter?: NaturalLanguageAgentAdapter;
+  conversationalAdapter?: ConversationalAgentRunner;
+  tasksMode?: "inline" | "cloud-tasks";
+  enqueueConversationalTurn?: (
+    event: QueueableInboundEvent
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onTypingNeeded?: (messageId: string) => void;
   nowMs?: () => number;
   generateOtp?: () => string;
 }
 
 export interface RouterOutcome {
   skipped?: boolean;
+  queued?: boolean;
   reason?: "duplicate" | "rate_limited";
   reply?: OutboundWhatsAppMessage;
   status: 200 | 400 | 403 | 404 | 409 | 429;
@@ -124,7 +148,12 @@ export async function handleInboundWhatsAppEvent(
   // 4. Onboarding / OTP verification state machine
   const existing = await deps.store.getBinding(waIdHash);
   if (!existing || !existing.active) {
-    const textInput = event.kind === "text" ? event.text : event.actionTitle || "";
+    const textInput =
+      event.kind === "text"
+        ? event.text
+        : event.kind === "interactive"
+        ? event.actionTitle || ""
+        : "";
     const reply = await handleUnboundOnboarding(waIdHash, textInput, onboardingDeps);
     return { status: 200, reply };
   }
@@ -272,6 +301,41 @@ export async function handleInboundWhatsAppEvent(
     return { status: 200, reply: buildWelcomeMenuForRole(user) };
   }
 
+  // 6b. Authenticated voice note / photo -> async Cloud Tasks (or graceful menu if LLM off)
+  if (event.kind === "audio" || event.kind === "image") {
+    if (!deps.conversationalAdapter) {
+      return {
+        status: 200,
+        reply: {
+          kind: "text",
+          body: "Voice & photo processing is currently offline. Please send a text message or 'menu'.",
+        },
+      };
+    }
+    deps.onTypingNeeded?.(event.messageId);
+    if (deps.tasksMode === "cloud-tasks" && deps.enqueueConversationalTurn) {
+      const enq = await deps.enqueueConversationalTurn(event);
+      if (enq.ok) {
+        return { status: 200, queued: true };
+      }
+      return {
+        status: 200,
+        reply: {
+          kind: "text",
+          body: "Couldn't queue your media message right now. Please try sending text or 'menu'.",
+        },
+      };
+    }
+    // Inline fallback (caller should use executeConversationalTurnForBoundUser with media buffer)
+    return {
+      status: 200,
+      reply: {
+        kind: "text",
+        body: "Media received. Please resend or ask via text while inline processing is active.",
+      },
+    };
+  }
+
   // 7. Deterministic text commands
   if (event.kind !== "text") {
     return { status: 200, reply: buildWelcomeMenuForRole(user) };
@@ -280,8 +344,23 @@ export async function handleInboundWhatsAppEvent(
   const lower = rawText.toLowerCase();
 
   if (lower === "logout" || lower === "unlink") {
+    if (deps.store.clearConversation) {
+      await deps.store.clearConversation(user.waIdHash);
+    }
     const reply = await handleLogout(user, deps.store, now);
     return { status: 200, reply };
+  }
+  if (lower === "reset" || lower === "new chat") {
+    if (deps.store.clearConversation) {
+      await deps.store.clearConversation(user.waIdHash);
+    }
+    return {
+      status: 200,
+      reply: {
+        kind: "text",
+        body: "Conversation context cleared. How can I help you with SAMADHAAN HHXR?",
+      },
+    };
   }
   if (lower === "menu" || lower === "help" || lower === "start" || lower === "hi" || lower === "hello") {
     return { status: 200, reply: buildWelcomeMenuForRole(user) };
@@ -355,7 +434,41 @@ export async function handleInboundWhatsAppEvent(
     return { status: r.status, reply: r.message };
   }
 
-  // 8. Pluggable Phase-2 LLM Seam (`Qwen3LlamaServerAdapter`)
+  // 8. Phase-2 Conversational AI Agent (Cloud Tasks async OR inline)
+  if (deps.conversationalAdapter) {
+    deps.onTypingNeeded?.(event.messageId);
+    if (deps.tasksMode === "cloud-tasks" && deps.enqueueConversationalTurn) {
+      const enq = await deps.enqueueConversationalTurn(event);
+      if (enq.ok) {
+        return { status: 200, queued: true };
+      }
+      // Safe fallback to inline deterministic menu if Cloud Tasks enqueue fails
+      const fb = await new DeterministicFallbackAdapter().interpretNaturalLanguage(
+        user,
+        rawText,
+        getLlmToolsForUser(user)
+      );
+      return {
+        status: 200,
+        reply: fb.kind === "tool_call" ? buildWelcomeMenuForRole(user) : fb.message,
+      };
+    }
+
+    const historyRec = deps.store.getConversation
+      ? await deps.store.getConversation(user.waIdHash, now)
+      : null;
+    const convRes = await deps.conversationalAdapter.runTurn({
+      user,
+      userText: rawText,
+      history: historyRec?.turns ?? [],
+      allowedTools: getLlmToolsForUser(user),
+      toolCtx,
+      nowMs: now,
+    });
+    return { status: convRes.status === 500 ? 200 : convRes.status, reply: convRes.reply };
+  }
+
+  // Fallback deterministic adapter when LLM is disabled
   const adapter = deps.agentAdapter ?? new DeterministicFallbackAdapter();
   const allowedTools = getAllowedToolsForRole(user.role);
   const aiRes = await adapter.interpretNaturalLanguage(user, rawText, allowedTools);
@@ -364,4 +477,88 @@ export async function handleInboundWhatsAppEvent(
     return { status: r.status, reply: r.message };
   }
   return { status: 200, reply: aiRes.message };
+}
+
+/**
+ * Executed asynchronously by `POST /api/whatsapp/agent-turn` (Cloud Tasks worker).
+ * Skips inbound messageId re-deduplication because `webhook/route.ts` already claimed it,
+ * while strictly re-checking binding + 15-min live ACL freshness + RBAC before calling the LLM.
+ */
+export async function executeConversationalTurnForBoundUser(
+  event: QueueableInboundEvent,
+  deps: RouterDeps,
+  media?: MultimodalMediaInput
+): Promise<RouterOutcome> {
+  const now = (deps.nowMs ?? Date.now)();
+  const waIdHash = hashWaId(event.from, deps.pepper);
+  const existing = await deps.store.getBinding(waIdHash);
+  if (!existing || !existing.active) {
+    return {
+      status: 403,
+      reply: {
+        kind: "text",
+        body: "Your SAMADHAAN HHXR session is not active. Send your registered email to sign in.",
+      },
+    };
+  }
+
+  const onboardingDeps = {
+    store: deps.store,
+    pepper: deps.pepper,
+    resolveIdentityByEmail: deps.resolveIdentityByEmail,
+    sendOtpEmail: deps.sendOtpEmail,
+    nowMs: deps.nowMs,
+    generateOtp: deps.generateOtp,
+  };
+  const user = await refreshBindingIfStale(existing, onboardingDeps);
+  if (!user || !user.active) {
+    return {
+      status: 403,
+      reply: {
+        kind: "text",
+        body: "Your SAMADHAAN HHXR access has changed or been revoked.",
+      },
+    };
+  }
+
+  const toolCtx = {
+    user,
+    store: deps.store,
+    data: deps.data,
+    writeMode: deps.writeMode,
+    nowMs: deps.nowMs,
+  };
+
+  const userText =
+    event.kind === "text"
+      ? event.text.trim()
+      : event.kind === "image"
+      ? event.caption || ""
+      : "";
+
+  if (!deps.conversationalAdapter) {
+    const fb = await new DeterministicFallbackAdapter().interpretNaturalLanguage(
+      user,
+      userText,
+      getLlmToolsForUser(user)
+    );
+    return {
+      status: 200,
+      reply: fb.kind === "tool_call" ? buildWelcomeMenuForRole(user) : fb.message,
+    };
+  }
+
+  const historyRec = deps.store.getConversation
+    ? await deps.store.getConversation(user.waIdHash, now)
+    : null;
+  const convRes = await deps.conversationalAdapter.runTurn({
+    user,
+    userText,
+    history: historyRec?.turns ?? [],
+    allowedTools: getLlmToolsForUser(user),
+    toolCtx,
+    media,
+    nowMs: now,
+  });
+  return { status: convRes.status === 500 ? 200 : convRes.status, reply: convRes.reply };
 }

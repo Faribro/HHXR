@@ -61,6 +61,37 @@ export interface WaAuditLogRecord {
   timestamp: number;
 }
 
+export interface WaConversationTurn {
+  role: "user" | "assistant";
+  content: string;
+  timestamp: number;
+}
+
+export interface WaConversationRecord {
+  waIdHash: string;
+  turns: WaConversationTurn[];
+  updatedAt: number;
+  expiresAt: number;
+}
+
+export const CONVERSATION_MAX_TURNS = 6;
+export const CONVERSATION_MAX_CHARS = 500;
+export const CONVERSATION_TTL_MS = 30 * 60 * 1000; // 30 minutes lazy expiry
+
+export function sanitizeConversationTurn(turn: WaConversationTurn): WaConversationTurn {
+  // Collapse whitespace, strip potential CR/LF spam, and clamp to 500 chars
+  const compact = String(turn.content || "").replace(/\s+/g, " ").trim();
+  const content =
+    compact.length > CONVERSATION_MAX_CHARS
+      ? compact.slice(0, CONVERSATION_MAX_CHARS - 1) + "…"
+      : compact;
+  return {
+    role: turn.role === "assistant" ? "assistant" : "user",
+    content,
+    timestamp: Number.isFinite(turn.timestamp) ? turn.timestamp : Date.now(),
+  };
+}
+
 export interface WhatsAppStore {
   getBinding(waIdHash: string): Promise<WaBindingRecord | null>;
   saveBinding(record: WaBindingRecord): Promise<void>;
@@ -86,6 +117,10 @@ export interface WhatsAppStore {
 
   appendAuditLog(record: WaAuditLogRecord): Promise<void>;
   listAuditLogs?(limit?: number): Promise<WaAuditLogRecord[]>;
+
+  getConversation?(waIdHash: string, nowMs?: number): Promise<WaConversationRecord | null>;
+  saveConversation?(record: WaConversationRecord): Promise<void>;
+  clearConversation?(waIdHash: string): Promise<void>;
 }
 
 const MAX_ENTRIES = 5_000;
@@ -109,6 +144,7 @@ export class MemoryWhatsAppStore implements WhatsAppStore {
   private pendingWrites = new Map<string, WaPendingWriteRecord>();
   private dedupe = new Map<string, number>();
   private rateLimits = new Map<string, number[]>();
+  private conversations = new Map<string, WaConversationRecord>();
   private audits: WaAuditLogRecord[] = [];
 
   async getBinding(waIdHash: string): Promise<WaBindingRecord | null> {
@@ -262,6 +298,39 @@ export class MemoryWhatsAppStore implements WhatsAppStore {
 
   async listAuditLogs(limit = 100): Promise<WaAuditLogRecord[]> {
     return this.audits.slice(-limit).map((r) => ({ ...r }));
+  }
+
+  async getConversation(
+    waIdHash: string,
+    nowMs = Date.now()
+  ): Promise<WaConversationRecord | null> {
+    const rec = this.conversations.get(waIdHash);
+    if (!rec) return null;
+    if (nowMs > rec.expiresAt) {
+      this.conversations.delete(waIdHash);
+      return null;
+    }
+    return {
+      ...rec,
+      turns: rec.turns.map((t) => ({ ...t })),
+    };
+  }
+
+  async saveConversation(record: WaConversationRecord): Promise<void> {
+    const bounded = record.turns
+      .slice(-CONVERSATION_MAX_TURNS)
+      .map(sanitizeConversationTurn);
+    this.conversations.set(record.waIdHash, {
+      waIdHash: record.waIdHash,
+      turns: bounded,
+      updatedAt: record.updatedAt,
+      expiresAt: record.expiresAt,
+    });
+    trimMapToCap(this.conversations);
+  }
+
+  async clearConversation(waIdHash: string): Promise<void> {
+    this.conversations.delete(waIdHash);
   }
 }
 
@@ -430,6 +499,36 @@ export class FirestoreWhatsAppStore implements WhatsAppStore {
 
   async appendAuditLog(record: WaAuditLogRecord): Promise<void> {
     await this.putJson("wa_audit_logs", record.id, record);
+  }
+
+  async getConversation(
+    waIdHash: string,
+    nowMs = Date.now()
+  ): Promise<WaConversationRecord | null> {
+    const rec = await this.getJson<WaConversationRecord>("wa_conversations", waIdHash);
+    if (!rec || nowMs > rec.expiresAt) return null;
+    return rec;
+  }
+
+  async saveConversation(record: WaConversationRecord): Promise<void> {
+    const bounded = record.turns
+      .slice(-CONVERSATION_MAX_TURNS)
+      .map(sanitizeConversationTurn);
+    await this.putJson(
+      "wa_conversations",
+      record.waIdHash,
+      {
+        waIdHash: record.waIdHash,
+        turns: bounded,
+        updatedAt: record.updatedAt,
+        expiresAt: record.expiresAt,
+      },
+      record.expiresAt
+    );
+  }
+
+  async clearConversation(waIdHash: string): Promise<void> {
+    await this.deleteDoc("wa_conversations", waIdHash);
   }
 }
 

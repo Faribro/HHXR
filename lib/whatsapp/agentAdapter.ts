@@ -14,8 +14,8 @@ export type NaturalLanguageResult =
   | { kind: "out_of_scope"; message: OutboundWhatsAppMessage };
 
 /**
- * Phase-2 seam for `Qwen3-4B-Instruct-2507` (`llama-server --jinja --reasoning off`).
- * Implementing `Qwen3LlamaServerAdapter` plugs into `router.ts` with zero tool or RBAC rewrites.
+ * Phase-2 seam for `Qwen3-4B-Instruct-2507` (`llama-server --jinja --reasoning off`) or `vLLM`.
+ * See `OpenAICompatibleAgentAdapter` in `./llmAgentAdapter.ts` for the full multi-turn tool loop.
  */
 export interface NaturalLanguageAgentAdapter {
   interpretNaturalLanguage(

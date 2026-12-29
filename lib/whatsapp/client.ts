@@ -342,3 +342,179 @@ export async function markMessageRead(
     cfg
   ).catch(() => undefined);
 }
+
+/**
+ * Best-effort native WhatsApp `"typing…"` indicator paired with read receipt.
+ * Call ONLY when the bot will actually reply (never on ignored statuses or silent drops).
+ */
+export async function sendTypingIndicator(
+  messageId: string,
+  cfg?: WhatsAppClientConfig
+): Promise<WhatsAppSendResult> {
+  if (!messageId) return { ok: false, status: 0, errorType: "MissingMessageId" };
+  return postGraphMessage(
+    {
+      messaging_product: "whatsapp",
+      status: "read",
+      message_id: messageId,
+      typing_indicator: { type: "text" },
+    },
+    { ...cfg, timeoutMs: Math.min(cfg?.timeoutMs ?? 3000, 3000) }
+  );
+}
+
+export const ALLOWED_MEDIA_MIME_TYPES = new Set([
+  "audio/ogg",
+  "audio/mpeg",
+  "audio/mp4",
+  "audio/amr",
+  "audio/aac",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
+
+export const MAX_AUDIO_BYTES = 6 * 1024 * 1024; // 6 MB
+export const MAX_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB
+
+export function normalizeMediaMimeType(rawMime: string | undefined | null): string | null {
+  const base = String(rawMime || "")
+    .split(";")[0]
+    ?.trim()
+    .toLowerCase();
+  if (!base || !ALLOWED_MEDIA_MIME_TYPES.has(base)) return null;
+  return base;
+}
+
+function isTrustedMetaMediaUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === "lookaside.fbsbx.com" ||
+      host === "graph.facebook.com" ||
+      host.endsWith(".fbsbx.com") ||
+      host.endsWith(".fbcdn.net")
+    );
+  } catch {
+    return false;
+  }
+}
+
+export type MediaDownloadResult =
+  | { ok: true; buffer: Buffer; mimeType: string; byteLength: number }
+  | { ok: false; reason: string; status?: number };
+
+/**
+ * In-memory Meta WhatsApp media downloader with strict size & MIME guardrails.
+ * Never persists media bytes to disk/Firestore and never logs URLs or content.
+ */
+export async function downloadWhatsAppMedia(
+  mediaId: string,
+  directUrl?: string,
+  maxBytes = MAX_AUDIO_BYTES,
+  cfg?: WhatsAppClientConfig
+): Promise<MediaDownloadResult> {
+  const { apiVersion, accessToken, fetchFn } = resolveClientConfig(cfg);
+  if (!accessToken) {
+    return { ok: false, reason: "UNCONFIGURED" };
+  }
+
+  let downloadUrl = "";
+  let resolvedMime: string | null = null;
+
+  try {
+    const metaEndpoint = `https://graph.facebook.com/${encodeURIComponent(
+      apiVersion
+    )}/${encodeURIComponent(mediaId)}`;
+    const metaRes = await fetchFn(metaEndpoint, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (metaRes.ok) {
+      const meta = (await metaRes.json()) as { url?: unknown; mime_type?: unknown; file_size?: unknown };
+      if (typeof meta.file_size === "number" && meta.file_size > maxBytes) {
+        return { ok: false, reason: "MEDIA_TOO_LARGE" };
+      }
+      if (typeof meta.url === "string" && isTrustedMetaMediaUrl(meta.url)) {
+        downloadUrl = meta.url;
+      }
+      if (typeof meta.mime_type === "string") {
+        resolvedMime = normalizeMediaMimeType(meta.mime_type);
+      }
+    }
+  } catch {
+    // Fall through to validated directUrl fallback if present
+  }
+
+  if (!downloadUrl && isTrustedMetaMediaUrl(directUrl)) {
+    downloadUrl = directUrl!;
+  }
+  if (!downloadUrl) {
+    return { ok: false, reason: "MEDIA_URL_UNAVAILABLE" };
+  }
+
+  try {
+    const binRes = await fetchFn(downloadUrl, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "User-Agent": "SAMADHAAN-HHXR/1.0",
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!binRes.ok) {
+      return { ok: false, reason: `MEDIA_HTTP_${binRes.status}`, status: binRes.status };
+    }
+
+    const contentLen = Number(binRes.headers.get("content-length") || "0");
+    if (Number.isFinite(contentLen) && contentLen > maxBytes) {
+      return { ok: false, reason: "MEDIA_TOO_LARGE" };
+    }
+
+    const headerMime = normalizeMediaMimeType(binRes.headers.get("content-type"));
+    const finalMime = resolvedMime || headerMime;
+    if (!finalMime) {
+      return { ok: false, reason: "UNSUPPORTED_MEDIA_MIME" };
+    }
+
+    // Stream-bound read so chunked responses cannot bypass maxBytes before buffering
+    let buffer: Buffer;
+    if (binRes.body && typeof binRes.body.getReader === "function") {
+      const reader = binRes.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return { ok: false, reason: "MEDIA_TOO_LARGE" };
+        }
+        chunks.push(value);
+      }
+      buffer = Buffer.concat(chunks, total);
+    } else {
+      const arr = await binRes.arrayBuffer();
+      if (arr.byteLength > maxBytes) {
+        return { ok: false, reason: "MEDIA_TOO_LARGE" };
+      }
+      buffer = Buffer.from(arr);
+    }
+
+    if (buffer.byteLength === 0) {
+      return { ok: false, reason: "EMPTY_MEDIA" };
+    }
+    return { ok: true, buffer, mimeType: finalMime, byteLength: buffer.byteLength };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: err instanceof Error ? err.name : "MEDIA_DOWNLOAD_ERROR",
+    };
+  }
+}

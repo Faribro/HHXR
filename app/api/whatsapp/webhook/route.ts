@@ -74,12 +74,19 @@ export async function POST(req: NextRequest) {
 
   const deps = getProductionRouterDeps();
   let processed = 0;
+  let queued = 0;
   let replyFailed = false;
 
   for (const ev of events) {
     const outcome = await handleInboundWhatsAppEvent(ev, deps);
     if (outcome.skipped && outcome.reason === "duplicate") continue;
     processed += 1;
+
+    if (outcome.queued) {
+      queued += 1;
+      // Typing indicator is already dispatched by router.onTypingNeeded(ev.messageId)
+      continue;
+    }
 
     if (outcome.reply) {
       const sendRes = await dispatchOutboundWhatsApp(ev.from, outcome.reply);
@@ -92,7 +99,12 @@ export async function POST(req: NextRequest) {
   }
 
   return NextResponse.json(
-    replyFailed ? { ok: true, processed, replyFailed: true } : { ok: true, processed },
+    {
+      ok: true,
+      processed,
+      ...(queued > 0 ? { queued: true, queuedCount: queued } : {}),
+      ...(replyFailed ? { replyFailed: true } : {}),
+    },
     { status: 200, headers: SEC_HEADERS }
   );
 }

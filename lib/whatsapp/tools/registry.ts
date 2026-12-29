@@ -779,6 +779,27 @@ export function getAllowedToolsForRole(role: WaRole): AgentToolDescriptor[] {
   );
 }
 
+/**
+ * Returns the strictly filtered tool descriptors safe to expose to the Phase-2 LLM.
+ * - NEVER exposes `commit_staged_update` (commits happen ONLY via button tap by same waIdHash).
+ * - NEVER exposes `stage_followup_update` for PM or Viewer (`canWriteSheets === false`).
+ */
+export function getLlmToolsForUser(user: WaBindingRecord): AgentToolDescriptor[] {
+  return WHATSAPP_TOOL_REGISTRY.filter((t) => {
+    if (t.name === "commit_staged_update") return false;
+    if (!t.allowedRoles.includes(user.role)) return false;
+    if (t.name === "stage_followup_update") {
+      return user.role !== "PM" && user.canWriteSheets === true;
+    }
+    return true;
+  }).map(({ name, description, allowedRoles, parametersSchema }) => ({
+    name,
+    description,
+    allowedRoles,
+    parametersSchema,
+  }));
+}
+
 export async function executeRegisteredTool(
   toolName: string,
   ctx: ToolContext,

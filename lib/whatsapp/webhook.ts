@@ -25,6 +25,24 @@ export type InboundWhatsAppEvent =
       timestamp: string;
     }
   | {
+      kind: "audio";
+      messageId: string;
+      from: string;
+      mediaId: string;
+      mimeType: string;
+      voice: boolean;
+      timestamp: string;
+    }
+  | {
+      kind: "image";
+      messageId: string;
+      from: string;
+      mediaId: string;
+      mimeType: string;
+      caption?: string;
+      timestamp: string;
+    }
+  | {
       kind: "unsupported";
       messageId: string;
       from: string;
@@ -137,6 +155,8 @@ export function extractInboundEvents(payload: unknown): InboundWhatsAppEvent[] {
             button_reply?: { id?: unknown; title?: unknown };
             list_reply?: { id?: unknown; title?: unknown };
           };
+          audio?: { id?: unknown; mime_type?: unknown; voice?: unknown };
+          image?: { id?: unknown; mime_type?: unknown; caption?: unknown };
         };
 
         const messageId = typeof m.id === "string" ? m.id.trim() : "";
@@ -193,6 +213,38 @@ export function extractInboundEvents(payload: unknown): InboundWhatsAppEvent[] {
               });
             }
           }
+        } else if (m.type === "audio" && m.audio && typeof m.audio.id === "string" && m.audio.id.trim()) {
+          const mimeType =
+            typeof m.audio.mime_type === "string" && m.audio.mime_type.trim()
+              ? m.audio.mime_type.trim()
+              : "audio/ogg";
+          out.push({
+            kind: "audio",
+            messageId,
+            from,
+            mediaId: m.audio.id.trim(),
+            mimeType,
+            voice: Boolean(m.audio.voice),
+            timestamp,
+          });
+        } else if (m.type === "image" && m.image && typeof m.image.id === "string" && m.image.id.trim()) {
+          const mimeType =
+            typeof m.image.mime_type === "string" && m.image.mime_type.trim()
+              ? m.image.mime_type.trim()
+              : "image/jpeg";
+          const caption =
+            typeof m.image.caption === "string" && m.image.caption.trim()
+              ? m.image.caption.trim().slice(0, 500)
+              : undefined;
+          out.push({
+            kind: "image",
+            messageId,
+            from,
+            mediaId: m.image.id.trim(),
+            mimeType,
+            ...(caption ? { caption } : {}),
+            timestamp,
+          });
         } else {
           out.push({
             kind: "unsupported",
