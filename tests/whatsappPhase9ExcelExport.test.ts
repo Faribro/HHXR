@@ -107,7 +107,7 @@ function makeDataProvider(): WhatsAppDataProvider {
   };
 }
 
-test("Pass 59.1: hhxr_cascade compiles 4 styled tabs with live SUM formulas & normalized districts; pocs_compilation builds 5 tabs", async () => {
+test("Pass 59.1: Canonical TB-only workbook compiles 8 styled tabs with live SUM formulas & normalized districts", async () => {
   const res = await compileExcelReport({
     reportType: "hhxr_cascade",
     scopeStates: ["MP", "MH"],
@@ -121,7 +121,11 @@ test("Pass 59.1: hhxr_cascade compiles 4 styled tabs with live SUM formulas & no
   assert.ok(res.buffer.byteLength > 2000);
   assert.deepEqual(res.sheets, [
     "Executive Summary",
-    "State Cascade",
+    "Combined",
+    "Prison",
+    "OCS",
+    "JH_CCI",
+    "DRC",
     "Facility Distribution",
     "PC vs SPM Gaps",
   ]);
@@ -133,26 +137,32 @@ test("Pass 59.1: hhxr_cascade compiles 4 styled tabs with live SUM formulas & no
   const wsFac = wb.getWorksheet("Facility Distribution")!;
   assert.equal(wsFac.getCell("B4").value, "Gir Somnath");
 
-  // Verify genuine live SUM formulas on State Cascade total row (row 6)
-  const wsState = wb.getWorksheet("State Cascade")!;
-  const screenedTotal = wsState.getCell("C6").value as { formula?: string; result?: number };
-  assert.equal(screenedTotal.formula, "SUM(C4:C5)");
-  assert.equal(screenedTotal.result, 1800);
-
-  const pendTotal = wsState.getCell("M6").value as { formula?: string; result?: number };
-  assert.equal(pendTotal.formula, "SUM(M4:M5)");
+  // Verify genuine live SUM formula on Combined total row (row 6)
+  const wsComb = wb.getWorksheet("Combined")!;
+  const pendTotal = wsComb.getCell("M6").value as { formula?: string; result?: number };
+  assert.equal(pendTotal.formula, "K6+L6");
   assert.equal(pendTotal.result, 180);
 
-  // Verify 5-tab P&OCS compilation
+  // Verify pocs_compilation produces the exact same TB-only multi-setting workbook (zero empty 18-indicator scaffold!)
   const pocs = await compileExcelReport({
     reportType: "pocs_compilation",
     scopeStates: ["MP", "MH"],
-    bySetting: {
-      Prison: [{ stateCode: "MH", district: "gir-somnath", indicators: [10, 5, ...new Array(16).fill(0)] }],
-    },
+    states: [
+      makeBundle("MP", "Madhya Pradesh", 1000, 120),
+      makeBundle("MH", "Maharashtra", 800, 60),
+    ],
     nowMs: NOW_MS,
   });
-  assert.deepEqual(pocs.sheets, ["Combined", "Prison", "OCS", "JH_CCI", "DRC"]);
+  assert.deepEqual(pocs.sheets, [
+    "Executive Summary",
+    "Combined",
+    "Prison",
+    "OCS",
+    "JH_CCI",
+    "DRC",
+    "Facility Distribution",
+    "PC vs SPM Gaps",
+  ]);
 });
 
 test("Pass 59.2: assertZeroPiiExport blocks forbidden headers, Aadhaar IDs, and mobile numbers", () => {

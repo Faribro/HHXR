@@ -297,7 +297,7 @@ export function buildSmallTalkOrSupportText(
     canEdit
       ? "• PC-vs-SPM weekly reconciliation & guided follow-up updates with Confirm & Save safety"
       : "• PC-vs-SPM weekly reconciliation & screening-date gap checks across all 8 states",
-    "• On-demand zero-PII Excel workbooks & 6-slide PPT decks (straight in chat or confirmed email)",
+    "• On-demand TB-only multi-setting Excel workbooks & 6-slide PPT decks (straight in chat or confirmed email)",
     "• Guided post-meeting Finance TA & stationery vouchers (just say 'Create meeting bills')",
     "Ask in plain English or Hinglish anytime, or send menu for quick shortcuts.",
   ].join("\n");

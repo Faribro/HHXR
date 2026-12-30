@@ -1,6 +1,10 @@
 import { sendOtpViaTransactionalMailer } from "@/lib/email/transactionalMailer";
 import { resolveEditorAcls } from "@/lib/auth/sheetAclResolver";
 import type { Designation, ResolvedEditorAcl } from "@/lib/auth/types";
+import {
+  classifyFacilitySetting,
+  type FacilitySetting,
+} from "@/lib/exports/settingClassifier";
 import { computeCascadeMetrics } from "@/lib/metrics/cascadeMetrics";
 import { fromCascadeKpis } from "@/lib/metrics/cascadeMetrics";
 import { getEngineCache, getPmSummary, updateFollowUpRow } from "@/lib/sheetsEngine";
@@ -257,9 +261,11 @@ export function createProductionWhatsAppDataProvider(): WhatsAppDataProvider {
         {
           district: string;
           facility: string;
+          setting: FacilitySetting;
           screened: number;
           suspected: number;
           referred: number;
+          missingColSDates: number;
           diagnosedTb: number;
           attInitiated: number;
           pendingReferral: number;
@@ -271,15 +277,18 @@ export function createProductionWhatsAppDataProvider(): WhatsAppDataProvider {
       >();
       for (const r of filtered) {
         const fac = formatRealFacilityName(r.prisonFacility, r.district);
+        const setting = classifyFacilitySetting(r.prisonFacility || fac, r.district);
         const key = `${r.district}|${fac}`;
         let entry = facMap.get(key);
         if (!entry) {
           entry = {
             district: r.district || "Unspecified",
             facility: fac,
+            setting,
             screened: 0,
             suspected: 0,
             referred: 0,
+            missingColSDates: 0,
             diagnosedTb: 0,
             attInitiated: 0,
             pendingReferral: 0,
@@ -298,6 +307,9 @@ export function createProductionWhatsAppDataProvider(): WhatsAppDataProvider {
           r.isTbTreatmentInitiated ||
           Boolean(r.tbTreatmentDate?.trim()) ||
           Boolean(r.nikshayId?.trim());
+        if (isImpliedRef && !(r.referralDate && r.referralDate.trim())) {
+          entry.missingColSDates += 1;
+        }
         if (r.isReferred && (r.referralDate?.trim() || r.referralFacility?.trim() || isImpliedRef)) {
           entry.referred += 1;
         }
@@ -338,9 +350,11 @@ export function createProductionWhatsAppDataProvider(): WhatsAppDataProvider {
             stateCode: upper,
             district: e.district,
             facility: e.facility,
+            setting: e.setting,
             screened: e.screened,
             suspected: e.suspected,
             referred: e.referred,
+            missingColSDates: e.missingColSDates,
             diagnosedTb: e.diagnosedTb,
             attInitiated: e.attInitiated,
             pendingReferral: e.pendingReferral,

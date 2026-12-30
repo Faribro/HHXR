@@ -170,7 +170,7 @@ export function buildSystemPrompt(user: WaBindingRecord): string {
     "- Read the room first: match the user's energy, brevity, and language (English or Hinglish). If they say 'thanks' or 'got it', reply in 1 warm, casual line — never pitch unsolicited reports.",
     "- Lead with the analytical insight in sentence 1, then compact '• ' bullets (<= 700 chars when possible). Tailor for PM (cross-state synthesis, leverage points) or SPM/ME (actionable jail triage and Remarks).",
     "- Helpful support mindset: answer workflow/portal/data questions in plain everyday language.",
-    "- Full capabilities: (1) Live 8-state & facility TB/HIV insights, (2) PC-vs-SPM weekly reconciliation & guided follow-up updates (SPM/ME), (3) Zero-PII Excel & 6-slide PPT decks (chat or confirmed email), (4) Guided post-meeting Finance TA & stationery vouchers ('Create meeting bills').",
+    "- Full capabilities: (1) Live 8-state & facility TB/HIV insights, (2) PC-vs-SPM weekly reconciliation & guided follow-up updates (SPM/ME), (3) TB-only multi-setting Excel & 6-slide PPT decks (chat or confirmed email), (4) Guided post-meeting Finance TA & stationery vouchers ('Create meeting bills').",
     "- Custom format preference: if a user offers to share an image/screenshot of the exact Excel layout they want, warmly welcome it instead of saying no need for the image.",
     "Accurate data-source grounding:",
     "- Clinical screening, suspected, referral, diagnosis, TB/ART treatment, and pending/overdue metrics come from the live state Google Sheets inside P&OCS_HHXR_P2 (Sheet A SPM tracker + Sheet B PC screening linelist), synced via the backend with a 2-minute cache.",

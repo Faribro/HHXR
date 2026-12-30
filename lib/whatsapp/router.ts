@@ -26,8 +26,6 @@ import {
 import { generateExecutiveDeck } from "../exports/deckGenerator.ts";
 import {
   compileExcelReport,
-  fetchPocsCompilationDataFromSheet,
-  hasRealPocsData,
   type StateExportBundle,
 } from "../exports/excelCompiler.ts";
 import {
@@ -704,31 +702,8 @@ export async function handleInboundWhatsAppEvent(
           };
         }
 
-        let pocsBySetting: import("../exports/excelCompiler.ts").PocsBySettingMap | undefined;
-        if (staged.artifactKind !== "deck" && staged.reportType === "pocs_compilation") {
-          const fetched = deps.data.getPocsCompilationData
-            ? await deps.data.getPocsCompilationData(staged.scopeStates)
-            : await fetchPocsCompilationDataFromSheet(
-                process.env.POCS_COMPILATION_SHEET_ID || "",
-                staged.scopeStates
-              );
-          if (!fetched.ok || !hasRealPocsData(fetched.bySetting)) {
-            await emailStore.markLedgerFailed(idemKey, "POCS_SHEET_UNCONFIGURED_OR_EMPTY", now);
-            return {
-              status: 409,
-              reply: {
-                kind: "text",
-                body: "The P&OCS 5-tab compilation sheet isn't connected yet (or has no rows for this scope). I didn't send a blank file — say 'send HH X-Ray facility Excel' instead.",
-              },
-            };
-          }
-          pocsBySetting = fetched.bySetting;
-        }
-
         const bundles: StateExportBundle[] = [];
-        const needsBundles =
-          staged.artifactKind === "deck" || staged.reportType === "hhxr_cascade";
-        if (needsBundles && deps.data.getStateExportBundle) {
+        if (deps.data.getStateExportBundle) {
           for (const sc of staged.scopeStates) {
             const b = await deps.data.getStateExportBundle(sc, staged.dateFrom, staged.dateTo);
             if (b) bundles.push(b);
@@ -745,19 +720,8 @@ export async function handleInboundWhatsAppEvent(
                 delivery: "email",
                 nowMs: now,
               })
-            : staged.reportType === "pocs_compilation"
-            ? await compileExcelReport({
-                reportType: "pocs_compilation",
-                scopeStates: staged.scopeStates,
-                dateFrom: staged.dateFrom,
-                dateTo: staged.dateTo,
-                delivery: "email",
-                bySetting: pocsBySetting,
-                sourceNotice: "Live P&OCS_COMPILATION_SHEET_ID data",
-                nowMs: now,
-              })
             : await compileExcelReport({
-                reportType: "hhxr_cascade",
+                reportType: staged.reportType,
                 scopeStates: staged.scopeStates,
                 dateFrom: staged.dateFrom,
                 dateTo: staged.dateTo,

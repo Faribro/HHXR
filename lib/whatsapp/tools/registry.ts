@@ -62,11 +62,9 @@ import type { DeckExportFormat } from "../../exports/googleSlidesHydrator.ts";
 import type { DeckType } from "../../exports/pptxBuilder.ts";
 import {
   compileExcelReport,
-  fetchPocsCompilationDataFromSheet,
-  hasRealPocsData,
   type ExcelExportView,
   type ExcelReportType,
-  type PocsBySettingMap,
+  type ExcelSettingFilter,
   type StateExportBundle,
 } from "../../exports/excelCompiler.ts";
 import {
@@ -157,12 +155,6 @@ export interface WhatsAppDataProvider {
     actorEmail: string;
   }): Promise<void>;
   invalidateStateCache?(stateCode: string): Promise<void> | void;
-  getPocsCompilationData?(
-    scopeStates: readonly string[]
-  ): Promise<
-    | { ok: true; bySetting: PocsBySettingMap; totalRows: number }
-    | { ok: false; code: "POCS_SHEET_UNCONFIGURED_OR_EMPTY" | "POCS_SHEET_ACCESS_ERROR"; status?: number }
-  >;
 }
 
 export interface ToolContext {
@@ -788,13 +780,14 @@ export const WHATSAPP_TOOL_REGISTRY: readonly RegisteredWhatsAppTool[] = [
   },
   {
     name: "generate_excel_report",
-    description: "Compiles a zero-PII, formula-driven .xlsx workbook (hhxr_cascade 4-tab or optional facility_distribution 5th tab, or pocs_compilation 5-tab) and either sends it straight into WhatsApp chat or stages a 2-button Confirm & Send email card.",
+    description: "Compiles a strictly TB-only, zero-PII, formula-driven multi-setting .xlsx workbook (Executive Summary, Combined, Prison, OCS, JH_CCI, DRC, Facility Distribution, PC vs SPM Gaps) directly from live P&OCS_HHXR_P2 data and either sends it into WhatsApp chat or stages a 2-button Confirm & Send email card. Note: STI, HIV, Syphilis, IPC, and OST columns are not yet available in live exports.",
     allowedRoles: ["PM", "SPM", "ME"],
     parametersSchema: {
       type: "object",
       properties: {
         reportType: { type: "string", enum: ["hhxr_cascade", "pocs_compilation"] },
         view: { type: "string", enum: ["standard", "facility_distribution"] },
+        settingFilter: { type: "string", enum: ["ALL", "Prison", "OCS", "JH_CCI", "DRC"] },
         stateCodes: { type: "array", items: { type: "string" } },
         stateCode: { type: "string" },
         dateFrom: { type: "string" },
@@ -853,6 +846,17 @@ export const WHATSAPP_TOOL_REGISTRY: readonly RegisteredWhatsAppTool[] = [
         String(args.view || "standard").trim().toLowerCase() === "facility_distribution"
           ? "facility_distribution"
           : "standard";
+      const rawSetting = String(args.settingFilter || "ALL").trim().toUpperCase();
+      const settingFilter: ExcelSettingFilter =
+        rawSetting === "PRISON"
+          ? "Prison"
+          : rawSetting === "OCS"
+          ? "OCS"
+          : rawSetting === "JH_CCI" || rawSetting === "JH" || rawSetting === "CCI"
+          ? "JH_CCI"
+          : rawSetting === "DRC"
+          ? "DRC"
+          : "ALL";
       const delivery =
         String(args.delivery || "chat").trim().toLowerCase() === "email"
           ? "email"
@@ -921,35 +925,12 @@ export const WHATSAPP_TOOL_REGISTRY: readonly RegisteredWhatsAppTool[] = [
         };
       }
 
-      // Direct WhatsApp chat document delivery
-      let pocsBySetting: PocsBySettingMap | undefined;
-      if (reportType === "pocs_compilation") {
-        const fetched = ctx.data.getPocsCompilationData
-          ? await ctx.data.getPocsCompilationData(scopeStates)
-          : await fetchPocsCompilationDataFromSheet(
-              process.env.POCS_COMPILATION_SHEET_ID || "",
-              scopeStates
-            );
-        if (!fetched.ok || !hasRealPocsData(fetched.bySetting)) {
-          return {
-            ok: false,
-            status: 409,
-            errorCode: "POCS_SHEET_UNCONFIGURED_OR_EMPTY",
-            skipLlmFollowup: true,
-            message: {
-              kind: "text",
-              body: "The P&OCS 5-tab compilation sheet isn't connected yet (or returned no rows for this scope). I didn't send a blank file — say 'send HH X-Ray facility Excel' and I'll send the live facility-wise workbook right away.",
-            },
-          };
-        }
-        pocsBySetting = fetched.bySetting;
-      }
-
+      // Direct WhatsApp chat document delivery (strictly TB-only from live P&OCS_HHXR_P2)
       const bundles: StateExportBundle[] = [];
       let totalScreened = 0;
       let totalPending = 0;
       let allTimeScreened = 0;
-      if (reportType === "hhxr_cascade" && ctx.data.getStateExportBundle) {
+      if (ctx.data.getStateExportBundle) {
         for (const sc of scopeStates) {
           const b = await ctx.data.getStateExportBundle(sc, dateFrom, dateTo);
           if (b) {
@@ -964,39 +945,30 @@ export const WHATSAPP_TOOL_REGISTRY: readonly RegisteredWhatsAppTool[] = [
         }
       }
 
-      const compiled =
-        reportType === "pocs_compilation"
-          ? await compileExcelReport({
-              reportType: "pocs_compilation",
-              scopeStates,
-              dateFrom,
-              dateTo,
-              delivery: "chat",
-              bySetting: pocsBySetting,
-              sourceNotice: "Live P&OCS_COMPILATION_SHEET_ID data",
-              nowMs: now,
-            })
-          : await compileExcelReport({
-              reportType: "hhxr_cascade",
-              scopeStates,
-              dateFrom,
-              dateTo,
-              delivery: "chat",
-              view,
-              states: bundles,
-              nowMs: now,
-            });
+      const compiled = await compileExcelReport({
+        reportType,
+        scopeStates,
+        dateFrom,
+        dateTo,
+        delivery: "chat",
+        view,
+        settingFilter,
+        states: bundles,
+        nowMs: now,
+      });
 
       const scopeText = scopeStates.length === 8 ? "National (8 states)" : scopeStates.join(", ");
+      const settingNote = settingFilter !== "ALL" ? ` (${settingFilter} only)` : "";
       const excludedRows = dateFrom || dateTo ? Math.max(0, allTimeScreened - totalScreened) : 0;
       const dateCaveat =
         excludedRows > 0
           ? ` Filtered to ${dateFrom || "start"}–${dateTo || "latest"} — excludes ${fmt(excludedRows)} older/undated rows included in the all-time total.`
           : "";
-      const summary =
+      const tbOnlyNote =
         reportType === "pocs_compilation"
-          ? `Sent ${compiled.filename} (${scopeText}, live 5-tab P&OCS compilation).`
-          : `Sent ${compiled.filename} (${scopeText}) — ${fmt(totalScreened)} screened, ${fmt(totalPending)} pending follow-up.${dateCaveat}`;
+          ? " Live TB-only multi-setting workbook (Combined / Prison / OCS / JH_CCI / DRC). STI, HIV, Syphilis, IPC & OST indicators are not yet available in live exports."
+          : "";
+      const summary = `Sent ${compiled.filename} (${scopeText}${settingNote}) — ${fmt(totalScreened)} TB screened, ${fmt(totalPending)} pending follow-up.${dateCaveat}${tbOnlyNote}`;
 
       if (ctx.sendDocumentToUser) {
         const sent = await ctx.sendDocumentToUser({

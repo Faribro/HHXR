@@ -1,19 +1,26 @@
 import ExcelJS from "exceljs";
-import { getSharedDriveAccessToken } from "../googleDriveAuth.ts";
 import type { CanonicalCascadeMetrics } from "../metrics/cascadeMetrics.ts";
-import { normalizeGeoToken } from "../whatsapp/reconciliationEngine.ts";
 import type { StateReconciliationSummary } from "../whatsapp/reconciliationEngine.ts";
+import {
+  classifyFacilitySetting,
+  FACILITY_SETTINGS,
+  normalizeSettingDisplayName,
+  type FacilitySetting,
+} from "./settingClassifier.ts";
 
 export type ExcelReportType = "hhxr_cascade" | "pocs_compilation";
 export type ExcelExportView = "standard" | "facility_distribution";
+export type ExcelSettingFilter = "ALL" | FacilitySetting;
 
 export interface FacilityBacklogExportRow {
   stateCode: string;
   district: string;
   facility: string;
+  setting?: FacilitySetting;
   screened?: number;
   suspected?: number;
   referred?: number;
+  missingColSDates?: number;
   diagnosedTb?: number;
   attInitiated?: number;
   pendingReferral: number;
@@ -39,6 +46,7 @@ export interface HhxrCascadeExportInput {
   title?: string;
   delivery?: "chat" | "email";
   view?: ExcelExportView;
+  settingFilter?: ExcelSettingFilter;
   includeFacilityDistribution?: boolean;
   states: StateExportBundle[];
   nowMs?: number;
@@ -47,18 +55,19 @@ export interface HhxrCascadeExportInput {
 export interface PocsCompilationRow {
   stateCode: string;
   district: string;
-  indicators: number[]; // length 18
+  indicators: number[];
 }
 
 export interface PocsCompilationExportInput {
   reportType: "pocs_compilation";
   scopeStates: string[];
-  settingFilter?: "ALL" | "Prison" | "OCS" | "JH_CCI" | "DRC";
+  settingFilter?: ExcelSettingFilter;
   dateFrom?: string;
   dateTo?: string;
   title?: string;
   delivery?: "chat" | "email";
-  bySetting?: Partial<Record<"Prison" | "OCS" | "JH_CCI" | "DRC", PocsCompilationRow[]>>;
+  states?: StateExportBundle[];
+  bySetting?: Partial<Record<FacilitySetting, PocsCompilationRow[]>>;
   sourceNotice?: string;
   nowMs?: number;
 }
@@ -77,27 +86,6 @@ export interface ExcelCompileResult {
 export const XLSX_MIME_TYPE =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
-export const POCS_18_INDICATORS = [
-  "IPC Reached",
-  "STI/RTI Screened",
-  "STI/RTI Diagnosed",
-  "STI/RTI Treated",
-  "HIV Tested",
-  "HIV Reactive",
-  "HIV Linked to ICTC",
-  "ART Initiated",
-  "Syphilis Screened",
-  "Syphilis Reactive",
-  "Syphilis Treated",
-  "TB Screened",
-  "TB Presumptive",
-  "TB Referred",
-  "TB Diagnosed",
-  "ATT Initiated",
-  "OST Screened",
-  "OST Initiated",
-] as const;
-
 const NAVY_HEADER_ARGB = "FF1B365D";
 const ZEBRA_FILL_ARGB = "FFF4F7FA";
 const TOTAL_FILL_ARGB = "FFE6EDF5";
@@ -107,21 +95,17 @@ const AADHAAR_RE = /\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b|\b\d{12}\b/;
 const INDIAN_MOBILE_RE = /(?:\+91[\s-]?\d{5}[\s-]?\d{5}|\+91[\s-]?\d{10}|\b[6-9]\d{9}\b)/;
 const FORBIDDEN_HEADER_RE = /\b(inmate\s*name|patient\s*name|father\s*name|aadhaar|mobile|phone\s*no|contact\s*no)\b/i;
 
-function titleCaseClean(raw: string): string {
-  const norm = normalizeGeoToken(raw);
-  if (!norm) return "Unspecified";
-  return norm
-    .split(" ")
-    .map((w) => (w.length > 0 ? w[0]!.toUpperCase() + w.slice(1) : w))
-    .join(" ")
-    .replace(/\bDdrc\s+Ddac(?:\s+Pvt\s+Dac)?\b/gi, "DDRC / DDAC")
-    .replace(/\bCci\b/g, "CCI")
-    .replace(/\bOcs\b/g, "OCS")
-    .replace(/\bDrc\b/g, "DRC")
-    .replace(/\bJh\b/g, "JH")
-    .replace(/\bTb\b/g, "TB")
-    .replace(/\bArt\b/g, "ART")
-    .replace(/\bIctc\b/g, "ICTC");
+function formatIstStamp(nowMs: number): string {
+  const ist = new Date(nowMs + 5.5 * 60 * 60 * 1000);
+  const iso = ist.toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} IST`;
+}
+
+function safeFileSlug(raw: string): string {
+  return String(raw || "report")
+    .replace(/[^a-zA-Z0-9_-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 48) || "report";
 }
 
 function humanizePcStatus(raw: string): string {
@@ -139,20 +123,14 @@ function humanizePcStatus(raw: string): string {
 
 function isMeaningfulRemark(raw: string | undefined | null): boolean {
   const s = String(raw || "").trim().toLowerCase();
-  return Boolean(s && s !== "no remarks recorded" && s !== "none" && s !== "-" && s !== "n/a" && s !== "unspecified");
-}
-
-function formatIstStamp(nowMs: number): string {
-  const ist = new Date(nowMs + 5.5 * 60 * 60 * 1000);
-  const iso = ist.toISOString();
-  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} IST`;
-}
-
-function safeFileSlug(raw: string): string {
-  return String(raw || "report")
-    .replace(/[^a-zA-Z0-9_-]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, 48) || "report";
+  return Boolean(
+    s &&
+      s !== "no remarks recorded" &&
+      s !== "none" &&
+      s !== "-" &&
+      s !== "n/a" &&
+      s !== "unspecified"
+  );
 }
 
 function styleBanner(ws: ExcelJS.Worksheet, cols: number, title: string, subtitle: string) {
@@ -162,7 +140,7 @@ function styleBanner(ws: ExcelJS.Worksheet, cols: number, title: string, subtitl
   c1.font = { bold: true, size: 13, color: { argb: "FFFFFFFF" }, name: "Calibri" };
   c1.fill = { type: "pattern", pattern: "solid", fgColor: { argb: NAVY_HEADER_ARGB } };
   c1.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
-  ws.getRow(1).height = 24;
+  ws.getRow(1).height = 26;
 
   ws.mergeCells(2, 1, 2, cols);
   const c2 = ws.getCell(2, 1);
@@ -170,7 +148,7 @@ function styleBanner(ws: ExcelJS.Worksheet, cols: number, title: string, subtitl
   c2.font = { italic: true, size: 9.5, color: { argb: "FF334155" }, name: "Calibri" };
   c2.fill = { type: "pattern", pattern: "solid", fgColor: { argb: BANNER_FILL_ARGB } };
   c2.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
-  ws.getRow(2).height = 18;
+  ws.getRow(2).height = 19;
 }
 
 function styleHeaderRow(row: ExcelJS.Row, colCount: number) {
@@ -229,7 +207,7 @@ function configureLandscapePrint(ws: ExcelJS.Worksheet) {
     fitToPage: true,
     fitToWidth: 1,
     fitToHeight: 0,
-    paperSize: 9, // A4
+    paperSize: 9,
   };
 }
 
@@ -241,7 +219,7 @@ function autoFitSheetColumns(
   ws: ExcelJS.Worksheet,
   colCount: number,
   minWidth = 10,
-  maxWidth = 38,
+  maxWidth = 42,
   overrides: Record<number, number> = {}
 ) {
   for (let c = 1; c <= colCount; c++) {
@@ -251,14 +229,18 @@ function autoFitSheetColumns(
     }
     const headerVal = ws.getRow(3).getCell(c).value;
     const headerText = String(headerVal ?? "");
-    let longest = Math.max(minWidth, Math.min(maxWidth, headerText.length + 3));
     const lowerHdr = headerText.toLowerCase();
 
     if (/^(state|state code)$/.test(lowerHdr)) {
       ws.getColumn(c).width = 10;
       continue;
     }
+    if (lowerHdr === "setting") {
+      ws.getColumn(c).width = 11;
+      continue;
+    }
 
+    let longest = Math.max(minWidth, Math.min(maxWidth, headerText.length + 3));
     for (let r = 4; r <= ws.rowCount; r++) {
       const v = ws.getRow(r).getCell(c).value;
       if (v === null || v === undefined) continue;
@@ -274,20 +256,16 @@ function autoFitSheetColumns(
 
     let width = Math.min(maxWidth, Math.max(minWidth, longest));
     if (/\bdistrict\b|\bstate name\b/.test(lowerHdr)) {
-      width = Math.max(20, Math.min(26, width));
+      width = Math.max(20, Math.min(24, width));
     } else if (/\bfacility\b/.test(lowerHdr)) {
       width = Math.max(30, Math.min(36, width));
-    } else if (/\bnotes\b|\bstatus\b|\bremark\b/.test(lowerHdr)) {
-      width = Math.max(28, Math.min(38, width));
-    } else if (/%|rate|screened|suspected|referred|diagnosed|initiated|pending|overdue|missing|stale|reconciled|tb|hiv|att/.test(lowerHdr)) {
+    } else if (/\bnotes\b|\bstatus\b|\bremark\b|\bscreening dates\b/.test(lowerHdr)) {
+      width = Math.max(28, Math.min(42, width));
+    } else if (/%|rate|screened|suspected|referred|missing|positive|att|pending|overdue|stale|reconciled|tb/.test(lowerHdr)) {
       width = Math.max(14, Math.min(16, width));
     }
     ws.getColumn(c).width = Math.round(width * 10) / 10;
   }
-}
-
-function autoFitColumns(ws: ExcelJS.Worksheet, minWidth = 10, maxWidth = 34) {
-  autoFitSheetColumns(ws, Math.max(1, ws.columnCount || ws.getRow(3).cellCount), minWidth, maxWidth);
 }
 
 function colLetter(colIdx1Based: number): string {
@@ -303,8 +281,6 @@ function colLetter(colIdx1Based: number): string {
 
 /**
  * Deterministic Pre-Export Zero-PII Scrubber.
- * Walks every cell in every worksheet and throws `EXPORT_PII_BLOCKED` on forbidden headers,
- * Aadhaar-like 12-digit IDs, or Indian mobile numbers.
  */
 export function assertZeroPiiExport(workbook: ExcelJS.Workbook): void {
   workbook.eachSheet((ws) => {
@@ -333,235 +309,419 @@ export function assertZeroPiiExport(workbook: ExcelJS.Workbook): void {
   });
 }
 
-function buildHhxrCascadeWorkbook(input: HhxrCascadeExportInput, nowMs: number): ExcelJS.Workbook {
+interface NormalizedFacRow {
+  stateCode: string;
+  district: string;
+  setting: FacilitySetting;
+  facility: string;
+  screened: number;
+  suspected: number;
+  referred: number;
+  missingColSDates: number;
+  diagnosedTb: number;
+  attInitiated: number;
+  pendingReferral: number;
+  overdue3d: number;
+  missingDate: number;
+  pendingAtt: number;
+  topRemarkCategory: string;
+}
+
+interface DistrictAggRow {
+  stateCode: string;
+  district: string;
+  screened: number;
+  suspected: number;
+  referred: number;
+  missingColSDates: number;
+  diagnosedTb: number;
+  attInitiated: number;
+  pendingReferral: number;
+  overdue3d: number;
+  missingDate: number;
+  pendingAtt: number;
+}
+
+const SETTING_TAB_HEADERS = [
+  "State",
+  "District",
+  "TB Screened",
+  "TB Suspected",
+  "Suspect %",
+  "TB Referred (Incl. Implied)",
+  "Missing Col-S Dates",
+  "TB Positive",
+  "ATT Initiated",
+  "ATT %",
+  "Pending Referral",
+  "Pending ATT",
+  "Total Pending",
+] as const;
+
+function aggregateByDistrict(rows: readonly NormalizedFacRow[]): DistrictAggRow[] {
+  const map = new Map<string, DistrictAggRow>();
+  for (const r of rows) {
+    const key = `${r.stateCode}|${r.district}`;
+    let agg = map.get(key);
+    if (!agg) {
+      agg = {
+        stateCode: r.stateCode,
+        district: r.district,
+        screened: 0,
+        suspected: 0,
+        referred: 0,
+        missingColSDates: 0,
+        diagnosedTb: 0,
+        attInitiated: 0,
+        pendingReferral: 0,
+        overdue3d: 0,
+        missingDate: 0,
+        pendingAtt: 0,
+      };
+      map.set(key, agg);
+    }
+    agg.screened += r.screened;
+    agg.suspected += r.suspected;
+    agg.referred += r.referred;
+    agg.missingColSDates += r.missingColSDates;
+    agg.diagnosedTb += r.diagnosedTb;
+    agg.attInitiated += r.attInitiated;
+    agg.pendingReferral += r.pendingReferral;
+    agg.overdue3d += r.overdue3d;
+    agg.missingDate += r.missingDate;
+    agg.pendingAtt += r.pendingAtt;
+  }
+  return Array.from(map.values()).sort(
+    (a, b) => a.stateCode.localeCompare(b.stateCode) || a.district.localeCompare(b.district)
+  );
+}
+
+function sumAgg(rows: readonly DistrictAggRow[]): DistrictAggRow {
+  const out: DistrictAggRow = {
+    stateCode: "TOTAL",
+    district: "All Districts",
+    screened: 0,
+    suspected: 0,
+    referred: 0,
+    missingColSDates: 0,
+    diagnosedTb: 0,
+    attInitiated: 0,
+    pendingReferral: 0,
+    overdue3d: 0,
+    missingDate: 0,
+    pendingAtt: 0,
+  };
+  for (const r of rows) {
+    out.screened += r.screened;
+    out.suspected += r.suspected;
+    out.referred += r.referred;
+    out.missingColSDates += r.missingColSDates;
+    out.diagnosedTb += r.diagnosedTb;
+    out.attInitiated += r.attInitiated;
+    out.pendingReferral += r.pendingReferral;
+    out.overdue3d += r.overdue3d;
+    out.missingDate += r.missingDate;
+    out.pendingAtt += r.pendingAtt;
+  }
+  return out;
+}
+
+function writeDistrictRollupSheet(
+  ws: ExcelJS.Worksheet,
+  title: string,
+  bannerMeta: string,
+  rows: readonly DistrictAggRow[],
+  emptyNote?: string
+): { totRowIdx: number; sums: DistrictAggRow } {
+  const colCount = SETTING_TAB_HEADERS.length;
+  styleBanner(ws, colCount, title, bannerMeta);
+  const hdr = ws.getRow(3);
+  hdr.values = [...SETTING_TAB_HEADERS];
+  styleHeaderRow(hdr, colCount);
+
+  const sums = sumAgg(rows);
+  rows.forEach((r, i) => {
+    const rIdx = 4 + i;
+    const totPend = r.pendingReferral + r.pendingAtt;
+    const row = ws.getRow(rIdx);
+    row.values = [
+      r.stateCode,
+      r.district,
+      r.screened,
+      r.suspected,
+      { formula: `IF(C${rIdx}>0,D${rIdx}/C${rIdx},0)`, result: r.screened > 0 ? r.suspected / r.screened : 0 },
+      r.referred,
+      r.missingColSDates,
+      r.diagnosedTb,
+      r.attInitiated,
+      { formula: `IF(H${rIdx}>0,I${rIdx}/H${rIdx},0)`, result: r.diagnosedTb > 0 ? r.attInitiated / r.diagnosedTb : 0 },
+      r.pendingReferral,
+      r.pendingAtt,
+      { formula: `K${rIdx}+L${rIdx}`, result: totPend },
+    ];
+    styleDataRow(row, colCount, i % 2 === 1);
+    for (const c of [3, 4, 6, 7, 8, 9, 11, 12, 13]) row.getCell(c).numFmt = "#,##0";
+    for (const c of [5, 10]) row.getCell(c).numFmt = "0.0%";
+  });
+
+  const dataCount = rows.length;
+  const totRowIdx = 4 + dataCount;
+  const lastData = Math.max(4, 3 + dataCount);
+  const totRow = ws.getRow(totRowIdx);
+  const totPendAll = sums.pendingReferral + sums.pendingAtt;
+  totRow.values = [
+    "TOTAL",
+    dataCount > 0 ? `${dataCount} districts` : emptyNote || "No records",
+    dataCount > 0 ? { formula: `SUM(C4:C${lastData})`, result: sums.screened } : 0,
+    dataCount > 0 ? { formula: `SUM(D4:D${lastData})`, result: sums.suspected } : 0,
+    dataCount > 0 ? { formula: `IF(C${totRowIdx}>0,D${totRowIdx}/C${totRowIdx},0)`, result: sums.screened > 0 ? sums.suspected / sums.screened : 0 } : 0,
+    dataCount > 0 ? { formula: `SUM(F4:F${lastData})`, result: sums.referred } : 0,
+    dataCount > 0 ? { formula: `SUM(G4:G${lastData})`, result: sums.missingColSDates } : 0,
+    dataCount > 0 ? { formula: `SUM(H4:H${lastData})`, result: sums.diagnosedTb } : 0,
+    dataCount > 0 ? { formula: `SUM(I4:I${lastData})`, result: sums.attInitiated } : 0,
+    dataCount > 0 ? { formula: `IF(H${totRowIdx}>0,I${totRowIdx}/H${totRowIdx},0)`, result: sums.diagnosedTb > 0 ? sums.attInitiated / sums.diagnosedTb : 0 } : 0,
+    dataCount > 0 ? { formula: `SUM(K4:K${lastData})`, result: sums.pendingReferral } : 0,
+    dataCount > 0 ? { formula: `SUM(L4:L${lastData})`, result: sums.pendingAtt } : 0,
+    dataCount > 0 ? { formula: `K${totRowIdx}+L${totRowIdx}`, result: totPendAll } : 0,
+  ];
+  styleTotalRow(totRow, colCount);
+  for (const c of [3, 4, 6, 7, 8, 9, 11, 12, 13]) totRow.getCell(c).numFmt = "#,##0";
+  for (const c of [5, 10]) totRow.getCell(c).numFmt = "0.0%";
+  ws.autoFilter = `A3:${colLetter(colCount)}${Math.max(3, 3 + dataCount)}`;
+  autoFitSheetColumns(ws, colCount, 10, 26, { 1: 10, 2: 22 });
+  configureLandscapePrint(ws);
+  return { totRowIdx, sums };
+}
+
+function normalizeFacilityRows(
+  states: readonly StateExportBundle[],
+  settingFilter: ExcelSettingFilter
+): NormalizedFacRow[] {
+  const out: NormalizedFacRow[] = [];
+  for (const s of states) {
+    for (const f of s.facilities) {
+      const district = normalizeSettingDisplayName(f.district);
+      const facility = normalizeSettingDisplayName(f.facility);
+      const setting = f.setting ?? classifyFacilitySetting(f.facility, f.district);
+      if (settingFilter !== "ALL" && setting !== settingFilter) continue;
+      out.push({
+        stateCode: s.stateCode.toUpperCase(),
+        district,
+        setting,
+        facility,
+        screened: f.screened ?? 0,
+        suspected: f.suspected ?? 0,
+        referred: f.referred ?? 0,
+        missingColSDates: f.missingColSDates ?? 0,
+        diagnosedTb: f.diagnosedTb ?? 0,
+        attInitiated: f.attInitiated ?? 0,
+        pendingReferral: f.pendingReferral,
+        overdue3d: f.overdue3d,
+        missingDate: f.missingDate,
+        pendingAtt: f.pendingAtt ?? 0,
+        topRemarkCategory: f.topRemarkCategory || "No remarks recorded",
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Builds the unified, strictly TB-only, 8-tab multi-setting Excel workbook directly
+ * from live `P&OCS_HHXR_P2` `StateExportBundle[]`:
+ *   Executive Summary | Combined | Prison | OCS | JH_CCI | DRC | Facility Distribution | PC vs SPM Gaps
+ */
+function buildTbOnlyMultiSettingWorkbook(
+  params: {
+    scopeStates: string[];
+    states: StateExportBundle[];
+    dateFrom?: string;
+    dateTo?: string;
+    title?: string;
+    settingFilter?: ExcelSettingFilter;
+    nowMs: number;
+  }
+): ExcelJS.Workbook {
   const wb = new ExcelJS.Workbook();
   wb.creator = "SAMADHAAN HHXR";
-  wb.created = new Date(nowMs);
-  const stamp = formatIstStamp(nowMs);
-  const scopeLabel = input.scopeStates.length === 8 ? "National (8 States)" : input.scopeStates.join(", ");
+  wb.created = new Date(params.nowMs);
+  const stamp = formatIstStamp(params.nowMs);
+  const settingFilter: ExcelSettingFilter = params.settingFilter || "ALL";
+  const scopeLabel =
+    params.scopeStates.length === 8 ? "National (8 States)" : params.scopeStates.join(", ");
   const dateLabel =
-    input.dateFrom || input.dateTo
-      ? `${input.dateFrom || "Start"} to ${input.dateTo || "Latest"}`
+    params.dateFrom || params.dateTo
+      ? `${params.dateFrom || "Start"} to ${params.dateTo || "Latest"}`
       : "All Program Dates";
-  const bannerMeta = `Scope: ${scopeLabel} | Range: ${dateLabel} | Generated: ${stamp} | Template v1.0 | Zero-PII Aggregate`;
+  const filterNote = settingFilter === "ALL" ? "All Settings" : `Setting: ${settingFilter}`;
+  const bannerMeta = `Scope: ${scopeLabel} | ${filterNote} | Range: ${dateLabel} | Generated: ${stamp} | TB-Only Aggregate (Zero PII)`;
 
-  // 0. Create Executive Summary FIRST (4 wide columns so A1:D2 banner never clips)
+  const normFacs = normalizeFacilityRows(params.states, settingFilter);
+  const bySetting: Record<FacilitySetting, NormalizedFacRow[]> = {
+    Prison: [],
+    OCS: [],
+    JH_CCI: [],
+    DRC: [],
+  };
+  for (const r of normFacs) bySetting[r.setting].push(r);
+
+  // 0. Create Executive Summary FIRST so it occupies tab index 0
   const wsExec = wb.addWorksheet("Executive Summary", {
     views: [{ state: "frozen", ySplit: 3 }],
   });
-  styleBanner(wsExec, 4, input.title || "SAMADHAAN HHXR — Executive Summary", bannerMeta);
+  styleBanner(wsExec, 4, params.title || "SAMADHAAN HHXR — TB-Only Executive Summary", bannerMeta);
   const eHdr = wsExec.getRow(3);
-  eHdr.values = ["Indicator", "National Value", "% / Share", "Operational Note"];
+  eHdr.values = ["Indicator", "Value", "Share / Rate", "Notes"];
   styleHeaderRow(eHdr, 4);
 
-  // 1. State Cascade Sheet (referenced by Executive Summary live SUM formulas)
-  const wsState = wb.addWorksheet("State Cascade", {
-    views: [{ state: "frozen", ySplit: 3 }],
+  // 1. Combined tab (State x District TB-only rollup across all 4 setting tabs)
+  const wsCombined = wb.addWorksheet("Combined", {
+    views: [{ state: "frozen", xSplit: 2, ySplit: 3 }],
   });
-  const stateHeaders = [
-    "State Code",
-    "State Name",
-    "Screened",
-    "Suspected",
-    "Suspect Rate %",
-    "Referred (Incl. Implied)",
-    "Missing Col-S Ref Dates",
-    "TB Diagnosed",
-    "HIV+",
-    "TB-HIV Co-infected",
-    "ATT Initiated",
-    "ATT Rate %",
-    "Pending Follow-Up",
-  ];
-  styleBanner(wsState, stateHeaders.length, input.title || "SAMADHAAN HHXR — State Cascade", bannerMeta);
-  const stHdrRow = wsState.getRow(3);
-  stHdrRow.values = stateHeaders;
-  styleHeaderRow(stHdrRow, stateHeaders.length);
+  const combinedDistricts = aggregateByDistrict(normFacs);
+  const combMeta = writeDistrictRollupSheet(
+    wsCombined,
+    "SAMADHAAN HHXR — Combined (All TB Settings)",
+    bannerMeta,
+    combinedDistricts,
+    "No TB records in scope"
+  );
 
-  const stFirstDataRow = 4;
-  let totalScreened = 0;
-  let totalSuspected = 0;
-  let totalReferred = 0;
-  let totalMissingColS = 0;
-  let totalTbDx = 0;
-  let totalHiv = 0;
-  let totalCoinf = 0;
-  let totalAtt = 0;
-  let totalPending = 0;
+  // 2..5. Four Setting Tabs mirroring P&OCS reference workbook
+  const settingMeta: Record<FacilitySetting, { totRowIdx: number; sums: DistrictAggRow }> = {
+    Prison: { totRowIdx: 4, sums: sumAgg([]) },
+    OCS: { totRowIdx: 4, sums: sumAgg([]) },
+    JH_CCI: { totRowIdx: 4, sums: sumAgg([]) },
+    DRC: { totRowIdx: 4, sums: sumAgg([]) },
+  };
+  for (const setting of FACILITY_SETTINGS) {
+    const ws = wb.addWorksheet(setting, {
+      views: [{ state: "frozen", xSplit: 2, ySplit: 3 }],
+    });
+    const distRows = aggregateByDistrict(bySetting[setting]);
+    settingMeta[setting] = writeDistrictRollupSheet(
+      ws,
+      `SAMADHAAN HHXR — ${setting} (TB Only)`,
+      bannerMeta,
+      distRows,
+      `No ${setting} rows`
+    );
+  }
 
-  input.states.forEach((s, i) => {
-    const rIdx = stFirstDataRow + i;
-    const m = s.metrics;
-    const missColS = m.missingReferralDateOnDiagnosedCount ?? 0;
-    totalScreened += m.screened;
-    totalSuspected += m.suspected;
-    totalReferred += m.referred;
-    totalMissingColS += missColS;
-    totalTbDx += m.diagnosedTb;
-    totalHiv += m.diagnosedHiv;
-    totalCoinf += m.tbHivCoinfected;
-    totalAtt += m.tbTreatmentInitiated;
-    totalPending += m.pendingFollowUp;
-
-    const row = wsState.getRow(rIdx);
-    row.values = [
-      s.stateCode,
-      s.stateName,
-      m.screened,
-      m.suspected,
-      { formula: `IF(C${rIdx}>0,D${rIdx}/C${rIdx},0)`, result: m.screened > 0 ? m.suspected / m.screened : 0 },
-      m.referred,
-      missColS,
-      m.diagnosedTb,
-      m.diagnosedHiv,
-      m.tbHivCoinfected,
-      m.tbTreatmentInitiated,
-      { formula: `IF(H${rIdx}>0,K${rIdx}/H${rIdx},0)`, result: m.diagnosedTb > 0 ? m.tbTreatmentInitiated / m.diagnosedTb : 0 },
-      m.pendingFollowUp,
-    ];
-    styleDataRow(row, stateHeaders.length, i % 2 === 1);
-    for (const c of [3, 4, 6, 7, 8, 9, 10, 11, 13]) row.getCell(c).numFmt = "#,##0";
-    for (const c of [5, 12]) row.getCell(c).numFmt = "0.0%";
-  });
-
-  const stLastDataRow = Math.max(stFirstDataRow, stFirstDataRow + input.states.length - 1);
-  const stTotalRowIdx = stFirstDataRow + input.states.length;
-  const stTot = wsState.getRow(stTotalRowIdx);
-  stTot.values = [
-    "TOTAL",
-    scopeLabel,
-    { formula: `SUM(C${stFirstDataRow}:C${stLastDataRow})`, result: totalScreened },
-    { formula: `SUM(D${stFirstDataRow}:D${stLastDataRow})`, result: totalSuspected },
-    { formula: `IF(C${stTotalRowIdx}>0,D${stTotalRowIdx}/C${stTotalRowIdx},0)`, result: totalScreened > 0 ? totalSuspected / totalScreened : 0 },
-    { formula: `SUM(F${stFirstDataRow}:F${stLastDataRow})`, result: totalReferred },
-    { formula: `SUM(G${stFirstDataRow}:G${stLastDataRow})`, result: totalMissingColS },
-    { formula: `SUM(H${stFirstDataRow}:H${stLastDataRow})`, result: totalTbDx },
-    { formula: `SUM(I${stFirstDataRow}:I${stLastDataRow})`, result: totalHiv },
-    { formula: `SUM(J${stFirstDataRow}:J${stLastDataRow})`, result: totalCoinf },
-    { formula: `SUM(K${stFirstDataRow}:K${stLastDataRow})`, result: totalAtt },
-    { formula: `IF(H${stTotalRowIdx}>0,K${stTotalRowIdx}/H${stTotalRowIdx},0)`, result: totalTbDx > 0 ? totalAtt / totalTbDx : 0 },
-    { formula: `SUM(M${stFirstDataRow}:M${stLastDataRow})`, result: totalPending },
-  ];
-  styleTotalRow(stTot, stateHeaders.length);
-  for (const c of [3, 4, 6, 7, 8, 9, 10, 11, 13]) stTot.getCell(c).numFmt = "#,##0";
-  for (const c of [5, 12]) stTot.getCell(c).numFmt = "0.0%";
-  wsState.autoFilter = `A3:${colLetter(stateHeaders.length)}${stLastDataRow}`;
-  autoFitSheetColumns(wsState, stateHeaders.length, 10, 26, { 1: 11, 2: 22 });
-  configureLandscapePrint(wsState);
-
-  // 2. Complete Facility Distribution Sheet (replaces narrow Facility Backlog; reconciles 100%)
+  // 6. Facility Distribution (all facilities including 0-pending screened sites)
   const wsFac = wb.addWorksheet("Facility Distribution", {
     views: [{ state: "frozen", ySplit: 3 }],
   });
-  const allFacsRaw = input.states.flatMap((s) => s.facilities);
-  const includeRemarks = allFacsRaw.some((f) => isMeaningfulRemark(f.topRemarkCategory));
+  const includeRemarks = normFacs.some((f) => isMeaningfulRemark(f.topRemarkCategory));
   const facHeaders = [
     "State",
     "District",
+    "Setting",
     "Facility",
-    "Screened",
-    "Suspected",
+    "TB Screened",
+    "TB Suspected",
     "Suspect %",
-    "Referred",
-    "TB Diagnosed",
+    "TB Referred (Incl. Implied)",
+    "TB Positive",
     "ATT Initiated",
     "Pending Referral",
     "Overdue >=3d",
+    "Missing Date",
     "Pending ATT",
     "Total Pending",
     ...(includeRemarks ? ["Top Remark Category"] : []),
   ];
-  styleBanner(wsFac, facHeaders.length, "SAMADHAAN HHXR — Facility Distribution (Aggregated)", bannerMeta);
+  styleBanner(wsFac, facHeaders.length, "SAMADHAAN HHXR — Facility Distribution (TB Only)", bannerMeta);
   const fHdr = wsFac.getRow(3);
   fHdr.values = facHeaders;
   styleHeaderRow(fHdr, facHeaders.length);
 
-  const allFacs = [...allFacsRaw].sort((a, b) => {
-    const aTot = a.pendingReferral + (a.pendingAtt ?? 0);
-    const bTot = b.pendingReferral + (b.pendingAtt ?? 0);
+  const sortedFacs = [...normFacs].sort((a, b) => {
+    const aTot = a.pendingReferral + a.pendingAtt;
+    const bTot = b.pendingReferral + b.pendingAtt;
     if (bTot !== aTot) return bTot - aTot;
-    return (b.screened ?? 0) - (a.screened ?? 0);
+    return b.screened - a.screened;
   });
 
-  let fScrSum = 0;
-  let fSusSum = 0;
-  let fRefSum = 0;
-  let fTbSum = 0;
-  let fAttSum = 0;
-  let facPendRefSum = 0;
-  let facOverSum = 0;
-  let facPendAttSum = 0;
-  let facTotalPendSum = 0;
+  let fScr = 0;
+  let fSus = 0;
+  let fRef = 0;
+  let fPos = 0;
+  let fAtt = 0;
+  let fPendRef = 0;
+  let fOver = 0;
+  let fMissDate = 0;
+  let fPendAtt = 0;
+  let fTotPend = 0;
 
-  allFacs.forEach((f, i) => {
+  sortedFacs.forEach((f, i) => {
     const rIdx = 4 + i;
-    const scr = f.screened ?? 0;
-    const sus = f.suspected ?? 0;
-    const ref = f.referred ?? 0;
-    const tb = f.diagnosedTb ?? 0;
-    const att = f.attInitiated ?? 0;
-    const pendRef = f.pendingReferral;
-    const pendAtt = f.pendingAtt ?? 0;
-    const totPend = pendRef + pendAtt;
-    fScrSum += scr;
-    fSusSum += sus;
-    fRefSum += ref;
-    fTbSum += tb;
-    fAttSum += att;
-    facPendRefSum += pendRef;
-    facOverSum += f.overdue3d;
-    facPendAttSum += pendAtt;
-    facTotalPendSum += totPend;
+    const totPend = f.pendingReferral + f.pendingAtt;
+    fScr += f.screened;
+    fSus += f.suspected;
+    fRef += f.referred;
+    fPos += f.diagnosedTb;
+    fAtt += f.attInitiated;
+    fPendRef += f.pendingReferral;
+    fOver += f.overdue3d;
+    fMissDate += f.missingDate;
+    fPendAtt += f.pendingAtt;
+    fTotPend += totPend;
 
     const row = wsFac.getRow(rIdx);
     row.values = [
       f.stateCode,
-      titleCaseClean(f.district),
-      titleCaseClean(f.facility),
-      scr,
-      sus,
-      { formula: `IF(D${rIdx}>0,E${rIdx}/D${rIdx},0)`, result: scr > 0 ? sus / scr : 0 },
-      ref,
-      tb,
-      att,
-      pendRef,
+      f.district,
+      f.setting,
+      f.facility,
+      f.screened,
+      f.suspected,
+      { formula: `IF(E${rIdx}>0,F${rIdx}/E${rIdx},0)`, result: f.screened > 0 ? f.suspected / f.screened : 0 },
+      f.referred,
+      f.diagnosedTb,
+      f.attInitiated,
+      f.pendingReferral,
       f.overdue3d,
-      pendAtt,
-      { formula: `J${rIdx}+L${rIdx}`, result: totPend },
+      f.missingDate,
+      f.pendingAtt,
+      { formula: `K${rIdx}+N${rIdx}`, result: totPend },
       ...(includeRemarks ? [isMeaningfulRemark(f.topRemarkCategory) ? f.topRemarkCategory : "—"] : []),
     ];
     styleDataRow(row, facHeaders.length, i % 2 === 1);
-    for (const c of [4, 5, 7, 8, 9, 10, 11, 12, 13]) row.getCell(c).numFmt = "#,##0";
-    row.getCell(6).numFmt = "0.0%";
+    for (const c of [5, 6, 8, 9, 10, 11, 12, 13, 14, 15]) row.getCell(c).numFmt = "#,##0";
+    row.getCell(7).numFmt = "0.0%";
   });
 
-  const facLast = Math.max(4, 3 + allFacs.length);
-  const facTotRowIdx = 4 + allFacs.length;
-  const facTotRow = wsFac.getRow(facTotRowIdx);
-  facTotRow.values = [
+  const facCount = sortedFacs.length;
+  const facLast = Math.max(4, 3 + facCount);
+  const facTotRowIdx = 4 + facCount;
+  const facTot = wsFac.getRow(facTotRowIdx);
+  facTot.values = [
     "TOTAL",
     "",
-    `${allFacs.length} facilities`,
-    allFacs.length > 0 ? { formula: `SUM(D4:D${facLast})`, result: fScrSum } : 0,
-    allFacs.length > 0 ? { formula: `SUM(E4:E${facLast})`, result: fSusSum } : 0,
-    allFacs.length > 0 ? { formula: `IF(D${facTotRowIdx}>0,E${facTotRowIdx}/D${facTotRowIdx},0)`, result: fScrSum > 0 ? fSusSum / fScrSum : 0 } : 0,
-    allFacs.length > 0 ? { formula: `SUM(G4:G${facLast})`, result: fRefSum } : 0,
-    allFacs.length > 0 ? { formula: `SUM(H4:H${facLast})`, result: fTbSum } : 0,
-    allFacs.length > 0 ? { formula: `SUM(I4:I${facLast})`, result: fAttSum } : 0,
-    allFacs.length > 0 ? { formula: `SUM(J4:J${facLast})`, result: facPendRefSum } : 0,
-    allFacs.length > 0 ? { formula: `SUM(K4:K${facLast})`, result: facOverSum } : 0,
-    allFacs.length > 0 ? { formula: `SUM(L4:L${facLast})`, result: facPendAttSum } : 0,
-    allFacs.length > 0 ? { formula: `SUM(M4:M${facLast})`, result: facTotalPendSum } : 0,
+    "",
+    `${facCount} facilities`,
+    facCount > 0 ? { formula: `SUM(E4:E${facLast})`, result: fScr } : 0,
+    facCount > 0 ? { formula: `SUM(F4:F${facLast})`, result: fSus } : 0,
+    facCount > 0 ? { formula: `IF(E${facTotRowIdx}>0,F${facTotRowIdx}/E${facTotRowIdx},0)`, result: fScr > 0 ? fSus / fScr : 0 } : 0,
+    facCount > 0 ? { formula: `SUM(H4:H${facLast})`, result: fRef } : 0,
+    facCount > 0 ? { formula: `SUM(I4:I${facLast})`, result: fPos } : 0,
+    facCount > 0 ? { formula: `SUM(J4:J${facLast})`, result: fAtt } : 0,
+    facCount > 0 ? { formula: `SUM(K4:K${facLast})`, result: fPendRef } : 0,
+    facCount > 0 ? { formula: `SUM(L4:L${facLast})`, result: fOver } : 0,
+    facCount > 0 ? { formula: `SUM(M4:M${facLast})`, result: fMissDate } : 0,
+    facCount > 0 ? { formula: `SUM(N4:N${facLast})`, result: fPendAtt } : 0,
+    facCount > 0 ? { formula: `K${facTotRowIdx}+N${facTotRowIdx}`, result: fTotPend } : 0,
     ...(includeRemarks ? [""] : []),
   ];
-  styleTotalRow(facTotRow, facHeaders.length);
-  for (const c of [4, 5, 7, 8, 9, 10, 11, 12, 13]) facTotRow.getCell(c).numFmt = "#,##0";
-  facTotRow.getCell(6).numFmt = "0.0%";
-  wsFac.autoFilter = `A3:${colLetter(facHeaders.length)}${facLast}`;
-  autoFitSheetColumns(wsFac, facHeaders.length, 10, 36, { 1: 10, 2: 22, 3: 32 });
+  styleTotalRow(facTot, facHeaders.length);
+  for (const c of [5, 6, 8, 9, 10, 11, 12, 13, 14, 15]) facTot.getCell(c).numFmt = "#,##0";
+  facTot.getCell(7).numFmt = "0.0%";
+  wsFac.autoFilter = `A3:${colLetter(facHeaders.length)}${Math.max(3, 3 + facCount)}`;
+  autoFitSheetColumns(wsFac, facHeaders.length, 10, 36, { 1: 10, 2: 22, 3: 11, 4: 32 });
   configureLandscapePrint(wsFac);
 
-  // 3. PC vs SPM Gaps Sheet (human-readable PC Status labels)
+  // 7. PC vs SPM Gaps tab (human-readable labels — zero raw enum strings)
   const wsGap = wb.addWorksheet("PC vs SPM Gaps", {
     views: [{ state: "frozen", ySplit: 3 }],
   });
@@ -579,14 +739,14 @@ function buildHhxrCascadeWorkbook(input: HhxrCascadeExportInput, nowMs: number):
   gHdr.values = gapHeaders;
   styleHeaderRow(gHdr, gapHeaders.length);
 
-  let gapMissSum = 0;
-  let gapStaleSum = 0;
-  let gapRecSum = 0;
-  input.states.forEach((s, i) => {
+  let gapMiss = 0;
+  let gapStale = 0;
+  let gapRec = 0;
+  params.states.forEach((s, i) => {
     const r = s.reconciliation;
-    gapMissSum += r.suspectedMissingInSpmCount;
-    gapStaleSum += r.suspectedStaleInSpmCount;
-    gapRecSum += r.reconciledCount;
+    gapMiss += r.suspectedMissingInSpmCount;
+    gapStale += r.suspectedStaleInSpmCount;
+    gapRec += r.reconciledCount;
     const row = wsGap.getRow(4 + i);
     row.values = [
       s.stateCode,
@@ -600,38 +760,42 @@ function buildHhxrCascadeWorkbook(input: HhxrCascadeExportInput, nowMs: number):
     styleDataRow(row, gapHeaders.length, i % 2 === 1);
     for (const c of [4, 5, 6]) row.getCell(c).numFmt = "#,##0";
   });
-  const gapLast = Math.max(4, 3 + input.states.length);
-  const gapTot = wsGap.getRow(4 + input.states.length);
+  const gapCount = params.states.length;
+  const gapLast = Math.max(4, 3 + gapCount);
+  const gapTot = wsGap.getRow(4 + gapCount);
   gapTot.values = [
     "TOTAL",
     "",
     "",
-    { formula: `SUM(D4:D${gapLast})`, result: gapMissSum },
-    { formula: `SUM(E4:E${gapLast})`, result: gapStaleSum },
-    { formula: `SUM(F4:F${gapLast})`, result: gapRecSum },
+    gapCount > 0 ? { formula: `SUM(D4:D${gapLast})`, result: gapMiss } : 0,
+    gapCount > 0 ? { formula: `SUM(E4:E${gapLast})`, result: gapStale } : 0,
+    gapCount > 0 ? { formula: `SUM(F4:F${gapLast})`, result: gapRec } : 0,
     "",
   ];
   styleTotalRow(gapTot, gapHeaders.length);
   for (const c of [4, 5, 6]) gapTot.getCell(c).numFmt = "#,##0";
-  wsGap.autoFilter = `A3:${colLetter(gapHeaders.length)}${gapLast}`;
-  autoFitSheetColumns(wsGap, gapHeaders.length, 10, 38, { 1: 10, 2: 28, 3: 30 });
+  wsGap.autoFilter = `A3:${colLetter(gapHeaders.length)}${Math.max(3, 3 + gapCount)}`;
+  autoFitSheetColumns(wsGap, gapHeaders.length, 10, 40, { 1: 10, 2: 28, 3: 30 });
   configureLandscapePrint(wsGap);
 
-  // 4. Populate Executive Summary (4 columns, zero mismatch across State Cascade & Facility Distribution)
-  const useFacTotals = allFacs.length > 0;
+  // 8. Populate Executive Summary (live links to Combined & Facility Distribution -> 0 mismatch!)
+  const cs = combMeta.sums;
+  const cRow = combMeta.totRowIdx;
+  const hasFacs = facCount > 0;
   const execRows: Array<[string, ExcelJS.CellValue, string, ExcelJS.CellValue, string]> = [
-    ["Screened", { formula: `'State Cascade'!C${stTotalRowIdx}`, result: totalScreened }, "#,##0", 1, "Total records across scoped states"],
-    ["Suspected", { formula: `'State Cascade'!D${stTotalRowIdx}`, result: totalSuspected }, "#,##0", { formula: `'State Cascade'!E${stTotalRowIdx}`, result: totalScreened > 0 ? totalSuspected / totalScreened : 0 }, "Presumptive / suspected TB pool (% of Screened)"],
-    ["Referred (Incl. Implied)", { formula: `'State Cascade'!F${stTotalRowIdx}`, result: totalReferred }, "#,##0", { formula: `IF(B5>0,B6/B5,0)`, result: totalSuspected > 0 ? totalReferred / totalSuspected : 0 }, "Includes diagnosed/treated rows with blank Col S"],
-    ["Missing Col-S Ref Dates", { formula: `'State Cascade'!G${stTotalRowIdx}`, result: totalMissingColS }, "#,##0", "—", "Diagnosed/treated rows missing referral date"],
-    ["Diagnosed TB+", { formula: `'State Cascade'!H${stTotalRowIdx}`, result: totalTbDx }, "#,##0", { formula: `IF(B5>0,B8/B5,0)`, result: totalSuspected > 0 ? totalTbDx / totalSuspected : 0 }, "Confirmed TB diagnoses (% of Suspected)"],
-    ["HIV+", { formula: `'State Cascade'!I${stTotalRowIdx}`, result: totalHiv }, "#,##0", "—", "HIV reactive / positive"],
-    ["TB-HIV Co-infected", { formula: `'State Cascade'!J${stTotalRowIdx}`, result: totalCoinf }, "#,##0", "—", "Dual TB+ and HIV+"],
-    ["ATT Initiated", { formula: `'State Cascade'!K${stTotalRowIdx}`, result: totalAtt }, "#,##0", { formula: `'State Cascade'!L${stTotalRowIdx}`, result: totalTbDx > 0 ? totalAtt / totalTbDx : 0 }, "TB treatment initiated (% of TB Diagnosed)"],
-    ["Pending Referral", useFacTotals ? { formula: `'Facility Distribution'!J${facTotRowIdx}`, result: facPendRefSum } : { formula: `'State Cascade'!M${stTotalRowIdx}`, result: totalPending }, "#,##0", { formula: `IF(B5>0,B12/B5,0)`, result: totalSuspected > 0 ? (useFacTotals ? facPendRefSum : totalPending) / totalSuspected : 0 }, "Suspected cases awaiting referral"],
-    ["Pending ATT / Post-Referral", useFacTotals ? { formula: `'Facility Distribution'!L${facTotRowIdx}`, result: facPendAttSum } : 0, "#,##0", { formula: `IF(B14>0,B13/B14,0)`, result: (useFacTotals ? facTotalPendSum : totalPending) > 0 && useFacTotals ? facPendAttSum / facTotalPendSum : 0 }, "Awaiting test result, ATT, or ART initiation"],
-    ["Total Pending Follow-Up", { formula: `'State Cascade'!M${stTotalRowIdx}`, result: totalPending }, "#,##0", { formula: `IF(B5>0,B14/B5,0)`, result: totalSuspected > 0 ? totalPending / totalSuspected : 0 }, "Reconciles Pending Referral + Pending ATT (0 mismatch)"],
-    ["Overdue >=3d (Referral)", useFacTotals ? { formula: `'Facility Distribution'!K${facTotRowIdx}`, result: facOverSum } : 0, "#,##0", "—", "Confirmed overdue referral >= 3 days by date"],
+    ["TB Screened", { formula: `'Combined'!C${cRow}`, result: cs.screened }, "#,##0", 1, "Total TB screening records in live P&OCS_HHXR_P2"],
+    ["TB Suspected", { formula: `'Combined'!D${cRow}`, result: cs.suspected }, "#,##0", { formula: `'Combined'!E${cRow}`, result: cs.screened > 0 ? cs.suspected / cs.screened : 0 }, "Presumptive TB pool (% of TB Screened)"],
+    ["Suspect Rate %", { formula: `'Combined'!E${cRow}`, result: cs.screened > 0 ? cs.suspected / cs.screened : 0 }, "0.0%", "—", "TB Suspected / TB Screened"],
+    ["TB Referred (Incl. Implied)", { formula: `'Combined'!F${cRow}`, result: cs.referred }, "#,##0", { formula: `IF(B5>0,B7/B5,0)`, result: cs.suspected > 0 ? cs.referred / cs.suspected : 0 }, "Includes diagnosed/treated rows with blank Col S"],
+    ["Missing Col-S Ref Dates", { formula: `'Combined'!G${cRow}`, result: cs.missingColSDates }, "#,##0", "—", "Diagnosed/treated rows missing referral date"],
+    ["TB Positive (Diagnosed)", { formula: `'Combined'!H${cRow}`, result: cs.diagnosedTb }, "#,##0", { formula: `IF(B5>0,B9/B5,0)`, result: cs.suspected > 0 ? cs.diagnosedTb / cs.suspected : 0 }, "Confirmed TB positive (% of TB Suspected)"],
+    ["ATT Initiated", { formula: `'Combined'!I${cRow}`, result: cs.attInitiated }, "#,##0", { formula: `'Combined'!J${cRow}`, result: cs.diagnosedTb > 0 ? cs.attInitiated / cs.diagnosedTb : 0 }, "TB treatment initiated (% of TB Positive)"],
+    ["ATT Rate %", { formula: `'Combined'!J${cRow}`, result: cs.diagnosedTb > 0 ? cs.attInitiated / cs.diagnosedTb : 0 }, "0.0%", "—", "ATT Initiated / TB Positive"],
+    ["Pending Referral", { formula: `'Combined'!K${cRow}`, result: cs.pendingReferral }, "#,##0", { formula: `IF(B16>0,B12/B16,0)`, result: cs.pendingReferral + cs.pendingAtt > 0 ? cs.pendingReferral / (cs.pendingReferral + cs.pendingAtt) : 0 }, "Suspected TB cases awaiting referral"],
+    ["Overdue >=3d", hasFacs ? { formula: `'Facility Distribution'!L${facTotRowIdx}`, result: fOver } : 0, "#,##0", "—", "Confirmed overdue referral >= 3 days by date"],
+    ["Missing Dates", hasFacs ? { formula: `'Facility Distribution'!M${facTotRowIdx}`, result: fMissDate } : 0, "#,##0", "—", "Pending referral rows lacking parseable date"],
+    ["Pending ATT", { formula: `'Combined'!L${cRow}`, result: cs.pendingAtt }, "#,##0", { formula: `IF(B16>0,B15/B16,0)`, result: cs.pendingReferral + cs.pendingAtt > 0 ? cs.pendingAtt / (cs.pendingReferral + cs.pendingAtt) : 0 }, "Awaiting test result or ATT initiation"],
+    ["Total Pending Follow-Up", { formula: `B12+B15`, result: cs.pendingReferral + cs.pendingAtt }, "#,##0", { formula: `IF(B5>0,B16/B5,0)`, result: cs.suspected > 0 ? (cs.pendingReferral + cs.pendingAtt) / cs.suspected : 0 }, "Matches Combined & Facility Distribution (0 mismatch)"],
   ];
 
   execRows.forEach(([label, val, numFmt, pctVal, note], i) => {
@@ -647,273 +811,70 @@ function buildHhxrCascadeWorkbook(input: HhxrCascadeExportInput, nowMs: number):
       r.getCell(3).alignment = { horizontal: "center", vertical: "middle" };
     }
   });
+
+  // Setting Breakdown mini-table (live cross-tab formulas from Prison / OCS / JH_CCI / DRC)
+  const sbStart = 19;
+  const sbTitle = wsExec.getRow(sbStart - 1);
+  sbTitle.values = ["Setting Breakdown (TB Only)", "TB Screened", "Total Pending", "Share of Screened / Source Tab"];
+  styleHeaderRow(sbTitle, 4);
+  sbTitle.height = 24;
+
+  FACILITY_SETTINGS.forEach((setting, idx) => {
+    const sm = settingMeta[setting];
+    const row = wsExec.getRow(sbStart + idx);
+    const sTotPend = sm.sums.pendingReferral + sm.sums.pendingAtt;
+    row.values = [
+      setting,
+      { formula: `'${setting}'!C${sm.totRowIdx}`, result: sm.sums.screened },
+      { formula: `'${setting}'!M${sm.totRowIdx}`, result: sTotPend },
+      { formula: `IF(B4>0,B${sbStart + idx}/B4,0)`, result: cs.screened > 0 ? sm.sums.screened / cs.screened : 0 },
+    ];
+    styleDataRow(row, 4, idx % 2 === 1);
+    row.getCell(1).font = { bold: true, size: 10, color: { argb: "FF0F172A" } };
+    row.getCell(2).numFmt = "#,##0";
+    row.getCell(3).numFmt = "#,##0";
+    row.getCell(4).numFmt = "0.0%";
+  });
+
+  const sbTot = wsExec.getRow(sbStart + FACILITY_SETTINGS.length);
+  sbTot.values = [
+    "TOTAL",
+    { formula: `SUM(B${sbStart}:B${sbStart + 3})`, result: cs.screened },
+    { formula: `SUM(C${sbStart}:C${sbStart + 3})`, result: cs.pendingReferral + cs.pendingAtt },
+    { formula: `SUM(D${sbStart}:D${sbStart + 3})`, result: cs.screened > 0 ? 1 : 0 },
+  ];
+  styleTotalRow(sbTot, 4);
+  sbTot.getCell(2).numFmt = "#,##0";
+  sbTot.getCell(3).numFmt = "#,##0";
+  sbTot.getCell(4).numFmt = "0.0%";
+
   autoFitSheetColumns(wsExec, 4, 14, 48, { 1: 30, 2: 16, 3: 14, 4: 48 });
   configureLandscapePrint(wsExec);
 
   return wb;
 }
 
-function buildPocsCompilationWorkbook(input: PocsCompilationExportInput, nowMs: number): ExcelJS.Workbook {
-  const wb = new ExcelJS.Workbook();
-  wb.creator = "SAMADHAAN HHXR";
-  wb.created = new Date(nowMs);
-  const stamp = formatIstStamp(nowMs);
-  const notice =
-    input.sourceNotice ||
-    "Template scaffold — bind POCS_COMPILATION_SHEET_ID to populate live multi-setting P&OCS figures.";
-  const bannerMeta = `Scope: ${input.scopeStates.join(", ")} | Generated: ${stamp} | ${notice}`;
-  const headers = ["State", "District", ...POCS_18_INDICATORS];
-
-  const settingTabs = ["Prison", "OCS", "JH_CCI", "DRC"] as const;
-  const allDistricts = new Map<string, { stateCode: string; district: string }>();
-
-  for (const setting of settingTabs) {
-    const rows = input.bySetting?.[setting] ?? [];
-    for (const r of rows) {
-      const dist = titleCaseClean(r.district);
-      const key = `${r.stateCode.toUpperCase()}|${dist}`;
-      if (!allDistricts.has(key)) allDistricts.set(key, { stateCode: r.stateCode.toUpperCase(), district: dist });
-    }
-  }
-
-  const wsCombined = wb.addWorksheet("Combined", {
-    views: [{ state: "frozen", xSplit: 2, ySplit: 3 }],
-  });
-  styleBanner(wsCombined, headers.length, input.title || "P&OCS 5-Tab Compilation — Combined", bannerMeta);
-  const cHdr = wsCombined.getRow(3);
-  cHdr.values = headers;
-  styleHeaderRow(cHdr, headers.length);
-
-  for (const setting of settingTabs) {
-    const ws = wb.addWorksheet(setting, {
-      views: [{ state: "frozen", xSplit: 2, ySplit: 3 }],
-    });
-    styleBanner(ws, headers.length, `P&OCS Compilation — ${setting}`, bannerMeta);
-    const hdr = ws.getRow(3);
-    hdr.values = headers;
-    styleHeaderRow(hdr, headers.length);
-
-    const rows = input.bySetting?.[setting] ?? [];
-    const sums = new Array<number>(POCS_18_INDICATORS.length).fill(0);
-    rows.forEach((r, i) => {
-      const dist = titleCaseClean(r.district);
-      const vals = POCS_18_INDICATORS.map((_, idx) => {
-        const n = Number(r.indicators[idx] ?? 0);
-        sums[idx] += n;
-        return n;
-      });
-      const row = ws.getRow(4 + i);
-      row.values = [r.stateCode.toUpperCase(), dist, ...vals];
-      styleDataRow(row, headers.length, i % 2 === 1);
-      for (let c = 3; c <= headers.length; c++) row.getCell(c).numFmt = "#,##0";
-    });
-
-    const lastData = Math.max(4, 3 + rows.length);
-    const totRow = ws.getRow(4 + rows.length);
-    totRow.values = [
-      "TOTAL",
-      setting,
-      ...POCS_18_INDICATORS.map((_, idx) =>
-        rows.length > 0
-          ? { formula: `SUM(${colLetter(3 + idx)}4:${colLetter(3 + idx)}${lastData})`, result: sums[idx] }
-          : 0
-      ),
-    ];
-    styleTotalRow(totRow, headers.length);
-    for (let c = 3; c <= headers.length; c++) totRow.getCell(c).numFmt = "#,##0";
-    ws.autoFilter = `A3:${colLetter(headers.length)}${lastData}`;
-    autoFitSheetColumns(ws, headers.length, 10, 24, { 1: 10, 2: 22 });
-    configureLandscapePrint(ws);
-  }
-
-  // Populate Combined tab with live cross-tab SUM formulas across the 4 setting sheets
-  settingTabs.forEach((setting, i) => {
-    const settingRows = input.bySetting?.[setting] ?? [];
-    const targetTotRow = 4 + settingRows.length;
-    const row = wsCombined.getRow(4 + i);
-    row.values = [
-      "ALL",
-      setting,
-      ...POCS_18_INDICATORS.map((_, idx) => {
-        const col = colLetter(3 + idx);
-        const result = settingRows.reduce((acc, r) => acc + Number(r.indicators[idx] ?? 0), 0);
-        return { formula: `'${setting}'!${col}${targetTotRow}`, result };
-      }),
-    ];
-    styleDataRow(row, headers.length, i % 2 === 1);
-    for (let c = 3; c <= headers.length; c++) row.getCell(c).numFmt = "#,##0";
-  });
-
-  const combTot = wsCombined.getRow(8);
-  combTot.values = [
-    "TOTAL",
-    "All Settings",
-    ...POCS_18_INDICATORS.map((_, idx) => {
-      const col = colLetter(3 + idx);
-      const result = settingTabs.reduce(
-        (acc, setting) =>
-          acc + (input.bySetting?.[setting] ?? []).reduce((s, r) => s + Number(r.indicators[idx] ?? 0), 0),
-        0
-      );
-      return { formula: `SUM(${col}4:${col}7)`, result };
-    }),
-  ];
-  styleTotalRow(combTot, headers.length);
-  for (let c = 3; c <= headers.length; c++) combTot.getCell(c).numFmt = "#,##0";
-  wsCombined.autoFilter = `A3:${colLetter(headers.length)}7`;
-  autoFitSheetColumns(wsCombined, headers.length, 10, 24, { 1: 10, 2: 22 });
-  configureLandscapePrint(wsCombined);
-
-  return wb;
-}
-
-export type PocsSettingName = "Prison" | "OCS" | "JH_CCI" | "DRC";
-export type PocsBySettingMap = Partial<Record<PocsSettingName, PocsCompilationRow[]>>;
-
-export function hasRealPocsData(bySetting?: PocsBySettingMap | null): boolean {
-  if (!bySetting) return false;
-  return (["Prison", "OCS", "JH_CCI", "DRC"] as const).some(
-    (setting) => Array.isArray(bySetting[setting]) && bySetting[setting]!.length > 0
-  );
-}
-
-function matchSettingTab(title: string): PocsSettingName | null {
-  const norm = title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-  if (/\bprison|jail\b/.test(norm)) return "Prison";
-  if (/\bocs\b|out\s*of\s*camp|other\s*closed/.test(norm)) return "OCS";
-  if (/\bjh\b|\bcci\b|juvenile|observation\s*home/.test(norm)) return "JH_CCI";
-  if (/\bdrc\b|de[\s-]*addiction|drug\s*rehab/.test(norm)) return "DRC";
-  return null;
-}
-
-const STATE_NAME_TO_CODE: Record<string, string> = {
-  goa: "GA",
-  ga: "GA",
-  gujarat: "GJ",
-  gj: "GJ",
-  "jammu and kashmir": "JK",
-  "jammu & kashmir": "JK",
-  "j&k": "JK",
-  jk: "JK",
-  "madhya pradesh": "MP",
-  mp: "MP",
-  maharashtra: "MH",
-  mh: "MH",
-  manipur: "MN",
-  mn: "MN",
-  mizoram: "MZ",
-  mz: "MZ",
-  uttarakhand: "UK",
-  uk: "UK",
-};
-
 /**
- * Fetches live multi-setting P&OCS compilation rows from `POCS_COMPILATION_SHEET_ID`
- * using read-only Google Sheets REST v4 API (`spreadsheets.readonly` scope).
- * Normalizes district names (e.g. `Gir-Somnath` -> `Gir Somnath`) and ignores empty/total rows.
- */
-export async function fetchPocsCompilationDataFromSheet(
-  sheetId: string,
-  scopeStates: readonly string[],
-  opts?: {
-    fetchFn?: typeof fetch;
-    getAccessToken?: () => Promise<string>;
-    timeoutMs?: number;
-  }
-): Promise<{ ok: true; bySetting: PocsBySettingMap; totalRows: number } | { ok: false; code: "POCS_SHEET_UNCONFIGURED_OR_EMPTY" | "POCS_SHEET_ACCESS_ERROR"; status?: number }> {
-  const cleanId = String(sheetId || "").trim();
-  if (!cleanId) {
-    return { ok: false, code: "POCS_SHEET_UNCONFIGURED_OR_EMPTY" };
-  }
-  const fetchFn = opts?.fetchFn ?? fetch;
-  const timeoutMs = opts?.timeoutMs ?? 12_000;
-  const getToken =
-    opts?.getAccessToken ??
-    (() => getSharedDriveAccessToken(["https://www.googleapis.com/auth/spreadsheets.readonly"]));
-
-  try {
-    const token = await getToken();
-    const metaRes = await fetchFn(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(cleanId)}?fields=sheets(properties(title))`,
-      {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(timeoutMs),
-        cache: "no-store",
-      }
-    );
-    if (!metaRes.ok) {
-      return { ok: false, code: "POCS_SHEET_ACCESS_ERROR", status: metaRes.status };
-    }
-    const metaJson = (await metaRes.json()) as {
-      sheets?: Array<{ properties?: { title?: string } }>;
-    };
-    const allowedSet = new Set(scopeStates.map((s) => s.toUpperCase()));
-    const bySetting: PocsBySettingMap = {};
-    let totalRows = 0;
-
-    for (const sh of metaJson.sheets || []) {
-      const tabTitle = String(sh.properties?.title || "").trim();
-      if (!tabTitle) continue;
-      const setting = matchSettingTab(tabTitle);
-      if (!setting) continue;
-
-      const range = `'${tabTitle.replace(/'/g, "''")}'!A1:Z500`;
-      const valRes = await fetchFn(
-        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(cleanId)}/values/${encodeURIComponent(range)}?valueRenderOption=UNFORMATTED_VALUE`,
-        {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: AbortSignal.timeout(timeoutMs),
-          cache: "no-store",
-        }
-      );
-      if (!valRes.ok) continue;
-      const valJson = (await valRes.json()) as { values?: unknown[][] };
-      const rows = valJson.values || [];
-
-      for (const r of rows) {
-        if (!Array.isArray(r) || r.length < 3) continue;
-        const rawState = String(r[0] ?? "").trim();
-        const rawStateLower = rawState.toLowerCase();
-        if (!rawState || /^(state|total|grand\s+total|summary|sr\.?\s*no)/i.test(rawStateLower)) {
-          continue;
-        }
-        const mappedCode = STATE_NAME_TO_CODE[rawStateLower] || rawState.toUpperCase().slice(0, 2);
-        if (!allowedSet.has(mappedCode)) continue;
-
-        const district = titleCaseClean(String(r[1] ?? ""));
-        if (/^total$/i.test(district)) continue;
-
-        const indicators = POCS_18_INDICATORS.map((_, idx) => {
-          const n = Number(String(r[2 + idx] ?? "0").replace(/,/g, ""));
-          return Number.isFinite(n) && n >= 0 ? n : 0;
-        });
-        if (!bySetting[setting]) bySetting[setting] = [];
-        bySetting[setting]!.push({ stateCode: mappedCode, district, indicators });
-        totalRows += 1;
-      }
-    }
-
-    if (totalRows === 0) {
-      return { ok: false, code: "POCS_SHEET_UNCONFIGURED_OR_EMPTY" };
-    }
-    return { ok: true, bySetting, totalRows };
-  } catch {
-    return { ok: false, code: "POCS_SHEET_ACCESS_ERROR" };
-  }
-}
-
-/**
- * Compiles a formula-driven, print-ready, zero-PII `.xlsx` workbook purely in memory.
+ * Compiles the strictly TB-only, formula-driven, print-ready, zero-PII `.xlsx` workbook
+ * purely in memory from live `P&OCS_HHXR_P2` data.
  */
 export async function compileExcelReport(
   input: ExcelCompileInput
 ): Promise<ExcelCompileResult> {
   const start = Date.now();
   const nowMs = input.nowMs ?? Date.now();
-  const wb =
-    input.reportType === "pocs_compilation"
-      ? buildPocsCompilationWorkbook(input, nowMs)
-      : buildHhxrCascadeWorkbook(input, nowMs);
+  const states: StateExportBundle[] =
+    input.reportType === "hhxr_cascade" ? input.states : input.states || [];
+
+  const wb = buildTbOnlyMultiSettingWorkbook({
+    scopeStates: input.scopeStates,
+    states,
+    dateFrom: input.dateFrom,
+    dateTo: input.dateTo,
+    title: input.title,
+    settingFilter: input.settingFilter,
+    nowMs,
+  });
 
   // Mandatory Pre-Export Zero-PII Gate
   assertZeroPiiExport(wb);
@@ -922,8 +883,11 @@ export async function compileExcelReport(
   const buffer = Buffer.from(raw as ArrayBuffer);
   const scopeSlug =
     input.scopeStates.length === 8 ? "National" : input.scopeStates.join("_");
+  const settingSlug =
+    input.settingFilter && input.settingFilter !== "ALL" ? `_${input.settingFilter}` : "";
   const datePart = new Date(nowMs + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
-  const filename = safeFileSlug(`SAMADHAAN_${input.reportType}_${scopeSlug}_${datePart}`) + ".xlsx";
+  const filename =
+    safeFileSlug(`SAMADHAAN_TB_${scopeSlug}${settingSlug}_${datePart}`) + ".xlsx";
   const durationMs = Math.max(0, Date.now() - start);
   const sheets = wb.worksheets.map((ws) => ws.name);
 
@@ -932,6 +896,7 @@ export async function compileExcelReport(
       event: "hhxr_excel_export",
       timestamp: new Date(nowMs).toISOString(),
       reportType: input.reportType,
+      settingFilter: input.settingFilter || "ALL",
       statesCount: input.scopeStates.length,
       dateRange: `${input.dateFrom || "all"}..${input.dateTo || "latest"}`,
       bytes: buffer.byteLength,

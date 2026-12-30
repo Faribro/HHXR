@@ -3,9 +3,12 @@ import test from "node:test";
 import ExcelJS from "exceljs";
 import {
   compileExcelReport,
-  fetchPocsCompilationDataFromSheet,
   type StateExportBundle,
 } from "../lib/exports/excelCompiler.ts";
+import {
+  classifyFacilitySetting,
+  normalizeSettingDisplayName,
+} from "../lib/exports/settingClassifier.ts";
 import { computeCascadeMetrics } from "../lib/metrics/cascadeMetrics.ts";
 import { MemoryStagedEmailStore } from "../lib/whatsapp/emailStager.ts";
 import { verifyGroundedResponse } from "../lib/whatsapp/groundingGuard.ts";
@@ -259,22 +262,26 @@ test("Pass 62.3: Identity queries & self-introductions succeed warmly & system p
   assert.ok(sysPrompt.includes("Role: PM"));
 });
 
-test("Pass 62.4: Unconfigured POCS sheet refuses all-zero file; configured sheet hydrates real rows & SUM formulas; facility_distribution adds 5th tab", async () => {
+test("Pass 62.4: Setting classifier & dirty name normalizer + live TB-only multi-setting workbook (zero POCS_COMPILATION_SHEET_ID dependency)", async () => {
+  assert.equal(classifyFacilitySetting("Central Jail Bhopal"), "Prison");
+  assert.equal(classifyFacilitySetting("Juviline Observation Home"), "JH_CCI");
+  assert.equal(classifyFacilitySetting("Ddrc Ddac Pvt Dac"), "DRC");
+  assert.equal(classifyFacilitySetting("Relief Camp Churachandpur"), "OCS");
+
+  assert.equal(normalizeSettingDisplayName("Gir-Somnath"), "Gir Somnath");
+  assert.equal(normalizeSettingDisplayName("Juviline Home"), "Juvenile Home");
+  assert.equal(normalizeSettingDisplayName("Ddrc Ddac Pvt Dac"), "DDRC / DDAC");
+  assert.equal(normalizeSettingDisplayName("Juvenile Homes & Cci"), "Juvenile Homes & CCI");
+
   const store = new MemoryWhatsAppStore();
   let sentCount = 0;
 
-  // Unconfigured / empty P&OCS sheet -> honest refusal, ZERO document sent
-  const rEmpty = await executeRegisteredTool(
+  const rPocs = await executeRegisteredTool(
     "generate_excel_report",
     {
       user: pmUser,
       store,
-      data: makeDataProvider({
-        getPocsCompilationData: async () => ({
-          ok: false,
-          code: "POCS_SHEET_UNCONFIGURED_OR_EMPTY",
-        }),
-      }),
+      data: makeDataProvider(),
       writeMode: "dry-run",
       sendDocumentToUser: async () => {
         sentCount += 1;
@@ -282,71 +289,17 @@ test("Pass 62.4: Unconfigured POCS sheet refuses all-zero file; configured sheet
       },
       nowMs: () => NOW_MS,
     },
-    { reportType: "pocs_compilation", delivery: "chat" }
+    { reportType: "pocs_compilation", stateCode: "MP", delivery: "chat" }
   );
-  assert.equal(rEmpty.ok, false);
-  assert.equal(rEmpty.errorCode, "POCS_SHEET_UNCONFIGURED_OR_EMPTY");
-  assert.equal(sentCount, 0);
-  assert.equal(rEmpty.skipLlmFollowup, true);
-  assert.ok(rEmpty.message.kind === "text" && /didn't send a blank file/i.test(rEmpty.message.body));
-
-  // Configured P&OCS sheet hydration via Sheets v4 API mock
-  const fetched = await fetchPocsCompilationDataFromSheet("mock_sheet_id", ["GJ", "MH"], {
-    getAccessToken: async () => "fake-token",
-    fetchFn: async (url) => {
-      const u = String(url);
-      if (u.includes("fields=sheets")) {
-        return new Response(
-          JSON.stringify({ sheets: [{ properties: { title: "Prison" } }, { properties: { title: "OCS" } }] }),
-          { status: 200 }
-        );
-      }
-      if (u.includes("Prison")) {
-        return new Response(
-          JSON.stringify({
-            values: [
-              ["State", "District", "IPC Reached", "STI Screened"],
-              ["Gujarat", "Gir-Somnath", 120, 45],
-              ["TOTAL", "", 120, 45],
-            ],
-          }),
-          { status: 200 }
-        );
-      }
-      return new Response(JSON.stringify({ values: [] }), { status: 200 });
-    },
-  });
-  assert.equal(fetched.ok, true);
-  if (fetched.ok) {
-    assert.equal(fetched.bySetting.Prison?.[0]?.district, "Gir Somnath");
-    const compiled = await compileExcelReport({
-      reportType: "pocs_compilation",
-      scopeStates: ["GJ"],
-      bySetting: fetched.bySetting,
-      nowMs: NOW_MS,
-    });
-    const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(new Uint8Array(compiled.buffer).buffer);
-    const prison = wb.getWorksheet("Prison")!;
-    const totCell = prison.getCell("C5").value as { formula?: string; result?: number };
-    assert.equal(totCell.formula, "SUM(C4:C4)");
-    assert.equal(totCell.result, 120);
-  }
-
-  // facility_distribution produces clean 4-tab layout with full Facility Distribution tab (zero duplicate tab)
-  const distWb = await compileExcelReport({
-    reportType: "hhxr_cascade",
-    scopeStates: ["MP"],
-    view: "facility_distribution",
-    states: [makeBundle("MP", "Madhya Pradesh", 500, 30)],
-    nowMs: NOW_MS,
-  });
-  assert.deepEqual(distWb.sheets, [
-    "Executive Summary",
-    "State Cascade",
-    "Facility Distribution",
-    "PC vs SPM Gaps",
-  ]);
+  assert.equal(rPocs.ok, true);
+  assert.equal(rPocs.skipLlmFollowup, true);
+  assert.equal(sentCount, 1);
+  assert.ok(
+    rPocs.message.kind === "text" &&
+      /TB-only/i.test(rPocs.message.body) &&
+      /STI, HIV, Syphilis, IPC & OST/i.test(rPocs.message.body),
+    `Expected honest TB-only note, got: ${rPocs.message.kind === "text" ? rPocs.message.body : ""}`
+  );
 });
 
 test("Pass 62.5: No raw MAILER_NOT_CONFIGURED copy + Send in Chat button + no duplicate post-doc LLM bubble + date-filter footnote", async () => {
