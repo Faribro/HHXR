@@ -1,13 +1,21 @@
 import crypto from "node:crypto";
 import { getSharedDriveAccessToken } from "../googleDriveAuth.ts";
 import type { ExcelReportType } from "../exports/excelCompiler.ts";
+import type { DeckExportFormat } from "../exports/googleSlidesHydrator.ts";
+import type { DeckType } from "../exports/pptxBuilder.ts";
+
+export type StagedArtifactKind = "excel" | "deck";
 
 export interface StagedEmailRecord {
   token: string;
   waIdHash: string;
   actorEmail: string;
   role: "PM" | "SPM" | "ME";
+  artifactKind?: StagedArtifactKind;
   reportType: ExcelReportType;
+  deckType?: DeckType;
+  format?: DeckExportFormat;
+  periodLabel?: string;
   scopeStates: string[];
   dateFrom?: string;
   dateTo?: string;

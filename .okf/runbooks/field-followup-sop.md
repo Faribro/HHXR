@@ -33,4 +33,10 @@ keywords: sop, runbook, field followup, commands, start, menu, reset, new chat, 
 - `PM` can export National or any of the 8 active states; `SPM`/`ME` are locked to their assigned states (`403` otherwise).
 - Emailing an `.xlsx` ALWAYS requires tapping a 2-button `Confirm & Send` / `Cancel` approval card (15-min TTL, atomic duplicate guard).
 
+## On-Demand Executive Deck Exports (PPTX / PDF)
+- Ask directly in WhatsApp (e.g., *"Make the monthly HH X-Ray PPT"*, *"Create an MP review deck and send it here"*).
+- Hydrates the configured Master Google Slides template (`HHXR_SLIDES_TEMPLATE_ID`) automatically when bound, or builds a 6-slide widescreen `pptxgenjs` executive deck in memory with native bar charts and live tables.
+- Every deck passes `assertZeroPiiDeck` (zero inmate names, Aadhaar numbers, or phones) and uses exact deterministic numbers matching Pass 59 Excel exports.
+- Emailing a `.pptx`/`.pdf` deck requires tapping the 2-button `Confirm & Send` / `Cancel` HITL card guarded by atomic `wa_email_ledger`.
+
 Related: [Overdue Thresholds & Backlogs](../metrics/overdue-and-backlogs.md) | [RBAC & Write Safety Policy](../policies/rbac-and-write-safety.md)

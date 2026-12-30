@@ -606,7 +606,9 @@ export class VertexGeminiAgentAdapter {
 
           // Deterministic Before -> After / Confirm & Send card handoff for staged writes & staged emails
           if (
-            (toolName === "stage_followup_update" || toolName === "generate_excel_report") &&
+            (toolName === "stage_followup_update" ||
+              toolName === "generate_excel_report" ||
+              toolName === "generate_presentation_deck") &&
             toolRes.ok &&
             toolRes.message.kind === "buttons"
           ) {

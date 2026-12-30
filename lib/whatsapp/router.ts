@@ -2,6 +2,7 @@ import {
   sendTransactionalEmail,
   type TransactionalMailerDeps,
 } from "../email/transactionalMailer.ts";
+import { generateExecutiveDeck } from "../exports/deckGenerator.ts";
 import {
   compileExcelReport,
   type StateExportBundle,
@@ -428,14 +429,26 @@ export async function handleInboundWhatsAppEvent(
       }
       try {
         const bundles: StateExportBundle[] = [];
-        if (staged.reportType === "hhxr_cascade" && deps.data.getStateExportBundle) {
+        const needsBundles =
+          staged.artifactKind === "deck" || staged.reportType === "hhxr_cascade";
+        if (needsBundles && deps.data.getStateExportBundle) {
           for (const sc of staged.scopeStates) {
             const b = await deps.data.getStateExportBundle(sc, staged.dateFrom, staged.dateTo);
             if (b) bundles.push(b);
           }
         }
-        const compiled =
-          staged.reportType === "pocs_compilation"
+        const artifact =
+          staged.artifactKind === "deck"
+            ? await generateExecutiveDeck({
+                deckType: staged.deckType || "hhxr_executive",
+                scopeStates: staged.scopeStates,
+                states: bundles,
+                format: staged.format || "pptx",
+                periodLabel: staged.periodLabel,
+                delivery: "email",
+                nowMs: now,
+              })
+            : staged.reportType === "pocs_compilation"
             ? await compileExcelReport({
                 reportType: "pocs_compilation",
                 scopeStates: staged.scopeStates,
@@ -459,14 +472,14 @@ export async function handleInboundWhatsAppEvent(
             toEmail: staged.toEmail,
             cc: staged.ccEmails.length > 0 ? staged.ccEmails : undefined,
             subject: staged.subject,
-            text: `Attached is the zero-PII ${staged.filename} report compiled from live SAMADHAAN HHXR data.`,
-            html: `<p>Attached is the zero-PII <strong>${staged.filename}</strong> report compiled from live SAMADHAAN HHXR data.</p>`,
+            text: `Attached is the zero-PII ${artifact.filename} report compiled from live SAMADHAAN HHXR data.`,
+            html: `<p>Attached is the zero-PII <strong>${artifact.filename}</strong> report compiled from live SAMADHAAN HHXR data.</p>`,
             category: "digest",
             attachments: [
               {
-                filename: compiled.filename,
-                contentBase64: compiled.buffer.toString("base64"),
-                mimeType: compiled.mimeType,
+                filename: artifact.filename,
+                contentBase64: artifact.buffer.toString("base64"),
+                mimeType: artifact.mimeType,
               },
             ],
           },
@@ -478,7 +491,7 @@ export async function handleInboundWhatsAppEvent(
             status: 200,
             reply: {
               kind: "text",
-              body: `Email provider isn't configured yet (${sendRes.reasonCode || "unavailable"}). Say "send me the excel in chat" and I can drop ${compiled.filename} straight here instead.`,
+              body: `Email provider isn't configured yet (${sendRes.reasonCode || "unavailable"}). Say "send it in chat" and I can drop ${artifact.filename} straight here instead.`,
             },
           };
         }
@@ -488,7 +501,7 @@ export async function handleInboundWhatsAppEvent(
           status: 200,
           reply: {
             kind: "text",
-            body: `Sent ${compiled.filename} to ${staged.toEmail}${staged.ccEmails.length > 0 ? ` (CC: ${staged.ccEmails.join(", ")})` : ""}.`,
+            body: `Sent ${artifact.filename} to ${staged.toEmail}${staged.ccEmails.length > 0 ? ` (CC: ${staged.ccEmails.join(", ")})` : ""}.`,
           },
         };
       } catch (err) {
