@@ -1,9 +1,11 @@
 import ExcelJS from "exceljs";
+import { getSharedDriveAccessToken } from "../googleDriveAuth.ts";
 import type { CanonicalCascadeMetrics } from "../metrics/cascadeMetrics.ts";
 import { normalizeGeoToken } from "../whatsapp/reconciliationEngine.ts";
 import type { StateReconciliationSummary } from "../whatsapp/reconciliationEngine.ts";
 
 export type ExcelReportType = "hhxr_cascade" | "pocs_compilation";
+export type ExcelExportView = "standard" | "facility_distribution";
 
 export interface FacilityBacklogExportRow {
   stateCode: string;
@@ -30,6 +32,8 @@ export interface HhxrCascadeExportInput {
   dateTo?: string;
   title?: string;
   delivery?: "chat" | "email";
+  view?: ExcelExportView;
+  includeFacilityDistribution?: boolean;
   states: StateExportBundle[];
   nowMs?: number;
 }
@@ -466,6 +470,69 @@ function buildHhxrCascadeWorkbook(input: HhxrCascadeExportInput, nowMs: number):
   for (const c of [4, 5, 6]) gapTot.getCell(c).numFmt = "#,##0";
   autoFitColumns(wsGap);
 
+  // 3b. Optional full State x District x Facility Distribution tab
+  if (input.view === "facility_distribution" || input.includeFacilityDistribution === true) {
+    const wsDist = wb.addWorksheet("Facility Distribution", {
+      views: [{ state: "frozen", ySplit: 3 }],
+    });
+    const distHeaders = [
+      "State",
+      "District",
+      "Facility",
+      "Pending Follow-Up",
+      "Overdue >=3d",
+      "Missing Date",
+      "Top Remark Category",
+    ];
+    styleBanner(wsDist, distHeaders.length, "SAMADHAAN HHXR — Facility Distribution (State × District × Facility)", bannerMeta);
+    const dHdr = wsDist.getRow(3);
+    dHdr.values = distHeaders;
+    styleHeaderRow(dHdr, distHeaders.length);
+
+    const distRows = input.states
+      .flatMap((s) => s.facilities)
+      .sort((a, b) =>
+        a.stateCode.localeCompare(b.stateCode) ||
+        titleCaseClean(a.district).localeCompare(titleCaseClean(b.district)) ||
+        titleCaseClean(a.facility).localeCompare(titleCaseClean(b.facility))
+      );
+
+    let dPend = 0;
+    let dOver = 0;
+    let dMiss = 0;
+    distRows.forEach((f, i) => {
+      dPend += f.pendingReferral;
+      dOver += f.overdue3d;
+      dMiss += f.missingDate;
+      const row = wsDist.getRow(4 + i);
+      row.values = [
+        f.stateCode,
+        titleCaseClean(f.district),
+        titleCaseClean(f.facility),
+        f.pendingReferral,
+        f.overdue3d,
+        f.missingDate,
+        f.topRemarkCategory || "No remarks recorded",
+      ];
+      styleDataRow(row, distHeaders.length, i % 2 === 1);
+      for (const c of [4, 5, 6]) row.getCell(c).numFmt = "#,##0";
+    });
+    const dLast = Math.max(4, 3 + distRows.length);
+    const dTot = wsDist.getRow(4 + distRows.length);
+    dTot.values = [
+      "TOTAL",
+      "",
+      `${distRows.length} facilities`,
+      distRows.length > 0 ? { formula: `SUM(D4:D${dLast})`, result: dPend } : 0,
+      distRows.length > 0 ? { formula: `SUM(E4:E${dLast})`, result: dOver } : 0,
+      distRows.length > 0 ? { formula: `SUM(F4:F${dLast})`, result: dMiss } : 0,
+      "",
+    ];
+    styleTotalRow(dTot, distHeaders.length);
+    for (const c of [4, 5, 6]) dTot.getCell(c).numFmt = "#,##0";
+    autoFitColumns(wsDist);
+  }
+
   // 4. Populate Executive Summary (already at tab position 0 with live cross-sheet links)
   const execRows: Array<[string, ExcelJS.CellValue, string, string]> = [
     ["Screened", { formula: `'State Cascade'!C${stTotalRowIdx}`, result: totalScreened }, "#,##0", "Total records across scoped states"],
@@ -603,6 +670,141 @@ function buildPocsCompilationWorkbook(input: PocsCompilationExportInput, nowMs: 
   autoFitColumns(wsCombined);
 
   return wb;
+}
+
+export type PocsSettingName = "Prison" | "OCS" | "JH_CCI" | "DRC";
+export type PocsBySettingMap = Partial<Record<PocsSettingName, PocsCompilationRow[]>>;
+
+export function hasRealPocsData(bySetting?: PocsBySettingMap | null): boolean {
+  if (!bySetting) return false;
+  return (["Prison", "OCS", "JH_CCI", "DRC"] as const).some(
+    (setting) => Array.isArray(bySetting[setting]) && bySetting[setting]!.length > 0
+  );
+}
+
+function matchSettingTab(title: string): PocsSettingName | null {
+  const norm = title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  if (/\bprison|jail\b/.test(norm)) return "Prison";
+  if (/\bocs\b|out\s*of\s*camp|other\s*closed/.test(norm)) return "OCS";
+  if (/\bjh\b|\bcci\b|juvenile|observation\s*home/.test(norm)) return "JH_CCI";
+  if (/\bdrc\b|de[\s-]*addiction|drug\s*rehab/.test(norm)) return "DRC";
+  return null;
+}
+
+const STATE_NAME_TO_CODE: Record<string, string> = {
+  goa: "GA",
+  ga: "GA",
+  gujarat: "GJ",
+  gj: "GJ",
+  "jammu and kashmir": "JK",
+  "jammu & kashmir": "JK",
+  "j&k": "JK",
+  jk: "JK",
+  "madhya pradesh": "MP",
+  mp: "MP",
+  maharashtra: "MH",
+  mh: "MH",
+  manipur: "MN",
+  mn: "MN",
+  mizoram: "MZ",
+  mz: "MZ",
+  uttarakhand: "UK",
+  uk: "UK",
+};
+
+/**
+ * Fetches live multi-setting P&OCS compilation rows from `POCS_COMPILATION_SHEET_ID`
+ * using read-only Google Sheets REST v4 API (`spreadsheets.readonly` scope).
+ * Normalizes district names (e.g. `Gir-Somnath` -> `Gir Somnath`) and ignores empty/total rows.
+ */
+export async function fetchPocsCompilationDataFromSheet(
+  sheetId: string,
+  scopeStates: readonly string[],
+  opts?: {
+    fetchFn?: typeof fetch;
+    getAccessToken?: () => Promise<string>;
+    timeoutMs?: number;
+  }
+): Promise<{ ok: true; bySetting: PocsBySettingMap; totalRows: number } | { ok: false; code: "POCS_SHEET_UNCONFIGURED_OR_EMPTY" | "POCS_SHEET_ACCESS_ERROR"; status?: number }> {
+  const cleanId = String(sheetId || "").trim();
+  if (!cleanId) {
+    return { ok: false, code: "POCS_SHEET_UNCONFIGURED_OR_EMPTY" };
+  }
+  const fetchFn = opts?.fetchFn ?? fetch;
+  const timeoutMs = opts?.timeoutMs ?? 12_000;
+  const getToken =
+    opts?.getAccessToken ??
+    (() => getSharedDriveAccessToken(["https://www.googleapis.com/auth/spreadsheets.readonly"]));
+
+  try {
+    const token = await getToken();
+    const metaRes = await fetchFn(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(cleanId)}?fields=sheets(properties(title))`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(timeoutMs),
+        cache: "no-store",
+      }
+    );
+    if (!metaRes.ok) {
+      return { ok: false, code: "POCS_SHEET_ACCESS_ERROR", status: metaRes.status };
+    }
+    const metaJson = (await metaRes.json()) as {
+      sheets?: Array<{ properties?: { title?: string } }>;
+    };
+    const allowedSet = new Set(scopeStates.map((s) => s.toUpperCase()));
+    const bySetting: PocsBySettingMap = {};
+    let totalRows = 0;
+
+    for (const sh of metaJson.sheets || []) {
+      const tabTitle = String(sh.properties?.title || "").trim();
+      if (!tabTitle) continue;
+      const setting = matchSettingTab(tabTitle);
+      if (!setting) continue;
+
+      const range = `'${tabTitle.replace(/'/g, "''")}'!A1:Z500`;
+      const valRes = await fetchFn(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(cleanId)}/values/${encodeURIComponent(range)}?valueRenderOption=UNFORMATTED_VALUE`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(timeoutMs),
+          cache: "no-store",
+        }
+      );
+      if (!valRes.ok) continue;
+      const valJson = (await valRes.json()) as { values?: unknown[][] };
+      const rows = valJson.values || [];
+
+      for (const r of rows) {
+        if (!Array.isArray(r) || r.length < 3) continue;
+        const rawState = String(r[0] ?? "").trim();
+        const rawStateLower = rawState.toLowerCase();
+        if (!rawState || /^(state|total|grand\s+total|summary|sr\.?\s*no)/i.test(rawStateLower)) {
+          continue;
+        }
+        const mappedCode = STATE_NAME_TO_CODE[rawStateLower] || rawState.toUpperCase().slice(0, 2);
+        if (!allowedSet.has(mappedCode)) continue;
+
+        const district = titleCaseClean(String(r[1] ?? ""));
+        if (/^total$/i.test(district)) continue;
+
+        const indicators = POCS_18_INDICATORS.map((_, idx) => {
+          const n = Number(String(r[2 + idx] ?? "0").replace(/,/g, ""));
+          return Number.isFinite(n) && n >= 0 ? n : 0;
+        });
+        if (!bySetting[setting]) bySetting[setting] = [];
+        bySetting[setting]!.push({ stateCode: mappedCode, district, indicators });
+        totalRows += 1;
+      }
+    }
+
+    if (totalRows === 0) {
+      return { ok: false, code: "POCS_SHEET_UNCONFIGURED_OR_EMPTY" };
+    }
+    return { ok: true, bySetting, totalRows };
+  } catch {
+    return { ok: false, code: "POCS_SHEET_ACCESS_ERROR" };
+  }
 }
 
 /**

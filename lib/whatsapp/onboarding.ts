@@ -313,6 +313,6 @@ export async function handleLogout(
   });
   return {
     kind: "text",
-    body: "You have been signed out of SAMADHAAN HHXR and any pending draft updates were cleared. Reply with your registered email address anytime to sign back in.",
+    body: "You've been signed out of SAMADHAAN HHXR and any draft updates were cleared. Type START anytime to sign back in with your email OTP as PM, SPM, or M&E.",
   };
 }

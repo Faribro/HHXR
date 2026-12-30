@@ -26,6 +26,8 @@ import {
 import { generateExecutiveDeck } from "../exports/deckGenerator.ts";
 import {
   compileExcelReport,
+  fetchPocsCompilationDataFromSheet,
+  hasRealPocsData,
   type StateExportBundle,
 } from "../exports/excelCompiler.ts";
 import {
@@ -48,12 +50,15 @@ import {
 import {
   buildInactiveStateReply,
   buildSmallTalkOrSupportText,
+  classifyAuthCommand,
+  classifyIdentityMessage,
   classifyTurnIntent,
   isFinanceClaimIntent,
   isFollowUpProbeIntent,
   LLM_DAILY_MAX_TURNS,
   LLM_DAILY_WINDOW_MS,
 } from "./intentGateway.ts";
+import { deriveFriendlyUserName } from "./vertexGeminiAdapter.ts";
 import type { ConversationalTurnResult } from "./llmAgentAdapter.ts";
 import { buildStarterGreetingMessage } from "./smartChips.ts";
 import type { MultimodalMediaInput } from "./vertexGeminiAdapter.ts";
@@ -308,6 +313,15 @@ export async function handleInboundWhatsAppEvent(
   if (event.kind === "interactive") {
     const id = event.actionId.trim();
 
+    if (id === "auth:logout") {
+      if (deps.store.clearConversation) {
+        await deps.store.clearConversation(user.waIdHash);
+      }
+      const fcStore = deps.financeClaimStore ?? getFinanceClaimStore();
+      await fcStore.clear(user.waIdHash);
+      const reply = await handleLogout(user, deps.store, now);
+      return { status: 200, reply };
+    }
     if (id === "menu:home") {
       return { status: 200, reply: buildWelcomeMenuForRole(user) };
     }
@@ -675,7 +689,7 @@ export async function handleInboundWhatsAppEvent(
               status: 200,
               reply: {
                 kind: "text",
-                body: `Email provider isn't configured yet (${sendRes.reasonCode || "unavailable"}). Both ${pack.pdfFilename} and ${pack.xlsxFilename} are already delivered right above in chat.`,
+                body: `Email sending isn't connected yet. Both ${pack.pdfFilename} and ${pack.xlsxFilename} are already delivered right above in chat.`,
               },
             };
           }
@@ -688,6 +702,27 @@ export async function handleInboundWhatsAppEvent(
               body: `Sent ${pack.pdfFilename} & ${pack.xlsxFilename} to ${staged.toEmail}.`,
             },
           };
+        }
+
+        let pocsBySetting: import("../exports/excelCompiler.ts").PocsBySettingMap | undefined;
+        if (staged.artifactKind !== "deck" && staged.reportType === "pocs_compilation") {
+          const fetched = deps.data.getPocsCompilationData
+            ? await deps.data.getPocsCompilationData(staged.scopeStates)
+            : await fetchPocsCompilationDataFromSheet(
+                process.env.POCS_COMPILATION_SHEET_ID || "",
+                staged.scopeStates
+              );
+          if (!fetched.ok || !hasRealPocsData(fetched.bySetting)) {
+            await emailStore.markLedgerFailed(idemKey, "POCS_SHEET_UNCONFIGURED_OR_EMPTY", now);
+            return {
+              status: 409,
+              reply: {
+                kind: "text",
+                body: "The P&OCS 5-tab compilation sheet isn't connected yet (or has no rows for this scope). I didn't send a blank file — say 'send HH X-Ray facility Excel' instead.",
+              },
+            };
+          }
+          pocsBySetting = fetched.bySetting;
         }
 
         const bundles: StateExportBundle[] = [];
@@ -717,6 +752,8 @@ export async function handleInboundWhatsAppEvent(
                 dateFrom: staged.dateFrom,
                 dateTo: staged.dateTo,
                 delivery: "email",
+                bySetting: pocsBySetting,
+                sourceNotice: "Live P&OCS_COMPILATION_SHEET_ID data",
                 nowMs: now,
               })
             : await compileExcelReport({
@@ -752,8 +789,13 @@ export async function handleInboundWhatsAppEvent(
           return {
             status: 200,
             reply: {
-              kind: "text",
-              body: `Email provider isn't configured yet (${sendRes.reasonCode || "unavailable"}). Say "send it in chat" and I can drop ${artifact.filename} straight here instead.`,
+              kind: "buttons",
+              header: "Email Not Connected",
+              body: "Email sending isn't connected yet — tap below or say 'send in chat' and I'll drop the file right here instead.",
+              buttons: [
+                { id: `export_chat:${token}`, title: "Send in Chat" },
+                { id: `email_cancel:${token}`, title: "Cancel" },
+              ],
             },
           };
         }
@@ -771,6 +813,42 @@ export async function handleInboundWhatsAppEvent(
         await emailStore.markLedgerFailed(idemKey, errCode, now);
         throw err;
       }
+    }
+    if (id.startsWith("export_chat:")) {
+      const token = id.slice("export_chat:".length);
+      const emailStore = deps.stagedEmailStore ?? getStagedEmailStore();
+      const staged = await emailStore.get(token, now);
+      if (!staged) {
+        return {
+          status: 404,
+          reply: { kind: "text", body: "That staged export has expired. Just ask me to generate it again!" },
+        };
+      }
+      if (staged.waIdHash !== user.waIdHash) {
+        return {
+          status: 403,
+          reply: { kind: "text", body: "You cannot access another user's staged export." },
+        };
+      }
+      await emailStore.markConsumed(token);
+      if (staged.artifactKind === "deck") {
+        const r = await executeRegisteredTool("generate_presentation_deck", toolCtx, {
+          deckType: staged.deckType || "hhxr_executive",
+          states: staged.scopeStates,
+          format: staged.format || "pptx",
+          periodLabel: staged.periodLabel,
+          delivery: "chat",
+        });
+        return { status: r.status, reply: r.message };
+      }
+      const r = await executeRegisteredTool("generate_excel_report", toolCtx, {
+        reportType: staged.reportType,
+        stateCodes: staged.scopeStates,
+        dateFrom: staged.dateFrom,
+        dateTo: staged.dateTo,
+        delivery: "chat",
+      });
+      return { status: r.status, reply: r.message };
     }
     if (id.startsWith("email_cancel:")) {
       const token = id.slice("email_cancel:".length);
@@ -908,12 +986,56 @@ export async function handleInboundWhatsAppEvent(
   const rawText = event.text.trim();
   const lower = rawText.toLowerCase();
 
-  if (lower === "logout" || lower === "unlink") {
+  const authCmd = classifyAuthCommand(rawText);
+  if (authCmd === "LOGOUT_NOW") {
     if (deps.store.clearConversation) {
       await deps.store.clearConversation(user.waIdHash);
     }
+    const fcStore = deps.financeClaimStore ?? getFinanceClaimStore();
+    await fcStore.clear(user.waIdHash);
     const reply = await handleLogout(user, deps.store, now);
     return { status: 200, reply };
+  }
+  if (authCmd === "ROLE_SWITCH_GUIDE") {
+    const scopeNow =
+      user.role === "PM" ? "Program Manager (all 8 states, read-only)" : `${user.role} (${user.states.join(", ")})`;
+    return {
+      status: 200,
+      reply: {
+        kind: "buttons",
+        header: "Switch Role / Re-Auth",
+        body: `You're currently signed in as ${scopeNow}. Role changes require real Email OTP re-authentication — tap below to sign out (or type LOGOUT), then send START and verify with your email for the role you want.`,
+        buttons: [{ id: "auth:logout", title: "Sign Out Now" }],
+      },
+    };
+  }
+  const identityMsg = classifyIdentityMessage(rawText);
+  if (identityMsg.kind === "ASK_IDENTITY") {
+    const friendly = deriveFriendlyUserName(user);
+    const roleDesc =
+      user.role === "PM"
+        ? "Program Manager read-only access across all 8 states"
+        : `${user.role} ${user.canWriteSheets ? "editor" : "read-only"} access for ${user.states.join(", ")}`;
+    return {
+      status: 200,
+      reply: {
+        kind: "text",
+        body: `You're signed in as ${friendly} (${user.email}) with ${roleDesc}.`,
+      },
+    };
+  }
+  if (identityMsg.kind === "SELF_INTRO") {
+    const roleDesc =
+      user.role === "PM"
+        ? "Program Manager (read-only across all 8 states)"
+        : `${user.role} (${user.states.join(", ")})`;
+    return {
+      status: 200,
+      reply: {
+        kind: "text",
+        body: `Nice to meet you, ${identityMsg.statedName}! You're signed in as ${roleDesc} — what would you like to check?`,
+      },
+    };
   }
   if (lower === "reset" || lower === "new chat") {
     if (deps.store.clearConversation) {

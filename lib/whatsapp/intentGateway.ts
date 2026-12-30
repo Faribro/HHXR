@@ -125,7 +125,54 @@ const PURE_GREETING_RE =
   /^\s*(?:(?:hi+|hey+|hello+|helo+|hii+|namaste|gm|good\s+(?:morning|afternoon|evening|day)|yo|sup)(?:\s+(?:there|fraddy|bhai|ji|team|all|everyone|good\s+(?:morning|afternoon|evening)|morning|afternoon|evening))?|kya\s+haal(?:\s+hai)?|kaise\s+ho)(?:[\s,!?.]+(?:there|fraddy|bhai|ji|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|how's\s+it\s+going))*[\s!?.😊👋🙏✨]*$/i;
 
 const SMALL_TALK_SUPPORT_RE =
-  /^\s*(how\s+are\s+you|how['’]?s\s+it\s+going|hows\s+it\s+going|thanks?(?:\s+(?:a\s+lot|so\s+much|fraddy|bhai))?|thank\s+you(?:\s+(?:so\s+much|fraddy))?|thx|ty|ok+|okay|cool|great|nice|awesome|got\s+it|sure|sounds\s+good|understood|what\s+can\s+you\s+do|who\s+are\s+you|i['’]?m\s+stuck|stuck|how\s+do\s+i\s+use\s+this|are\s+you\s+secure|is\s+this\s+secure|what\s+happened)\s*[!.?🙏👍😊]*\s*$/i;
+  /^\s*(how\s+are\s+you|how['’]?s\s+it\s+going|hows\s+it\s+going|thanks?(?:\s+(?:a\s+lot|so\s+much|fraddy|bhai))?|thank\s+you(?:\s+(?:so\s+much|fraddy))?|thx|ty|ok+|okay|cool|great|nice|awesome|got\s+it|sure|sounds\s+good|understood|what\s+can\s+you\s+do|what\s+else\s+can\s+you\s+do|how\s+can\s+you\s+help(?:\s+me)?|what\s+are\s+your\s+capabilities|what\s+features\s+do\s+you\s+have|who\s+are\s+you|i['’]?m\s+stuck|stuck|how\s+do\s+i\s+use\s+this|are\s+you\s+secure|is\s+this\s+secure|what\s+happened)\s*[!.?🙏👍😊]*\s*$/i;
+
+export type AuthCommandKind = "LOGOUT_NOW" | "ROLE_SWITCH_GUIDE" | "NONE";
+
+const DIRECT_LOGOUT_RE =
+  /^\s*(logout|log\s+out|signout|sign\s+out|unlink|exit\s+account|sign\s+me\s+out|log\s+me\s+out)\s*[!.?]*\s*$/i;
+
+const ROLE_SWITCH_OR_REAUTH_RE =
+  /\b(switch\s+(?:my\s+)?account|change\s+(?:my\s+)?role|sign\s*in\s+again|signin\s+again|log\s*in\s+again|login\s+again|switch\s+to\s+(?:spm|pm|m&e|me)\b|log\s*in\s+as\s+(?:spm|pm|m&e|me)\b|login\s+as\s+(?:spm|pm|m&e|me)\b|sign\s*in\s+(?:back\s+)?as\s+(?:spm|pm|m&e|me)\b|signin\s+(?:back\s+)?as\s+(?:spm|pm|m&e|me)\b|how\s+(?:can|do)\s+i\s+(?:sign\s*out|signout|log\s*out|logout|switch\s+(?:account|role)))\b/i;
+
+export function classifyAuthCommand(text: string): AuthCommandKind {
+  const s = String(text || "").trim();
+  if (!s) return "NONE";
+  if (DIRECT_LOGOUT_RE.test(s)) return "LOGOUT_NOW";
+  if (ROLE_SWITCH_OR_REAUTH_RE.test(s)) return "ROLE_SWITCH_GUIDE";
+  return "NONE";
+}
+
+export type IdentityQueryResult =
+  | { kind: "ASK_IDENTITY" }
+  | { kind: "SELF_INTRO"; statedName: string }
+  | { kind: "NONE" };
+
+const ASK_IDENTITY_RE =
+  /^\s*(what['’]?s\s+my\s+name|what\s+is\s+my\s+name|who\s+am\s+i(?:\s+signed\s+in\s+as)?|which\s+account\s+am\s+i(?:\s+using|\s+signed\s+in\s+as)?|what\s+is\s+my\s+role|my\s+role|my\s+account)\s*[?.!]*\s*$/i;
+
+const SELF_INTRO_RE =
+  /^\s*(?:hi+|hey+|hello+|namaste)?[,!\s]*(?:my\s+name\s+is|i\s+am|i['’]m)\s+([a-zA-Z][a-zA-Z\s.'-]{1,48})\s*[!.?🙏😊]*\s*$/i;
+
+export function classifyIdentityMessage(text: string): IdentityQueryResult {
+  const s = String(text || "").trim();
+  if (!s) return { kind: "NONE" };
+  if (ASK_IDENTITY_RE.test(s)) return { kind: "ASK_IDENTITY" };
+  const intro = SELF_INTRO_RE.exec(s);
+  if (intro && intro[1]) {
+    const candidate = intro[1].replace(/\s+/g, " ").trim();
+    // Avoid catching task sentences like "I am looking for MP pending" or "I am stuck"
+    if (
+      !/\b(stuck|looking|checking|asking|trying|testing|unable|from|not|here|done|ready|going|working|waiting|spm|pm|me)\b/i.test(
+        candidate
+      ) &&
+      candidate.split(" ").length <= 4
+    ) {
+      return { kind: "SELF_INTRO", statedName: candidate };
+    }
+  }
+  return { kind: "NONE" };
+}
 
 export function classifyTurnIntent(
   text: string,
@@ -245,12 +292,15 @@ export function buildSmallTalkOrSupportText(
   const canEdit = role !== "PM";
   const scope = role === "PM" ? "all 8 states (read-only)" : `${states.join(", ")}`;
   return [
-    `I'm Fraddy, your SAMADHAAN HHXR teammate for ${scope}.`,
+    `I'm Fraddy, your SAMADHAAN HHXR teammate for ${scope}. Here's everything I can help with:`,
+    "• Live 8-state & facility TB/HIV insights (cascade, pending, overdue, remarks & Vision DICOM/PDF audit)",
     canEdit
-      ? "I can check live TB/HIV cascade counts, flag overdue follow-ups and remarks reasons, look up coded cases, or stage sheet updates for your confirmation."
-      : "I can pull live TB/HIV cascade counts, compare states, break down pending reasons, check Vision missing DICOM/PDF files, and answer program rules.",
+      ? "• PC-vs-SPM weekly reconciliation & guided follow-up updates with Confirm & Save safety"
+      : "• PC-vs-SPM weekly reconciliation & screening-date gap checks across all 8 states",
+    "• On-demand zero-PII Excel workbooks & 6-slide PPT decks (straight in chat or confirmed email)",
+    "• Guided post-meeting Finance TA & stationery vouchers (just say 'Create meeting bills')",
     "Ask in plain English or Hinglish anytime, or send menu for quick shortcuts.",
-  ].join(" ");
+  ].join("\n");
 }
 
 export const LLM_DAILY_MAX_TURNS = 120;

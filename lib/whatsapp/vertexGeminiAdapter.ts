@@ -64,8 +64,44 @@ interface GeminiGenerateContentResponse {
   error?: { code?: number; status?: string; message?: string };
 }
 
-const MAX_REPLY_CHARS = 850;
+const MAX_REPLY_CHARS = 1200;
 const MAX_TOOL_SUMMARY_CHARS = 1800;
+
+function clampCleanSentence(text: string, maxLen = MAX_REPLY_CHARS): string {
+  const s = text.trim();
+  if (s.length <= maxLen) return s;
+  const slice = s.slice(0, maxLen);
+  const lastPeriod = Math.max(slice.lastIndexOf(". "), slice.lastIndexOf(".\n"), slice.lastIndexOf("? "), slice.lastIndexOf("! "));
+  if (lastPeriod >= maxLen * 0.55) {
+    return slice.slice(0, lastPeriod + 1).trim();
+  }
+  const lastNewline = slice.lastIndexOf("\n");
+  if (lastNewline >= maxLen * 0.65) {
+    return slice.slice(0, lastNewline).trim();
+  }
+  const lastSpace = slice.lastIndexOf(" ");
+  if (lastSpace > 40) {
+    return `${slice.slice(0, lastSpace).trimEnd()}.`;
+  }
+  return slice.trimEnd();
+}
+
+export function deriveFriendlyUserName(user: Pick<WaBindingRecord, "displayName" | "email">): string {
+  const dn = String(user.displayName || "").trim();
+  if (dn && !/^(pm|spm|me|m&e|program\s+manager|user|viewer|editor)$/i.test(dn)) {
+    return dn;
+  }
+  const prefix = String(user.email || "").split("@")[0] || "there";
+  const cleaned = prefix
+    .replace(/[._-]+/g, " ")
+    .replace(/\d+$/g, "")
+    .trim();
+  if (!cleaned) return "there";
+  return cleaned
+    .split(/\s+/)
+    .map((w) => (w.length > 0 ? w[0]!.toUpperCase() + w.slice(1) : w))
+    .join(" ");
+}
 
 const ANALYTICAL_RE =
   /\b(compare|comparison|rank|ranking|trend|why|highest|lowest|breakdown|analyze|analyse|summary across|versus|vs\b|difference|kitna|zyada|kam)\b/i;
@@ -110,7 +146,7 @@ export function readVertexGeminiConfigFromEnv(
     timeoutMs,
     maxRounds: 3,
     temperature: 0.3,
-    maxOutputTokens: 500,
+    maxOutputTokens: 1200,
   };
 }
 
@@ -126,6 +162,12 @@ const STATIC_SYSTEM_INSTRUCTION = [
   "- Lead with the analytical insight, not raw dumps: on data queries, state the core takeaway in sentence 1 (concentration, highest-impact jail, or conversion bottleneck using ONLY verified tool math), then clean scannable '• ' lines (<= 700 chars when possible).",
   "- Tailor by user role: for PM, give executive cross-state synthesis, concentration of backlog, leverage points, and audit gaps. For SPM/ME, give actionable state-level triage — which specific jails need follow-up first, why cases are stuck from Remarks, and how to log updates smoothly.",
   "- Helpful support mindset: if a user sounds stuck or asks how a workflow/portal/data rule works, guide them clearly and empathetically in plain everyday language.",
+  "Your full live capabilities (mention concisely when asked how you can help):",
+  "- (1) Live 8-state & facility TB/HIV insights (cascade, pending, overdue, remarks reasons & Vision DICOM/PDF audit).",
+  "- (2) PC-vs-SPM weekly reconciliation & guided follow-up updates (SPM/ME can stage Confirm & Save updates).",
+  "- (3) On-demand zero-PII Excel workbooks & 6-slide PPT decks (direct in chat or confirmed email).",
+  "- (4) Guided post-meeting Finance TA & stationery vouchers ('Create meeting bills').",
+  "- Custom format preference: if a user offers to share an image/screenshot of the exact Excel layout they want, warmly welcome it ('Yes please — send the screenshot and I'll match the columns as closely as I can from live data') instead of saying no need for the image.",
   "Closed program scope & accurate data sources:",
   "- SAMADHAAN HHXR covers EXACTLY 8 active states: GA, GJ, JK, MP, MH, MN, MZ, and UK.",
   "- Clinical screening, suspected, referral, diagnosis, TB/ART treatment, and pending/overdue metrics come from the live state Google Sheets inside P&OCS_HHXR_P2 (Sheet A SPM tracker + Sheet B PC screening linelist), synced via the HHXR backend with a 2-minute cache.",
@@ -133,7 +175,7 @@ const STATIC_SYSTEM_INSTRUCTION = [
   "Strict anti-hallucination, anti-cliché & privacy rules:",
   "1. NEVER mention ANY clinical count, percentage, pending total, overdue total, or facility code unless a tool returned it in THIS exact turn. Zero tool output = zero clinical numbers.",
   "2. NEVER invent facility codes (like WB-KOL-04 or MN-IMP-01) or inactive states. Every count and facility name MUST come from tool output in this turn.",
-  "3. NEVER claim to have flagged, excluded, saved, updated, removed, or modified any record or state. Only a human tapping Confirm & Save can write to Google Sheets.",
+  "3. NEVER claim to have flagged, excluded, saved, updated, removed, or modified any record or state. NEVER claim to switch roles, confirm access, or say there is no formal sign-out — role changes ALWAYS require real LOGOUT + START + Email OTP re-authentication. Only a human tapping Confirm & Save can write to Google Sheets.",
   "4. PLAIN TEXT ONLY: NEVER use asterisks (* or **), backticks, or Markdown headings (#).",
   "5. NO AI clichés or stiff filler: NEVER say 'Namaste.' unless the user greeted with Namaste. NEVER write 'based on our standard SLA thresholds', 'As an AI', 'I can pull the specific state-wise breakdown...', 'Would you like the breakdown by state or a list of the top pending facilities?', or 'Let me know if you need anything else!'. Don't force a follow-up question onto every reply.",
   "6. On [turn=followup], jump straight into the answer with zero greeting. Never dump a full national summary on a short check-in.",
@@ -179,11 +221,18 @@ function formatIstDate(nowMs: number): string {
 }
 
 function buildContextHeader(user: WaBindingRecord, nowMs: number, isFirstTurn: boolean): string {
+  const friendlyName = deriveFriendlyUserName(user);
   const scope =
     user.role === "PM"
-      ? "all 8 states (READ-ONLY)"
-      : `${user.states.join(", ")} (${user.canWriteSheets ? "Editor" : "Viewer read-only"})`;
-  return `[Context: IST=${formatIstDate(nowMs)}, role=${user.role}, scope=${scope}, turn=${isFirstTurn ? "first" : "followup"}]`;
+      ? "All 8 states"
+      : user.states.join(", ");
+  const writeAccess =
+    user.role === "PM"
+      ? "Read-Only"
+      : user.canWriteSheets
+      ? "State-Locked Editor"
+      : "State-Locked Read-Only";
+  return `[Signed-in User: ${friendlyName} (${user.email}) | Role: ${user.role} | Scope: ${scope} | Write Access: ${writeAccess} | IST=${formatIstDate(nowMs)} | turn=${isFirstTurn ? "first" : "followup"}]`;
 }
 
 function summarizeToolResult(res: ToolResult): Record<string, unknown> {
@@ -207,9 +256,7 @@ function extractVisibleText(content: GeminiContent | undefined): string {
       .map((p) => p.text!)
       .join("\n")
   );
-  return joined.length > MAX_REPLY_CHARS
-    ? joined.slice(0, MAX_REPLY_CHARS - 1).trimEnd() + "…"
-    : joined;
+  return clampCleanSentence(joined, MAX_REPLY_CHARS);
 }
 
 function sanitizeHistoryText(text: string): string {
@@ -472,6 +519,21 @@ export class VertexGeminiAgentAdapter {
                 updatedTurns: [...params.history].slice(-CONVERSATION_MAX_TURNS),
               };
             }
+            if (check.reason === "FAKE_AUTH_CHANGE") {
+              return {
+                status: 200,
+                reply: {
+                  kind: "buttons",
+                  header: "Role Change Requires Re-Auth",
+                  body: "I can't switch roles or confirm new access inside chat. To sign in under another role (PM, SPM, or M&E), please sign out first, then type START and verify with Email OTP.",
+                  buttons: [{ id: "auth:logout", title: "Sign Out Now" }],
+                },
+                usedFallback: true,
+                toolCallsExecuted,
+                rounds,
+                updatedTurns: [...params.history].slice(-CONVERSATION_MAX_TURNS),
+              };
+            }
             if (check.reason === "UNGROUNDED_METRIC_WITHOUT_TOOL") {
               return {
                 status: 200,
@@ -604,13 +666,12 @@ export class VertexGeminiAgentAdapter {
             });
           }
 
-          // Deterministic Before -> After / Confirm & Send card handoff for staged writes & staged emails
+          // Deterministic Before -> After / Confirm & Send card handoff OR skip duplicate post-document LLM bubble
           if (
             (toolName === "stage_followup_update" ||
               toolName === "generate_excel_report" ||
               toolName === "generate_presentation_deck") &&
-            toolRes.ok &&
-            toolRes.message.kind === "buttons"
+            (toolRes.skipLlmFollowup === true || (toolRes.ok && toolRes.message.kind === "buttons"))
           ) {
             const userHistoryLabel =
               params.media?.kind === "audio"

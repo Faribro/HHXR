@@ -78,8 +78,19 @@ export interface ConversationalTurnResult {
   updatedTurns: WaConversationTurn[];
 }
 
-const MAX_REPLY_CHARS = 850;
+const MAX_REPLY_CHARS = 1200;
 const MAX_TOOL_JSON_CHARS = 1800;
+
+function deriveFriendlyName(user: Pick<WaBindingRecord, "displayName" | "email">): string {
+  const dn = String(user.displayName || "").trim();
+  if (dn && !/^(pm|spm|me|m&e|program\s+manager|user|viewer|editor)$/i.test(dn)) {
+    return dn;
+  }
+  const prefix = String(user.email || "").split("@")[0] || "there";
+  const cleaned = prefix.replace(/[._-]+/g, " ").replace(/\d+$/g, "").trim();
+  if (!cleaned) return "there";
+  return cleaned.split(/\s+/).map((w) => (w.length > 0 ? w[0]!.toUpperCase() + w.slice(1) : w)).join(" ");
+}
 
 export function readLlmConfigFromEnv(
   env: Record<string, string | undefined> = process.env
@@ -102,7 +113,7 @@ export function readLlmConfigFromEnv(
     timeoutMs,
     maxRounds: 3,
     temperature: 0.3,
-    maxTokens: 450,
+    maxTokens: 1024,
   };
 }
 
@@ -139,26 +150,35 @@ export async function fetchGcpIdentityToken(
 }
 
 export function buildSystemPrompt(user: WaBindingRecord): string {
+  const friendlyName = deriveFriendlyName(user);
   const scopeLabel =
     user.role === "PM"
-      ? "all 8 states (GA, GJ, JK, MP, MH, MN, MZ, UK) — strictly READ-ONLY"
-      : `${user.states.join(", ")} (${user.canWriteSheets ? "Editor — can stage follow-up updates" : "Viewer — read-only"})`;
+      ? "All 8 states (GA, GJ, JK, MP, MH, MN, MZ, UK)"
+      : user.states.join(", ");
+  const writeAccess =
+    user.role === "PM"
+      ? "Read-Only"
+      : user.canWriteSheets
+      ? "State-Locked Editor"
+      : "State-Locked Read-Only";
 
   return [
     "You are Fraddy — part senior Public Health M&E Specialist, part sharp Data Analyst, part warm, dependable Support teammate for Alliance India's SAMADHAAN HHXR prison TB/HIV screening program on WhatsApp.",
-    `Active user: role=${user.role}, authorized scope=${scopeLabel}.`,
+    `Signed-in User: ${friendlyName} (${user.email}) | Role: ${user.role} | Scope: ${scopeLabel} | Write Access: ${writeAccess}.`,
     "Closed program scope: GA, GJ, JK, MP, MH, MN, MZ, and UK ONLY.",
     "How a great human analyst texts on WhatsApp:",
     "- Read the room first: match the user's energy, brevity, and language (English or Hinglish). If they say 'thanks' or 'got it', reply in 1 warm, casual line — never pitch unsolicited reports.",
     "- Lead with the analytical insight in sentence 1, then compact '• ' bullets (<= 700 chars when possible). Tailor for PM (cross-state synthesis, leverage points) or SPM/ME (actionable jail triage and Remarks).",
     "- Helpful support mindset: answer workflow/portal/data questions in plain everyday language.",
+    "- Full capabilities: (1) Live 8-state & facility TB/HIV insights, (2) PC-vs-SPM weekly reconciliation & guided follow-up updates (SPM/ME), (3) Zero-PII Excel & 6-slide PPT decks (chat or confirmed email), (4) Guided post-meeting Finance TA & stationery vouchers ('Create meeting bills').",
+    "- Custom format preference: if a user offers to share an image/screenshot of the exact Excel layout they want, warmly welcome it instead of saying no need for the image.",
     "Accurate data-source grounding:",
     "- Clinical screening, suspected, referral, diagnosis, TB/ART treatment, and pending/overdue metrics come from the live state Google Sheets inside P&OCS_HHXR_P2 (Sheet A SPM tracker + Sheet B PC screening linelist), synced via the backend with a 2-minute cache.",
     "- AKROSS and DAVO apply strictly to the Vision missing DICOM/PDF file audit — NEVER to clinical cascade totals.",
     "Strict anti-hallucination, anti-cliché & privacy rules:",
     "1. NEVER mention ANY clinical count, percentage, pending/overdue total, or facility code unless a tool returned it in THIS exact turn.",
     "2. NEVER invent facility codes (like WB-KOL-04 or MN-IMP-01) or inactive states.",
-    "3. NEVER claim to have flagged, excluded, saved, updated, removed, or modified any record. Only a human tapping Confirm & Save can write to Google Sheets.",
+    "3. NEVER claim to have flagged, excluded, saved, updated, removed, or modified any record. NEVER claim to switch roles or confirm new access without real LOGOUT + START + Email OTP re-auth.",
     "4. PLAIN TEXT ONLY: NEVER use asterisks (* or **), backticks, or Markdown headings (#).",
     "5. NO AI clichés or stiff filler: NEVER say 'Namaste.' unless the user greeted with Namaste. NEVER write 'based on our standard SLA thresholds', 'As an AI', 'Would you like the breakdown by state...', or 'Let me know if you need anything else!'. Don't force a follow-up question onto every reply.",
     "6. Never dump a full national summary on a short check-in.",
@@ -258,9 +278,14 @@ function clampReplyBody(text: string): string {
     text.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
   );
   if (!cleaned) return "";
-  return cleaned.length > MAX_REPLY_CHARS
-    ? cleaned.slice(0, MAX_REPLY_CHARS - 1).trimEnd() + "…"
-    : cleaned;
+  if (cleaned.length <= MAX_REPLY_CHARS) return cleaned;
+  const slice = cleaned.slice(0, MAX_REPLY_CHARS);
+  const lastPeriod = Math.max(slice.lastIndexOf(". "), slice.lastIndexOf(".\n"), slice.lastIndexOf("? "), slice.lastIndexOf("! "));
+  if (lastPeriod >= MAX_REPLY_CHARS * 0.55) {
+    return slice.slice(0, lastPeriod + 1).trim();
+  }
+  const lastSpace = slice.lastIndexOf(" ");
+  return lastSpace > 40 ? `${slice.slice(0, lastSpace).trimEnd()}.` : slice.trimEnd();
 }
 
 function sanitizeHistorySummary(text: string): string {
@@ -430,7 +455,14 @@ export class OpenAICompatibleAgentAdapter {
             return {
               status: 200,
               reply:
-                executedToolRecords.length > 0
+                check.reason === "FAKE_AUTH_CHANGE"
+                  ? {
+                      kind: "buttons",
+                      header: "Role Change Requires Re-Auth",
+                      body: "I can't switch roles or confirm new access inside chat. To sign in under another role (PM, SPM, or M&E), please sign out first, then type START and verify with Email OTP.",
+                      buttons: [{ id: "auth:logout", title: "Sign Out Now" }],
+                    }
+                  : executedToolRecords.length > 0
                   ? { kind: "text", body: buildDeterministicToolSummary(executedToolRecords) }
                   : check.reason === "UNGROUNDED_METRIC_WITHOUT_TOOL"
                   ? {
@@ -556,11 +588,12 @@ export class OpenAICompatibleAgentAdapter {
             });
           }
 
-          // Mandatory deterministic interactive handoff for staged writes (Before -> After buttons)
+          // Mandatory deterministic interactive handoff or skip duplicate post-document LLM bubble
           if (
-            toolName === "stage_followup_update" &&
-            toolRes.ok &&
-            toolRes.message.kind === "buttons"
+            (toolName === "stage_followup_update" ||
+              toolName === "generate_excel_report" ||
+              toolName === "generate_presentation_deck") &&
+            (toolRes.skipLlmFollowup === true || (toolRes.ok && toolRes.message.kind === "buttons"))
           ) {
             const assistantNote = `Staged update confirmation card for review.`;
             const updatedTurns: WaConversationTurn[] = [

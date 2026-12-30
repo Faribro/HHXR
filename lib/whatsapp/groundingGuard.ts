@@ -24,9 +24,13 @@ export interface GroundingVerificationResult {
     | "FABRICATED_FACILITY_CODE"
     | "INACTIVE_STATE_LEAKAGE"
     | "FAKE_MUTATION_CLAIM"
+    | "FAKE_AUTH_CHANGE"
     | "UNGROUNDED_NUMBER";
   detail?: string;
 }
+
+const FAKE_AUTH_CHANGE_RE =
+  /\b(access\s+confirmed|no\s+formal\s+(sign[- ]?out|log[- ]?out)|switched\s+to\s+(spm|pm|m&e|me)\b|i\s+have\s+updated\s+your\s+role|i['’]?ve\s+updated\s+your\s+role|you\s+are\s+now\s+signed\s+in\s+as|switching\s+you\s+to\s+(spm|pm|m&e|me)\b|role\s+(?:has\s+been\s+)?changed\s+to)\b/i;
 
 const CLINICAL_METRIC_TERM_RE =
   /\b(pending|overdue|suspected|presumptive|screened|screening|referred|referral|diagnosed|diagnosis|follow[- ]?ups?|cases?|missing|jails?|facilities|facility|tb|hiv|att|art)\b|%/i;
@@ -48,10 +52,12 @@ function findUngroundedMetricWithoutTool(draft: string): string | null {
       if (val >= 2020 && val <= 2035) continue;
       const before = sentence.slice(Math.max(0, m.index - 16), m.index).toLowerCase();
       const after = sentence.slice(m.index + raw.length, m.index + raw.length + 22).toLowerCase();
-      // Allow static program constants only (never counts of pending/overdue/etc.)
+      // Allow static program/capability constants only (never counts of pending/overdue/etc.)
       if (val === 8 && /^\s*(active\s+)?states?\b/.test(after)) continue;
+      if (val === 6 && /^\s*(-|\s)?slide\s*(deck|ppt|presentation)?\b|\s*slides?\b/.test(after)) continue;
+      if ((val === 4 || val === 5 || val === 2) && /^\s*(-|\s)?tabs?\b/.test(after)) continue;
+      if ((val === 2 || val === 5 || val === 10 || val === 15) && /^\s*(-|\s)?(min|minute)s?\b/.test(after)) continue;
       if ((val === 3 || val === 7) && /^\s*\+?\s*days?\b/.test(after)) continue;
-      if ((val === 2 || val === 5) && /^\s*(-|\s)?(min|minute)\b/.test(after)) continue;
       if (val === 1 && /^\s*(st|nd|rd|th)?\s*(turn|round|tap|step)\b/.test(after)) continue;
       if (val <= 10 && /^\s*$/.test(before) && /^[.)]\s/.test(after)) continue;
       // Allow dates like "29 Dec" or "2026-12-29"
@@ -156,7 +162,14 @@ export function verifyGroundedResponse(
     };
   }
 
-  // 2. Fake mutation claim blocker
+  // 2. Fake mutation claim & fake auth/role-switch blockers
+  if (FAKE_AUTH_CHANGE_RE.test(draft)) {
+    return {
+      passed: false,
+      reason: "FAKE_AUTH_CHANGE",
+      detail: "Draft claimed a fake role switch or access confirmation without real Email OTP re-auth",
+    };
+  }
   if (input.writeCommitted !== true && FAKE_MUTATION_RE.test(draft)) {
     return {
       passed: false,
@@ -165,7 +178,8 @@ export function verifyGroundedResponse(
     };
   }
 
-  // 2b. Universal zero-tool clinical metric blocker (blocks hallucinated counts on ANY intent)
+  // 2b. Universal zero-tool clinical metric blocker (blocks hallucinated counts on ANY intent;
+  // allow benign static capability phrases on SMALL_TALK_OR_SUPPORT / GREETING_OR_META)
   if (input.toolResults.length === 0) {
     const offendingNum = findUngroundedMetricWithoutTool(draft);
     if (offendingNum !== null) {
