@@ -49,11 +49,17 @@ export function buildStarterGreetingMessage(
   return {
     kind: "buttons",
     body,
-    buttons: [
-      { id: "menu:state_detail", title: `${primaryState} Summary`.slice(0, 20) },
-      { id: "menu:pending", title: "Pending Backlog" },
-      { id: "menu:due_list", title: "Due Cases" },
-    ],
+    buttons: user.canWriteSheets
+      ? [
+          { id: "linelist:open", title: "Update Cases" },
+          { id: "menu:state_detail", title: `${primaryState} Summary`.slice(0, 20) },
+          { id: "menu:pending", title: "Pending Backlog" },
+        ]
+      : [
+          { id: "menu:state_detail", title: `${primaryState} Summary`.slice(0, 20) },
+          { id: "menu:pending", title: "Pending Backlog" },
+          { id: "menu:due_list", title: "Due Cases" },
+        ],
   };
 }
 

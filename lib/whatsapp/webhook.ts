@@ -19,9 +19,11 @@ export type InboundWhatsAppEvent =
       kind: "interactive";
       messageId: string;
       from: string;
-      interactiveType: "button_reply" | "list_reply";
+      interactiveType: "button_reply" | "list_reply" | "nfm_reply";
       actionId: string;
       actionTitle: string;
+      flowResponse?: Record<string, unknown>;
+      flowToken?: string;
       timestamp: string;
     }
   | {
@@ -154,6 +156,7 @@ export function extractInboundEvents(payload: unknown): InboundWhatsAppEvent[] {
             type?: unknown;
             button_reply?: { id?: unknown; title?: unknown };
             list_reply?: { id?: unknown; title?: unknown };
+            nfm_reply?: { name?: unknown; response_json?: unknown; body?: unknown };
           };
           audio?: { id?: unknown; mime_type?: unknown; voice?: unknown };
           image?: { id?: unknown; mime_type?: unknown; caption?: unknown };
@@ -212,6 +215,36 @@ export function extractInboundEvents(payload: unknown): InboundWhatsAppEvent[] {
                 timestamp,
               });
             }
+          } else if (iType === "nfm_reply" && m.interactive.nfm_reply) {
+            const rawJson =
+              typeof m.interactive.nfm_reply.response_json === "string"
+                ? m.interactive.nfm_reply.response_json
+                : "";
+            let parsed: Record<string, unknown> = {};
+            try {
+              const p = rawJson ? JSON.parse(rawJson) : {};
+              if (p && typeof p === "object" && !Array.isArray(p)) {
+                parsed = p as Record<string, unknown>;
+              }
+            } catch {
+              parsed = {};
+            }
+            const flowToken =
+              typeof parsed.flow_token === "string" ? parsed.flow_token.trim() : "";
+            out.push({
+              kind: "interactive",
+              messageId,
+              from,
+              interactiveType: "nfm_reply",
+              actionId: flowToken ? `flow_reply:${flowToken}` : "flow_reply",
+              actionTitle:
+                typeof m.interactive.nfm_reply.name === "string"
+                  ? m.interactive.nfm_reply.name
+                  : "flow",
+              flowResponse: parsed,
+              ...(flowToken ? { flowToken } : {}),
+              timestamp,
+            });
           }
         } else if (m.type === "audio" && m.audio && typeof m.audio.id === "string" && m.audio.id.trim()) {
           const mimeType =

@@ -333,6 +333,74 @@ export async function sendWhatsAppList(
   return postGraphMessage(buildListPayload(to, payload), cfg);
 }
 
+export interface WhatsAppFlowPayloadInput {
+  header?: string;
+  body: string;
+  footer?: string;
+  flowId: string;
+  flowCta: string;
+  flowToken: string;
+  screen: string;
+  data?: Record<string, unknown>;
+  mode?: "published" | "draft";
+}
+
+export function buildFlowPayload(
+  to: string,
+  input: WhatsAppFlowPayloadInput
+): Record<string, unknown> {
+  const interactive: Record<string, unknown> = {
+    type: "flow",
+    body: { text: clampText(sanitizeWhatsAppText(input.body), META_LIMITS.interactiveBodyMax) },
+    action: {
+      name: "flow",
+      parameters: {
+        flow_message_version: "3",
+        flow_token: input.flowToken.trim().slice(0, 200),
+        flow_id: input.flowId.trim(),
+        flow_cta: clampText(input.flowCta.trim() || "Open Form", 20),
+        flow_action: "navigate",
+        ...(input.mode === "draft" ? { mode: "draft" } : {}),
+        flow_action_payload: {
+          screen: input.screen.trim(),
+          ...(input.data ? { data: input.data } : {}),
+        },
+      },
+    },
+  };
+  if (input.header?.trim()) {
+    interactive.header = {
+      type: "text",
+      text: clampText(input.header.trim(), META_LIMITS.interactiveHeaderMax),
+    };
+  }
+  if (input.footer?.trim()) {
+    interactive.footer = {
+      text: clampText(input.footer.trim(), META_LIMITS.interactiveFooterMax),
+    };
+  }
+  return {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to,
+    type: "interactive",
+    interactive,
+  };
+}
+
+/**
+ * Sends a native WhatsApp Flow (`type: "flow"`, `flow_action: "navigate"`) with
+ * pre-injected zero-PII data so true calendar `DatePicker` & `CheckboxGroup` forms
+ * run without requiring an encrypted Data Exchange server.
+ */
+export async function sendWhatsAppFlow(
+  to: string,
+  payload: WhatsAppFlowPayloadInput,
+  cfg?: WhatsAppClientConfig
+): Promise<WhatsAppSendResult> {
+  return postGraphMessage(buildFlowPayload(to, payload), cfg);
+}
+
 export async function dispatchOutboundWhatsApp(
   to: string,
   message: OutboundWhatsAppMessage,

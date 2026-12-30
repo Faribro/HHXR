@@ -266,7 +266,7 @@ test("Pass 56.1: Exact screenshot replay ('Hi there, good morning') returns warm
   if (resSpm.reply?.kind === "buttons") {
     assert.deepEqual(
       resSpm.reply.buttons.map((b) => b.title),
-      ["MP Summary", "Pending Backlog", "Due Cases"]
+      ["Update Cases", "MP Summary", "Pending Backlog"]
     );
     for (const b of resSpm.reply.buttons) assert.ok(b.title.length <= 20);
   }

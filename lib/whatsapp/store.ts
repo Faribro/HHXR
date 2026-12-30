@@ -89,12 +89,29 @@ export interface WaProbeWorkflowItem {
   daysPending: number;
 }
 
+export interface WaLinelistCaseRef {
+  caseId: string;
+  shortId: string;
+  facility: string;
+  district: string;
+  screeningDate: string;
+  inSpmTracker: boolean;
+  currentStage: string;
+  daysElapsed: number | null;
+}
+
 export interface WaActiveWorkflow {
-  kind: "FOLLOWUP_PROBE";
+  kind: "FOLLOWUP_PROBE" | "INTERACTIVE_LINELIST";
   stateCode: string;
   queue: WaProbeWorkflowItem[];
   index: number;
   updatedAt: number;
+  monthFilter?: string;
+  facilityFilter?: string;
+  page?: number;
+  selectedCaseId?: string;
+  pendingAction?: "refer" | "tb_pos_p" | "tb_pos_ep" | "tb_neg" | "att_start" | "complete_tx";
+  linelistCases?: WaLinelistCaseRef[];
 }
 
 export const CONVERSATION_SCHEMA_VERSION = 2;
@@ -111,6 +128,40 @@ export interface WaConversationRecord {
 export const CONVERSATION_MAX_TURNS = 6;
 export const CONVERSATION_MAX_CHARS = 500;
 export const CONVERSATION_TTL_MS = 30 * 60 * 1000; // 30 minutes lazy expiry
+
+export function sanitizeActiveWorkflow(raw: WaActiveWorkflow): WaActiveWorkflow {
+  return {
+    kind: raw.kind,
+    stateCode: raw.stateCode.toUpperCase(),
+    queue: raw.queue.slice(0, 5).map((q) => ({
+      caseId: String(q.caseId).slice(0, 48),
+      facility: String(q.facility).slice(0, 80),
+      gapType: q.gapType,
+      daysPending: q.daysPending,
+    })),
+    index: Math.max(0, raw.index),
+    updatedAt: raw.updatedAt,
+    ...(raw.monthFilter ? { monthFilter: String(raw.monthFilter).slice(0, 16) } : {}),
+    ...(raw.facilityFilter ? { facilityFilter: String(raw.facilityFilter).slice(0, 64) } : {}),
+    ...(typeof raw.page === "number" ? { page: Math.max(0, raw.page) } : {}),
+    ...(raw.selectedCaseId ? { selectedCaseId: String(raw.selectedCaseId).slice(0, 48) } : {}),
+    ...(raw.pendingAction ? { pendingAction: raw.pendingAction } : {}),
+    ...(Array.isArray(raw.linelistCases) && raw.linelistCases.length > 0
+      ? {
+          linelistCases: raw.linelistCases.slice(0, 30).map((c) => ({
+            caseId: String(c.caseId).slice(0, 48),
+            shortId: String(c.shortId).slice(0, 10),
+            facility: String(c.facility).slice(0, 64),
+            district: String(c.district).slice(0, 48),
+            screeningDate: String(c.screeningDate).slice(0, 16),
+            inSpmTracker: Boolean(c.inSpmTracker),
+            currentStage: String(c.currentStage).slice(0, 40),
+            daysElapsed: typeof c.daysElapsed === "number" ? c.daysElapsed : null,
+          })),
+        }
+      : {}),
+  };
+}
 
 export function sanitizeConversationTurn(turn: WaConversationTurn): WaConversationTurn {
   // Collapse whitespace, strip potential CR/LF spam, and clamp to 500 chars
@@ -357,12 +408,7 @@ export class MemoryWhatsAppStore implements WhatsAppStore {
       ...rec,
       turns: rec.turns.map((t) => ({ ...t })),
       ...(rec.activeWorkflow
-        ? {
-            activeWorkflow: {
-              ...rec.activeWorkflow,
-              queue: rec.activeWorkflow.queue.slice(0, 5).map((q) => ({ ...q })),
-            },
-          }
+        ? { activeWorkflow: sanitizeActiveWorkflow(rec.activeWorkflow) }
         : {}),
     };
   }
@@ -371,20 +417,7 @@ export class MemoryWhatsAppStore implements WhatsAppStore {
     const bounded = record.turns
       .slice(-CONVERSATION_MAX_TURNS)
       .map(sanitizeConversationTurn);
-    const wf = record.activeWorkflow
-      ? {
-          kind: record.activeWorkflow.kind,
-          stateCode: record.activeWorkflow.stateCode.toUpperCase(),
-          queue: record.activeWorkflow.queue.slice(0, 5).map((q) => ({
-            caseId: String(q.caseId).slice(0, 48),
-            facility: String(q.facility).slice(0, 80),
-            gapType: q.gapType,
-            daysPending: q.daysPending,
-          })),
-          index: Math.max(0, record.activeWorkflow.index),
-          updatedAt: record.activeWorkflow.updatedAt,
-        }
-      : undefined;
+    const wf = record.activeWorkflow ? sanitizeActiveWorkflow(record.activeWorkflow) : undefined;
     this.conversations.set(record.waIdHash, {
       waIdHash: record.waIdHash,
       memorySchemaVersion: CONVERSATION_SCHEMA_VERSION,
@@ -587,20 +620,7 @@ export class FirestoreWhatsAppStore implements WhatsAppStore {
     const bounded = record.turns
       .slice(-CONVERSATION_MAX_TURNS)
       .map(sanitizeConversationTurn);
-    const wf = record.activeWorkflow
-      ? {
-          kind: record.activeWorkflow.kind,
-          stateCode: record.activeWorkflow.stateCode.toUpperCase(),
-          queue: record.activeWorkflow.queue.slice(0, 5).map((q) => ({
-            caseId: String(q.caseId).slice(0, 48),
-            facility: String(q.facility).slice(0, 80),
-            gapType: q.gapType,
-            daysPending: q.daysPending,
-          })),
-          index: Math.max(0, record.activeWorkflow.index),
-          updatedAt: record.activeWorkflow.updatedAt,
-        }
-      : undefined;
+    const wf = record.activeWorkflow ? sanitizeActiveWorkflow(record.activeWorkflow) : undefined;
     await this.putJson(
       "wa_conversations",
       record.waIdHash,

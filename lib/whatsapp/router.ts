@@ -46,6 +46,15 @@ import {
   type StagedEmailStore,
 } from "./emailStager.ts";
 import {
+  buildCaseLinelistList,
+  buildQuickDatePickerList,
+  buildScopePickerList,
+  buildStageActionButtons,
+  extractShortCaseId,
+  isInteractiveLinelistTrigger,
+  resolveCaseIdFromShortOrPosition,
+} from "./interactiveLinelist.ts";
+import {
   buildInactiveStateReply,
   buildSmallTalkOrSupportText,
   classifyAuthCommand,
@@ -81,6 +90,7 @@ import {
   executeRegisteredTool,
   getAllowedToolsForRole,
   getLlmToolsForUser,
+  parseMonthToIsoPrefix,
   type ToolContext,
   type WhatsAppDataProvider,
 } from "./tools/registry.ts";
@@ -144,6 +154,78 @@ export interface RouterOutcome {
   reason?: "duplicate" | "rate_limited";
   reply?: OutboundWhatsAppMessage;
   status: 200 | 400 | 403 | 404 | 409 | 429;
+}
+
+function mapActionAndDateToUpdateItem(
+  action: string,
+  caseId: string,
+  dateIso: string
+): Record<string, string> {
+  if (action === "refer") {
+    return { caseId, referralDate: dateIso };
+  }
+  if (action === "tb_pos_p") {
+    return { caseId, tbDiagnosed: "Yes", diagnosisDate: dateIso, tbType: "P" };
+  }
+  if (action === "tb_pos_ep") {
+    return { caseId, tbDiagnosed: "Yes", diagnosisDate: dateIso, tbType: "EP" };
+  }
+  if (action === "tb_neg") {
+    return { caseId, tbDiagnosed: "No", diagnosisDate: dateIso };
+  }
+  if (action === "att_start") {
+    return { caseId, attStartDate: dateIso };
+  }
+  if (action === "complete_tx") {
+    return { caseId, treatmentCompletionDate: dateIso, outcome: "Treatment Completed" };
+  }
+  return { caseId };
+}
+
+function normalizeCustomDateToIso(raw: string): string | null {
+  const s = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const dmy = /^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/.exec(s);
+  if (dmy) {
+    const dd = dmy[1]!.padStart(2, "0");
+    const mm = dmy[2]!.padStart(2, "0");
+    const yy = dmy[3]!.length === 2 ? `20${dmy[3]}` : dmy[3]!;
+    return `${yy}-${mm}-${dd}`;
+  }
+  return null;
+}
+
+async function loadZeroPiiLinelistCases(
+  data: WhatsAppDataProvider,
+  stateCode: string,
+  monthIso: string
+): Promise<import("./store.ts").WaLinelistCaseRef[]> {
+  if (data.listSuspectedCasesByMonth) {
+    const res = await data.listSuspectedCasesByMonth(stateCode, monthIso);
+    if (res && res.cases.length > 0) {
+      return res.cases.map((c) => ({
+        caseId: c.caseId,
+        shortId: extractShortCaseId(c.caseId),
+        facility: c.facility,
+        district: c.district,
+        screeningDate: c.screeningDate,
+        inSpmTracker: c.inSpmTracker,
+        currentStage: c.currentStage,
+        daysElapsed: c.daysElapsed,
+      }));
+    }
+  }
+  const due = await data.listDueCases(stateCode, "referral", 18);
+  return due.map((d) => ({
+    caseId: d.caseId,
+    shortId: extractShortCaseId(d.caseId),
+    facility: d.facility,
+    district: "",
+    screeningDate: "",
+    inSpmTracker: true,
+    currentStage: "NOT_REFERRED",
+    daysElapsed: d.daysOverdue,
+  }));
 }
 
 function formatProbePrompt(
@@ -312,9 +394,205 @@ export async function handleInboundWhatsAppEvent(
     nowMs: deps.nowMs,
   };
 
-  // 6. Interactive button / list reply dispatcher
+  // 6. Interactive button / list / Flow nfm_reply dispatcher
   if (event.kind === "interactive") {
     const id = event.actionId.trim();
+
+    if (event.interactiveType === "nfm_reply") {
+      if (user.role === "PM" || !user.canWriteSheets) {
+        return {
+          status: 403,
+          reply: { kind: "text", body: "Only authorized SPM / M&E editors can submit case updates." },
+        };
+      }
+      const resp = event.flowResponse || {};
+      const stateCode = String(resp.state_code || user.states[0] || "").trim().toUpperCase();
+      const rawIds = Array.isArray(resp.case_ids)
+        ? resp.case_ids.map((x) => String(x || "").trim().toUpperCase()).filter(Boolean)
+        : typeof resp.case_ids === "string" && resp.case_ids.trim()
+        ? [resp.case_ids.trim().toUpperCase()]
+        : [];
+      const action = String(resp.update_action || "refer").trim();
+      const dateRaw = String(resp.milestone_date || "").trim();
+      const dateIso = normalizeCustomDateToIso(dateRaw);
+      if (rawIds.length === 0 || !dateIso) {
+        return {
+          status: 400,
+          reply: { kind: "text", body: "Could not read selected case(s) or date from the form. Please try again." },
+        };
+      }
+      const r = await executeRegisteredTool("stage_batch_case_updates", toolCtx, {
+        stateCode,
+        updates: rawIds.slice(0, 5).map((cid) => mapActionAndDateToUpdateItem(action, cid, dateIso)),
+      });
+      return { status: r.status, reply: r.message };
+    }
+
+    if (id === "linelist:open" || id.startsWith("linelist:")) {
+      if (user.role === "PM" || !user.canWriteSheets) {
+        return {
+          status: 403,
+          reply: { kind: "text", body: "Interactive case update drawers are restricted to SPM / M&E editors." },
+        };
+      }
+      const sc = user.states[0] || "";
+      const conv = deps.store.getConversation ? await deps.store.getConversation(user.waIdHash, now) : null;
+      const wf = conv?.activeWorkflow?.kind === "INTERACTIVE_LINELIST" ? conv.activeWorkflow : undefined;
+
+      if (id === "linelist:open") {
+        const monthIso = new Date(now + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7);
+        const cases = await loadZeroPiiLinelistCases(deps.data, sc, monthIso);
+        if (cases.length === 0) {
+          return {
+            status: 200,
+            reply: { kind: "text", body: `No pending suspected cases found in ${sc} for ${monthIso}.` },
+          };
+        }
+        const nextWf: WaActiveWorkflow = {
+          kind: "INTERACTIVE_LINELIST",
+          stateCode: sc,
+          queue: [],
+          index: 0,
+          updatedAt: now,
+          monthFilter: monthIso,
+          page: 0,
+          linelistCases: cases,
+        };
+        if (deps.store.saveConversation) {
+          await deps.store.saveConversation({
+            waIdHash: user.waIdHash,
+            memorySchemaVersion: 2,
+            turns: conv?.turns ?? [],
+            activeWorkflow: nextWf,
+            updatedAt: now,
+            expiresAt: now + CONVERSATION_TTL_MS,
+          });
+        }
+        return { status: 200, reply: buildScopePickerList(sc, cases, monthIso) };
+      }
+
+      if (id.startsWith("linelist:scope:")) {
+        const allCases = wf?.linelistCases ?? [];
+        const isAll = id === "linelist:scope:all";
+        const facFilter = isAll ? undefined : id.slice("linelist:scope:fac:".length);
+        const filtered = facFilter
+          ? allCases.filter((c) => c.facility.toLowerCase().includes(facFilter.toLowerCase()))
+          : allCases;
+        if (wf && deps.store.saveConversation) {
+          await deps.store.saveConversation({
+            waIdHash: user.waIdHash,
+            memorySchemaVersion: 2,
+            turns: conv?.turns ?? [],
+            activeWorkflow: { ...wf, facilityFilter: facFilter, page: 0, updatedAt: now },
+            updatedAt: now,
+            expiresAt: now + CONVERSATION_TTL_MS,
+          });
+        }
+        return { status: 200, reply: buildCaseLinelistList(wf?.stateCode || sc, filtered, 0) };
+      }
+
+      if (id.startsWith("linelist:page:")) {
+        const page = Number(id.slice("linelist:page:".length)) || 0;
+        const allCases = wf?.linelistCases ?? [];
+        const filtered = wf?.facilityFilter
+          ? allCases.filter((c) => c.facility.toLowerCase().includes(wf.facilityFilter!.toLowerCase()))
+          : allCases;
+        if (wf && deps.store.saveConversation) {
+          await deps.store.saveConversation({
+            waIdHash: user.waIdHash,
+            memorySchemaVersion: 2,
+            turns: conv?.turns ?? [],
+            activeWorkflow: { ...wf, page, updatedAt: now },
+            updatedAt: now,
+            expiresAt: now + CONVERSATION_TTL_MS,
+          });
+        }
+        return { status: 200, reply: buildCaseLinelistList(wf?.stateCode || sc, filtered, page) };
+      }
+
+      if (id.startsWith("linelist:case:")) {
+        const caseId = id.slice("linelist:case:".length);
+        const allCases = wf?.linelistCases ?? [];
+        const foundIdx = allCases.findIndex((c) => c.caseId === caseId);
+        const found = foundIdx >= 0 ? allCases[foundIdx]! : undefined;
+        if (!found) {
+          return { status: 404, reply: { kind: "text", body: "That case expired from your drawer. Tap Update Cases to refresh." } };
+        }
+        if (wf && deps.store.saveConversation) {
+          await deps.store.saveConversation({
+            waIdHash: user.waIdHash,
+            memorySchemaVersion: 2,
+            turns: conv?.turns ?? [],
+            activeWorkflow: { ...wf, selectedCaseId: found.caseId, index: foundIdx, pendingAction: undefined, updatedAt: now },
+            updatedAt: now,
+            expiresAt: now + CONVERSATION_TTL_MS,
+          });
+        }
+        return { status: 200, reply: buildStageActionButtons(found) };
+      }
+
+      if (id.startsWith("linelist:act:")) {
+        const rest = id.slice("linelist:act:".length);
+        const colon = rest.indexOf(":");
+        const action = rest.slice(0, colon) as "refer" | "tb_pos_p" | "tb_pos_ep" | "tb_neg" | "att_start" | "complete_tx";
+        const caseId = rest.slice(colon + 1);
+        if (wf && deps.store.saveConversation) {
+          await deps.store.saveConversation({
+            waIdHash: user.waIdHash,
+            memorySchemaVersion: 2,
+            turns: conv?.turns ?? [],
+            activeWorkflow: { ...wf, selectedCaseId: caseId, pendingAction: action, updatedAt: now },
+            updatedAt: now,
+            expiresAt: now + CONVERSATION_TTL_MS,
+          });
+        }
+        return { status: 200, reply: buildQuickDatePickerList(action, caseId, now) };
+      }
+
+      if (id.startsWith("linelist:date:")) {
+        const parts = id.split(":");
+        const action = parts[2] || "refer";
+        const dateToken = parts[3] || "";
+        const caseId = parts.slice(4).join(":");
+        if (dateToken === "custom") {
+          return {
+            status: 200,
+            reply: {
+              kind: "text",
+              body: `Reply with the exact date for ${extractShortCaseId(caseId)} (e.g. 2026-01-18 or 18/01/2026):`,
+            },
+          };
+        }
+        const r = await executeRegisteredTool("stage_batch_case_updates", toolCtx, {
+          stateCode: wf?.stateCode || sc,
+          updates: [mapActionAndDateToUpdateItem(action, caseId, dateToken)],
+        });
+        return { status: r.status, reply: r.message };
+      }
+
+      if (id === "linelist:next") {
+        const allCases = wf?.linelistCases ?? [];
+        const nextIdx = (wf?.index ?? 0) + 1;
+        if (nextIdx >= allCases.length) {
+          return {
+            status: 200,
+            reply: { kind: "text", body: "You've walked through all queued cases! Say 'update cases' anytime to start another pass." },
+          };
+        }
+        const nextCase = allCases[nextIdx]!;
+        if (wf && deps.store.saveConversation) {
+          await deps.store.saveConversation({
+            waIdHash: user.waIdHash,
+            memorySchemaVersion: 2,
+            turns: conv?.turns ?? [],
+            activeWorkflow: { ...wf, selectedCaseId: nextCase.caseId, index: nextIdx, pendingAction: undefined, updatedAt: now },
+            updatedAt: now,
+            expiresAt: now + CONVERSATION_TTL_MS,
+          });
+        }
+        return { status: 200, reply: buildStageActionButtons(nextCase) };
+      }
+    }
 
     if (id === "auth:logout") {
       if (deps.store.clearConversation) {
@@ -1058,7 +1336,7 @@ export async function handleInboundWhatsAppEvent(
     });
     return { status: r.status, reply: r.message };
   }
-  if (lower.startsWith("update ")) {
+  if (lower.startsWith("update ") && !isInteractiveLinelistTrigger(rawText)) {
     const rest = rawText.slice(7).trim();
     const firstSpace = rest.indexOf(" ");
     if (firstSpace < 0) {
@@ -1163,6 +1441,84 @@ export async function handleInboundWhatsAppEvent(
         kind: "text",
         body: `Happy to help put together your meeting expense claim (${draft.claimId})!\nPlease share the Meeting Name, Dates, and City (for example: "National Review Meeting, Dec 28-29, New Delhi").`,
       },
+    };
+  }
+
+  // 7a-0b. Interactive Linelist short-code / positional alias / custom date handler
+  const ilConv = deps.store.getConversation
+    ? await deps.store.getConversation(user.waIdHash, now)
+    : null;
+  const activeIl = ilConv?.activeWorkflow?.kind === "INTERACTIVE_LINELIST" ? ilConv.activeWorkflow : undefined;
+  if (activeIl && user.role !== "PM" && user.canWriteSheets) {
+    if (activeIl.pendingAction && activeIl.selectedCaseId) {
+      const customIso = normalizeCustomDateToIso(rawText);
+      if (customIso) {
+        const r = await executeRegisteredTool("stage_batch_case_updates", toolCtx, {
+          stateCode: activeIl.stateCode,
+          updates: [mapActionAndDateToUpdateItem(activeIl.pendingAction, activeIl.selectedCaseId, customIso)],
+        });
+        return { status: r.status, reply: r.message };
+      }
+    }
+    const matched = resolveCaseIdFromShortOrPosition(rawText, activeIl.linelistCases ?? []);
+    if (matched) {
+      const foundIdx = (activeIl.linelistCases ?? []).findIndex((c) => c.caseId === matched.caseId);
+      if (deps.store.saveConversation) {
+        await deps.store.saveConversation({
+          waIdHash: user.waIdHash,
+          memorySchemaVersion: 2,
+          turns: ilConv?.turns ?? [],
+          activeWorkflow: { ...activeIl, selectedCaseId: matched.caseId, index: Math.max(0, foundIdx), pendingAction: undefined, updatedAt: now },
+          updatedAt: now,
+          expiresAt: now + CONVERSATION_TTL_MS,
+        });
+      }
+      return { status: 200, reply: buildStageActionButtons(matched) };
+    }
+  }
+
+  if (isInteractiveLinelistTrigger(rawText)) {
+    if (user.role === "PM" || !user.canWriteSheets) {
+      return {
+        status: 403,
+        reply: { kind: "text", body: "Interactive case update drawers are restricted to SPM / M&E editors. PM sessions are read-only." },
+      };
+    }
+    const sc = user.states[0] || "";
+    const parsedMonth = parseMonthToIsoPrefix(rawText, now);
+    const monthIso = parsedMonth || new Date(now + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7);
+    const cases = await loadZeroPiiLinelistCases(deps.data, sc, monthIso);
+    if (cases.length === 0) {
+      return {
+        status: 200,
+        reply: { kind: "text", body: `No pending suspected cases found in ${sc} for ${monthIso}.` },
+      };
+    }
+    const nextWf: WaActiveWorkflow = {
+      kind: "INTERACTIVE_LINELIST",
+      stateCode: sc,
+      queue: [],
+      index: 0,
+      updatedAt: now,
+      monthFilter: monthIso,
+      page: 0,
+      linelistCases: cases,
+    };
+    if (deps.store.saveConversation) {
+      await deps.store.saveConversation({
+        waIdHash: user.waIdHash,
+        memorySchemaVersion: 2,
+        turns: ilConv?.turns ?? [],
+        activeWorkflow: nextWf,
+        updatedAt: now,
+        expiresAt: now + CONVERSATION_TTL_MS,
+      });
+    }
+    return {
+      status: 200,
+      reply: parsedMonth
+        ? buildCaseLinelistList(sc, cases, 0)
+        : buildScopePickerList(sc, cases, monthIso),
     };
   }
 
