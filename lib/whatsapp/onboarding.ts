@@ -13,7 +13,11 @@ export interface ResolvedAclIdentity {
 export interface OnboardingDeps {
   store: WhatsAppStore;
   pepper: string;
-  resolveIdentityByEmail: (email: string) => Promise<ResolvedAclIdentity | null>;
+  resolveIdentityByEmail: (
+    email: string,
+    preferredRole?: WaRole,
+    preferredState?: string
+  ) => Promise<ResolvedAclIdentity | null>;
   sendOtpEmail: (params: {
     email: string;
     otp: string;
@@ -196,9 +200,20 @@ export async function handleUnboundOnboarding(
     return buildWelcomeMenuForRole(binding);
   }
 
-  // If user sends an email address, verify against live HHXR ACL & dispatch OTP
-  if (EMAIL_RE.test(trimmed)) {
-    const email = trimmed.toLowerCase();
+  // Support explicit role/state sign-in prefix: e.g. "SPM JK email@domain.com" or "PM email@domain.com"
+  const roleEmailMatch = trimmed.match(/^(?:(PM|SPM|M&E|ME)\s+(?:([A-Z]{2})\s+)?)?([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})$/i);
+  if (roleEmailMatch && EMAIL_RE.test(roleEmailMatch[3]!)) {
+    const rawRole = (roleEmailMatch[1] || "").toUpperCase();
+    const preferredRole: WaRole | undefined =
+      rawRole === "PM"
+        ? "PM"
+        : rawRole === "SPM"
+        ? "SPM"
+        : rawRole === "M&E" || rawRole === "ME"
+        ? "ME"
+        : undefined;
+    const preferredState = roleEmailMatch[2] ? roleEmailMatch[2].toUpperCase() : undefined;
+    const email = roleEmailMatch[3]!.toLowerCase();
     const rate = await deps.store.checkRateLimit(
       `otp:${waIdHash}`,
       OTP_RATE_MAX,
@@ -212,7 +227,7 @@ export async function handleUnboundOnboarding(
       };
     }
 
-    const identity = await deps.resolveIdentityByEmail(email);
+    const identity = await deps.resolveIdentityByEmail(email, preferredRole, preferredState);
     if (!identity) {
       await deps.store.appendAuditLog({
         id: `aud_${crypto.randomBytes(6).toString("hex")}`,
@@ -289,7 +304,7 @@ export async function handleUnboundOnboarding(
 
   return {
     kind: "text",
-    body: "Welcome to SAMADHAAN HHXR Assistant.\n\nTo sign in securely, reply with your official registered HHXR email address.",
+    body: "Welcome to SAMADHAAN HHXR Assistant.\n\nTo sign in securely, reply with your official registered HHXR email address (or e.g. 'SPM JK your@email.com' to pick a specific authorized role/state).",
   };
 }
 

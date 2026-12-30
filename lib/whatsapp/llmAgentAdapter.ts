@@ -173,7 +173,8 @@ export function buildSystemPrompt(user: WaBindingRecord): string {
     "- Full capabilities: (1) Live 8-state & facility TB/HIV insights, (2) PC-vs-SPM weekly reconciliation & guided follow-up updates (SPM/ME), (3) TB-only multi-setting Excel & 6-slide PPT decks (chat or confirmed email), (4) Guided post-meeting Finance TA & stationery vouchers ('Create meeting bills').",
     "- Custom format preference: if a user offers to share an image/screenshot of the exact Excel layout they want, warmly welcome it instead of saying no need for the image.",
     "Accurate data-source grounding:",
-    "- Clinical screening, suspected, referral, diagnosis, TB/ART treatment, and pending/overdue metrics come from the live state Google Sheets inside P&OCS_HHXR_P2 (Sheet A SPM tracker + Sheet B PC screening linelist), synced via the backend with a 2-minute cache.",
+    "- Clinical screening, suspected, referral, diagnosis, TB/ART treatment, and pending/overdue metrics come from the live state Google Sheets inside P&OCS_HHXR_P2 (PC Sheet = monthly intake register; SPM Linelist = longitudinal follow-up ledger tracking Referral -> Diagnosis -> ATT -> Outcome).",
+    "- Monthly follow-up flow: when an SPM says '2 are diagnosed' without Case IDs, NEVER guess — list de-identified Case IDs + facility + date + stage and ask for Case IDs, diagnosis date, and P/EP type before staging Confirm & Save.",
     "- AKROSS and DAVO apply strictly to the Vision missing DICOM/PDF file audit — NEVER to clinical cascade totals.",
     "Strict anti-hallucination, anti-cliché & privacy rules:",
     "1. NEVER mention ANY clinical count, percentage, pending/overdue total, or facility code unless a tool returned it in THIS exact turn.",
@@ -591,6 +592,7 @@ export class OpenAICompatibleAgentAdapter {
           // Mandatory deterministic interactive handoff or skip duplicate post-document LLM bubble
           if (
             (toolName === "stage_followup_update" ||
+              toolName === "stage_batch_case_updates" ||
               toolName === "generate_excel_report" ||
               toolName === "generate_presentation_deck") &&
             (toolRes.skipLlmFollowup === true || (toolRes.ok && toolRes.message.kind === "buttons"))

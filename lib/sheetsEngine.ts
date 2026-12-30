@@ -1154,3 +1154,132 @@ export async function updateFollowUpRow(
     record: updatedRecord,
   };
 }
+
+/**
+ * Promotes a PC-only suspected case into the state's `SPM Linelist` (32-column A:AF schema)
+ * strictly server-side so immutable demographic fields never leave the backend or touch LLM/WhatsApp.
+ */
+export async function promotePcCaseToSpmRow(
+  params: {
+    stateCode: string;
+    caseId: string;
+    patch: Record<string, string>;
+  },
+  actorEmail: string
+): Promise<{ success: true; mode: "sheets" | "memory"; rowNumber: number; stateCode: string; caseId: string }> {
+  const cache = await getEngineCache();
+  const stateKey = params.stateCode.toUpperCase();
+  const state = cache.states.get(stateKey);
+  if (!state) {
+    throw new Error(`State '${stateKey}' not found.`);
+  }
+  const normId = normalizeInmateId(params.caseId);
+  const existing = state.records.find((r) => r.normalizedId === normId);
+  if (!existing) {
+    throw new Error(`Case '${params.caseId}' not found in ${stateKey} PC sheet.`);
+  }
+  if (existing.spmSheetRowIndex) {
+    // Already exists in SPM Linelist — update in place instead of creating duplicate
+    const upd = await updateFollowUpRow(
+      {
+        stateCode: stateKey,
+        inmateId: existing.inmateId,
+        spmSheetRowIndex: existing.spmSheetRowIndex,
+        spmTabName: existing.spmTabName || undefined,
+        ...params.patch,
+      },
+      actorEmail
+    );
+    return {
+      success: true,
+      mode: upd.mode,
+      rowNumber: upd.updatedRowIndex,
+      stateCode: stateKey,
+      caseId: existing.inmateId,
+    };
+  }
+
+  const p = params.patch;
+  const toDmy = (iso?: string) => {
+    const s = String(iso || "").trim();
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : s;
+  };
+  const auditNote = `Promoted from PC via HHXR (${actorEmail}, ${formatAuditTimestampIst()})`;
+  const row32: string[] = [
+    existing.updatedBy || "PC Staff",
+    state.manifest.name,
+    existing.district || "",
+    existing.prisonFacility || "",
+    "Prison",
+    toDmy(existing.cxrDate) || existing.cxrDateDisplay || "",
+    existing.inmateId,
+    existing.patientName || "", // Server-side copy only — never touches LLM or WhatsApp
+    "",
+    "",
+    "",
+    existing.age || "",
+    existing.sex || "",
+    "",
+    "",
+    existing.cxrResult === "Presumptive" ? "Suspected TB Case" : existing.cxrResult,
+    "",
+    "No",
+    toDmy(p.referralDate || existing.referralDate),
+    p.referralFacility || existing.referralFacility || "",
+    p.tbDiagnosed || existing.tbDiagnosed || "",
+    toDmy(p.diagnosisDate || existing.diagnosisDate),
+    p.tbType || existing.tbType || "",
+    toDmy(p.attStartDate || p.tbTreatmentDate || existing.tbTreatmentDate),
+    toDmy(p.treatmentCompletionDate || existing.treatmentCompletionDate),
+    existing.hivStatus || "",
+    "",
+    existing.artNumber || "",
+    p.nikshayId || existing.nikshayId || "",
+    toDmy(existing.registrationDate),
+    p.remarks || existing.remarks || "",
+    auditNote,
+  ];
+  while (row32.length < 32) row32.push("");
+
+  let mode: "sheets" | "memory" = "memory";
+  let rowNumber = 0;
+
+  if (cache.dataSource !== "demo" && state.manifest.spmTracker && state.spmTabName) {
+    const tab = state.spmTabName.replace(/'/g, "''");
+    const exJson = (await googleApiFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${state.manifest.spmTracker.id}/values/${encodeURIComponent(`'${tab}'!A1:A2000`)}`
+    )) as { values?: unknown[][] };
+    const nextRow = (exJson.values?.length || 3) + 1;
+    const range = `'${tab}'!A${nextRow}:AF${nextRow}`;
+    await googleApiFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${state.manifest.spmTracker.id}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ range, values: [row32] }),
+      }
+    );
+    mode = "sheets";
+    rowNumber = nextRow;
+  }
+
+  return {
+    success: true,
+    mode,
+    rowNumber,
+    stateCode: stateKey,
+    caseId: existing.inmateId,
+  };
+}
+
+/**
+ * Forces a fresh live read on the next request after a committed WhatsApp write/promotion.
+ */
+export function invalidateStateCache(stateCode?: string): void {
+  if (store) {
+    store.compiledExpiresAt = 0;
+    if (!stateCode) {
+      store.memoryCache = null;
+    }
+  }
+}

@@ -48,6 +48,7 @@ export interface CaseSnapshot {
   fields: Record<WritableFieldKey, string>;
   daysSinceLastEvent: number;
   dueCategory: "referral" | "test_result" | "att_init" | "none";
+  inSpmTracker?: boolean;
 }
 
 export interface StateDetailSummary {
@@ -73,6 +74,16 @@ import {
   STAGED_EMAIL_TTL_MS,
   type StagedEmailStore,
 } from "../emailStager.ts";
+import {
+  computeFollowupStatus,
+  validateFollowupTransition,
+  type FollowupStage,
+} from "../../clinical/followupStatusEngine.ts";
+import {
+  getFollowupEventLedger,
+  hashActorEmail,
+  type FollowupEventLedgerStore,
+} from "../followupEventLedger.ts";
 import { lookupProgramKnowledge } from "../okfKnowledge.ts";
 import type { PendingReasonsSummary } from "../metricsHelpers.ts";
 import {
@@ -155,6 +166,74 @@ export interface WhatsAppDataProvider {
     actorEmail: string;
   }): Promise<void>;
   invalidateStateCache?(stateCode: string): Promise<void> | void;
+  promotePcCaseToSpm?(params: {
+    stateCode: string;
+    caseId: string;
+    patch: Record<string, string>;
+    actorEmail: string;
+  }): Promise<{ success: true; mode: "sheets" | "memory"; rowNumber: number; stateCode: string; caseId: string }>;
+  listSuspectedCasesByMonth?(
+    stateCode: string,
+    monthIsoPrefix: string,
+    stageFilter?: FollowupStage
+  ): Promise<{
+    stateCode: string;
+    month: string;
+    screened: number;
+    normal: number;
+    suspected: number;
+    inSpmTrackerCount: number;
+    missingFromSpmCount: number;
+    stageCounts: Record<string, number>;
+    cases: Array<{
+      caseId: string;
+      facility: string;
+      district: string;
+      screeningDate: string;
+      inSpmTracker: boolean;
+      currentStage: FollowupStage;
+      gapClass: string;
+      actionRequired: string;
+      daysElapsed: number | null;
+    }>;
+  } | null>;
+  lookupCaseSnapshotIncludingPc?(stateCode: string, caseId: string): Promise<CaseSnapshot | null>;
+}
+
+export function parseMonthToIsoPrefix(raw: string, nowMs = Date.now()): string | null {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return null;
+  const iso = /^(\d{4})-(\d{1,2})$/.exec(s);
+  if (iso) {
+    const mm = Number(iso[2]);
+    if (mm >= 1 && mm <= 12) return `${iso[1]}-${String(mm).padStart(2, "0")}`;
+  }
+  const monthNames: Record<string, string> = {
+    jan: "01", january: "01",
+    feb: "02", february: "02",
+    mar: "03", march: "03",
+    apr: "04", april: "04",
+    may: "05",
+    jun: "06", june: "06",
+    jul: "07", july: "07",
+    aug: "08", august: "08",
+    sep: "09", sept: "09", september: "09",
+    oct: "10", october: "10",
+    nov: "11", november: "11",
+    dec: "12", december: "12",
+  };
+  const mMatch = s.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b(?:\s*['’]?\s*(\d{2}|\d{4}))?/i);
+  if (mMatch) {
+    const mm = monthNames[mMatch[1]!.toLowerCase()];
+    if (mm) {
+      let yr = String(new Date(nowMs + 5.5 * 60 * 60 * 1000).getUTCFullYear());
+      if (mMatch[2]) {
+        yr = mMatch[2].length === 2 ? `20${mMatch[2]}` : mMatch[2];
+      }
+      return `${yr}-${mm}`;
+    }
+  }
+  return null;
 }
 
 export interface ToolContext {
@@ -163,7 +242,9 @@ export interface ToolContext {
   data: WhatsAppDataProvider;
   writeMode: "dry-run" | "live";
   writeLedger?: WriteLedgerStore;
+  followupEventLedger?: FollowupEventLedgerStore;
   stagedEmailStore?: StagedEmailStore;
+  pepper?: string;
   sendDocumentToUser?: (doc: {
     buffer: Buffer;
     filename: string;
@@ -1187,6 +1268,271 @@ export const WHATSAPP_TOOL_REGISTRY: readonly RegisteredWhatsAppTool[] = [
     },
   },
   {
+    name: "list_suspected_cases_by_month",
+    description: "Returns non-PII monthly TB screening breakdown (PC screened, normal, suspected, already in SPM tracker, missing from SPM tracker) and up to 15 de-identified suspected Case IDs with their exact longitudinal FollowupStage, gapClass, and actionRequired. Accepts month like '2026-01', 'Jan 26', or 'January'.",
+    allowedRoles: ["PM", "SPM", "ME"],
+    parametersSchema: {
+      type: "object",
+      properties: {
+        stateCode: { type: "string" },
+        month: { type: "string" },
+        stageFilter: { type: "string" },
+      },
+      required: ["month"],
+    },
+    async execute(ctx, args) {
+      const requested = String(args.stateCode || ctx.user.states[0] || "").trim().toUpperCase();
+      let scopeCode: string | null = null;
+      if (ctx.user.role === "PM") {
+        scopeCode = requested && requested !== "ALL" ? requested : null;
+      } else {
+        scopeCode = assertStateScope(ctx.user, requested);
+      }
+      if (!scopeCode) {
+        return denyResult(
+          403,
+          "CROSS_STATE_FORBIDDEN",
+          ctx.user.role === "PM"
+            ? "Please specify an active state code (GA, GJ, JK, MP, MH, MN, MZ, UK)."
+            : `Access denied for state ${requested}. You are scoped to: ${ctx.user.states.join(", ")}.`
+        );
+      }
+      const now = (ctx.nowMs ?? Date.now)();
+      const monthIso = parseMonthToIsoPrefix(String(args.month || ""), now);
+      if (!monthIso) {
+        return denyResult(400, "INVALID_MONTH", "Could not parse month. Try 'January 2026', 'Jan 26', or '2026-01'.");
+      }
+      if (!ctx.data.listSuspectedCasesByMonth) {
+        return denyResult(404, "MONTHLY_QUERY_UNAVAILABLE", "Monthly dual-sheet query is unavailable right now.");
+      }
+      const stageFilterRaw = String(args.stageFilter || "").trim().toUpperCase();
+      const stageFilter = stageFilterRaw ? (stageFilterRaw as FollowupStage) : undefined;
+      const summary = await ctx.data.listSuspectedCasesByMonth(scopeCode, monthIso, stageFilter);
+      if (!summary) {
+        return denyResult(404, "STATE_NOT_FOUND", `State ${scopeCode} not found.`);
+      }
+
+      const stageLine = Object.entries(summary.stageCounts)
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(" | ");
+      const lines = [
+        `${summary.stateCode} · ${summary.month} Screening & Dual-Sheet Summary`,
+        `Screened: ${fmt(summary.screened)} | Normal: ${fmt(summary.normal)} | Suspected TB: ${fmt(summary.suspected)}`,
+        `In SPM Tracker: ${fmt(summary.inSpmTrackerCount)} | Missing in SPM (PC only): ${fmt(summary.missingFromSpmCount)}`,
+      ];
+      if (stageLine) lines.push(`Stages: ${stageLine}`);
+      if (summary.cases.length > 0) {
+        lines.push("");
+        lines.push("Suspected Cases (de-identified):");
+        for (const c of summary.cases.slice(0, 15)) {
+          const trackerTag = c.inSpmTracker ? "In SPM" : "PC only";
+          lines.push(
+            `• ${c.caseId} | ${c.facility} (${c.screeningDate || "—"}) | ${trackerTag} | ${c.currentStage} -> ${c.actionRequired}`
+          );
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        message: { kind: "text", body: lines.join("\n") },
+      };
+    },
+  },
+  {
+    name: "stage_batch_case_updates",
+    description: "Validates and stages 1 to 5 longitudinal TB case updates (including automatic promotion of PC-only suspects into SPM Linelist) behind ONE combined HITL Confirm & Save card. Enforces clinical transition rules.",
+    allowedRoles: ["SPM", "ME"],
+    parametersSchema: {
+      type: "object",
+      properties: {
+        stateCode: { type: "string" },
+        updates: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              caseId: { type: "string" },
+              referralDate: { type: "string" },
+              referralFacility: { type: "string" },
+              tbDiagnosed: { type: "string" },
+              diagnosisDate: { type: "string" },
+              tbType: { type: "string" },
+              attStartDate: { type: "string" },
+              treatmentCompletionDate: { type: "string" },
+              outcome: { type: "string" },
+              nikshayId: { type: "string" },
+              remarks: { type: "string" },
+            },
+            required: ["caseId"],
+          },
+        },
+      },
+      required: ["stateCode", "updates"],
+    },
+    async execute(ctx, args) {
+      if (ctx.user.role === "PM") {
+        return denyResult(403, "FORBIDDEN_WRITE_PM", "Program Manager (PM) sessions are strictly read-only.");
+      }
+      if (!ctx.user.canWriteSheets) {
+        return denyResult(403, "READ_ONLY_TIER", "Your account has Viewer-only access on this state sheet.");
+      }
+      const requested = String(args.stateCode || "").trim().toUpperCase();
+      const allowed = assertStateScope(ctx.user, requested);
+      if (!allowed) {
+        return denyResult(403, "CROSS_STATE_FORBIDDEN", `Access denied for state ${requested}.`);
+      }
+      const rawUpdates = Array.isArray(args.updates) ? args.updates : [];
+      if (rawUpdates.length === 0 || rawUpdates.length > 5) {
+        return denyResult(400, "INVALID_BATCH_SIZE", "Batch updates must include between 1 and 5 cases.");
+      }
+      const now = (ctx.nowMs ?? Date.now)();
+      const lookup = ctx.data.lookupCaseSnapshotIncludingPc ?? ctx.data.lookupCaseById;
+
+      const batchItems: import("../store.ts").WaPendingBatchItem[] = [];
+      const cardLines: string[] = [];
+
+      for (const rawItem of rawUpdates) {
+        const u = rawItem as Record<string, unknown>;
+        const caseId = String(u.caseId || "").trim().toUpperCase();
+        if (!caseId) return denyResult(400, "MISSING_CASE_ID", "Every update item requires a Case ID.");
+
+        const snap = await lookup.call(ctx.data, allowed, caseId);
+        if (!snap) {
+          return denyResult(404, "CASE_NOT_FOUND", `Case ${caseId} not found in ${allowed} PC or SPM sheets.`);
+        }
+        const inSpm = snap.inSpmTracker !== false && snap.rowNumber > 0;
+        const currentFields = {
+          inSpmTracker: inSpm,
+          screeningDate: snap.screeningDate,
+          referralDate: snap.fields.referralDate,
+          referralFacility: snap.fields.referralFacility,
+          tbDiagnosed: snap.fields.tbDiagnosed,
+          diagnosisDate: snap.fields.diagnosisDate,
+          tbType: "",
+          attStartDate: snap.fields.tbTreatmentDate,
+        };
+        const fromStatus = computeFollowupStatus(currentFields, now);
+
+        const validation = validateFollowupTransition(
+          currentFields,
+          {
+            referralDate: u.referralDate ? String(u.referralDate) : undefined,
+            referralFacility: u.referralFacility ? String(u.referralFacility) : undefined,
+            tbDiagnosed: u.tbDiagnosed ? String(u.tbDiagnosed) : undefined,
+            diagnosisDate: u.diagnosisDate ? String(u.diagnosisDate) : undefined,
+            tbType: u.tbType ? String(u.tbType) : undefined,
+            attStartDate: u.attStartDate ? String(u.attStartDate) : undefined,
+            treatmentCompletionDate: u.treatmentCompletionDate ? String(u.treatmentCompletionDate) : undefined,
+            outcome: u.outcome ? String(u.outcome) : undefined,
+            nikshayId: u.nikshayId ? String(u.nikshayId) : undefined,
+            remarks: u.remarks ? String(u.remarks) : undefined,
+          },
+          now
+        );
+        if (!validation.ok) {
+          return denyResult(400, validation.code, `${caseId}: ${validation.reason}`);
+        }
+        const np = validation.normalizedPatch;
+        const patch: Record<string, string> = {};
+        if (np.referralDate) {
+          patch.referralDate = np.referralDate;
+          patch.referralStatus = "Referred";
+        }
+        if (np.referralFacility) patch.referralFacility = neutralizeFormulaInjection(np.referralFacility).slice(0, 120);
+        if (np.tbDiagnosed) {
+          patch.tbDiagnosed = np.tbDiagnosed;
+          patch.testResult = np.tbDiagnosed;
+        }
+        if (np.diagnosisDate) patch.diagnosisDate = np.diagnosisDate;
+        if (np.tbType) patch.tbType = np.tbType;
+        if (np.attStartDate) {
+          patch.tbTreatmentDate = np.attStartDate;
+          patch.tbTreatmentStatus = "Initiated";
+        }
+        if (np.treatmentCompletionDate) patch.treatmentCompletionDate = np.treatmentCompletionDate;
+        if (np.nikshayId) patch.nikshayId = neutralizeFormulaInjection(np.nikshayId).slice(0, 40);
+        if (np.outcome || np.remarks) {
+          const joined = [np.remarks, np.outcome ? `Final Outcome: ${np.outcome}` : ""].filter(Boolean).join(" | ");
+          patch.remarks = neutralizeFormulaInjection(joined).slice(0, 240);
+        }
+
+        const toStatus = computeFollowupStatus(
+          {
+            ...currentFields,
+            inSpmTracker: true,
+            referralDate: patch.referralDate ?? currentFields.referralDate,
+            referralFacility: patch.referralFacility ?? currentFields.referralFacility,
+            tbDiagnosed: patch.tbDiagnosed ?? currentFields.tbDiagnosed,
+            diagnosisDate: patch.diagnosisDate ?? currentFields.diagnosisDate,
+            tbType: patch.tbType ?? currentFields.tbType,
+            attStartDate: patch.tbTreatmentDate ?? currentFields.attStartDate,
+            treatmentCompletionDate: patch.treatmentCompletionDate,
+            finalOutcome: np.outcome,
+          },
+          now
+        );
+
+        const actionType = inSpm ? "UPDATE" : "PROMOTE_FROM_PC";
+        batchItems.push({
+          caseId: snap.caseId,
+          actionType,
+          sheetId: snap.sheetId,
+          tabName: snap.tabName,
+          rowNumber: snap.rowNumber,
+          expectedRowHash: computeRowHash(snap.fields),
+          fromStage: fromStatus.stage,
+          toStage: toStatus.stage,
+          patch,
+        });
+        const tag = actionType === "PROMOTE_FROM_PC" ? "PROMOTE+SAVE" : "UPDATE";
+        cardLines.push(`• ${snap.caseId} [${tag}]: ${fromStatus.stage} → ${toStatus.stage}`);
+      }
+
+      const token = crypto.randomBytes(8).toString("hex");
+      const first = batchItems[0]!;
+      const pending: WaPendingWriteRecord = {
+        token,
+        waIdHash: ctx.user.waIdHash,
+        email: ctx.user.email,
+        role: ctx.user.role,
+        stateCode: allowed,
+        sheetId: first.sheetId,
+        tabName: first.tabName,
+        rowNumber: first.rowNumber,
+        rowKey: batchItems.map((b) => b.caseId).join(","),
+        expectedRowHash: first.expectedRowHash,
+        patch: first.patch,
+        beforeSnapshot: {},
+        afterSnapshot: {},
+        batchItems,
+        expiresAt: now + PENDING_WRITE_TTL_MS,
+        consumed: false,
+      };
+      await ctx.store.savePendingWrite(pending);
+
+      const modeTag = ctx.writeMode === "live" ? "LIVE WRITE" : "DRY RUN";
+      return {
+        ok: true,
+        status: 200,
+        skipLlmFollowup: true,
+        message: {
+          kind: "buttons",
+          header: `[${modeTag}] Confirm ${batchItems.length} Case(s)`,
+          body: [
+            `State: ${allowed}`,
+            ...cardLines,
+            "",
+            "Expires in 5 min. Tap below to commit all atomically or cancel.",
+          ].join("\n").slice(0, 1020),
+          buttons: [
+            { id: `confirm:${token}`, title: "Confirm & Save" },
+            { id: `cancel:${token}`, title: "Cancel" },
+          ],
+        },
+      };
+    },
+  },
+  {
     name: "stage_followup_update",
     description: "Validates and stages a two-step Sheet A follow-up update with Before->After confirmation.",
     allowedRoles: ["SPM", "ME"],
@@ -1340,6 +1686,93 @@ export const WHATSAPP_TOOL_REGISTRY: readonly RegisteredWhatsAppTool[] = [
         return denyResult(403, "CROSS_STATE_FORBIDDEN", `Access denied for state ${pending.stateCode}.`);
       }
 
+      // Batch update / PC-to-SPM promotion path
+      if (Array.isArray(pending.batchItems) && pending.batchItems.length > 0) {
+        const isLive = ctx.writeMode === "live";
+        const ledger = ctx.writeLedger ?? getWriteLedgerStore();
+        const eventLedger = ctx.followupEventLedger ?? getFollowupEventLedger();
+        const idempotencyKey = buildWriteIdempotencyKey(token, ctx.user.waIdHash);
+        const allFields = [...new Set(pending.batchItems.flatMap((b) => Object.keys(b.patch)))];
+        const lock = await ledger.acquireOrGet({
+          idempotencyKey,
+          mode: isLive ? "live" : "dry-run",
+          stateCode: pending.stateCode,
+          changedFields: allFields,
+          waIdHashPrefix: ctx.user.waIdHash.slice(0, 8),
+          createdAt: now,
+          expiresAt: now + LEDGER_TTL_MS,
+        });
+        if (!lock.acquired) {
+          return {
+            ok: true,
+            status: 200,
+            message: {
+              kind: "text",
+              body: `This batch update (${pending.rowKey}) was already processed — no duplicate sheet write was made.`,
+            },
+          };
+        }
+
+        const actorEmailHash = hashActorEmail(ctx.user.email, ctx.pepper || "");
+        const results: string[] = [];
+        try {
+          for (const item of pending.batchItems) {
+            if (isLive) {
+              if (item.actionType === "PROMOTE_FROM_PC" && ctx.data.promotePcCaseToSpm) {
+                await ctx.data.promotePcCaseToSpm({
+                  stateCode: pending.stateCode,
+                  caseId: item.caseId,
+                  patch: item.patch,
+                  actorEmail: ctx.user.email,
+                });
+              } else {
+                await ctx.data.applySheetWrite({
+                  stateCode: pending.stateCode,
+                  sheetId: item.sheetId,
+                  tabName: item.tabName,
+                  rowNumber: item.rowNumber,
+                  caseId: item.caseId,
+                  patch: item.patch,
+                  actorEmail: ctx.user.email,
+                });
+              }
+            }
+            await eventLedger.append({
+              eventId: `fe_${crypto.randomBytes(6).toString("hex")}`,
+              caseId: item.caseId,
+              stateCode: pending.stateCode,
+              actionType: item.actionType,
+              fromStage: item.fromStage as FollowupStage,
+              toStage: item.toStage as FollowupStage,
+              updatedFields: Object.keys(item.patch),
+              actorEmailHash,
+              committedAt: now,
+              ledgerKey: idempotencyKey,
+            });
+            results.push(
+              `• ${item.caseId} (${item.actionType === "PROMOTE_FROM_PC" ? "Promoted from PC" : "Updated"}): ${item.toStage}`
+            );
+          }
+          if (isLive && ctx.data.invalidateStateCache) {
+            await ctx.data.invalidateStateCache(pending.stateCode);
+          }
+          await ledger.markCommitted(idempotencyKey, now);
+        } catch (err) {
+          await ledger.markFailed(idempotencyKey, err instanceof Error ? err.name : "BATCH_WRITE_ERROR", now);
+          throw err;
+        }
+        await ctx.store.markPendingWriteConsumed(token);
+        const prefix = isLive ? "Saved to SPM Linelist" : "[DRY RUN] Validated batch";
+        return {
+          ok: true,
+          status: 200,
+          message: {
+            kind: "text",
+            body: `${prefix} (${pending.stateCode}):\n${results.join("\n")}`,
+          },
+        };
+      }
+
       // Optimistic concurrency re-check against live Sheet A row
       const live = await ctx.data.lookupCaseById(pending.stateCode, pending.rowKey);
       if (!live) {
@@ -1419,6 +1852,35 @@ export const WHATSAPP_TOOL_REGISTRY: readonly RegisteredWhatsAppTool[] = [
           }
         }
         await ledger.markCommitted(idempotencyKey, now);
+        const eventLedger = ctx.followupEventLedger ?? getFollowupEventLedger();
+        await eventLedger.append({
+          eventId: `fe_${crypto.randomBytes(6).toString("hex")}`,
+          caseId: pending.rowKey,
+          stateCode: pending.stateCode,
+          actionType: "UPDATE",
+          fromStage: computeFollowupStatus({
+            inSpmTracker: true,
+            screeningDate: live.screeningDate,
+            referralDate: live.fields.referralDate,
+            referralFacility: live.fields.referralFacility,
+            tbDiagnosed: live.fields.tbDiagnosed,
+            diagnosisDate: live.fields.diagnosisDate,
+            attStartDate: live.fields.tbTreatmentDate,
+          }, now).stage,
+          toStage: computeFollowupStatus({
+            inSpmTracker: true,
+            screeningDate: live.screeningDate,
+            referralDate: pending.patch.referralDate ?? live.fields.referralDate,
+            referralFacility: pending.patch.referralFacility ?? live.fields.referralFacility,
+            tbDiagnosed: pending.patch.tbDiagnosed ?? live.fields.tbDiagnosed,
+            diagnosisDate: pending.patch.diagnosisDate ?? live.fields.diagnosisDate,
+            attStartDate: pending.patch.tbTreatmentDate ?? live.fields.tbTreatmentDate,
+          }, now).stage,
+          updatedFields: Object.keys(pending.patch),
+          actorEmailHash: hashActorEmail(ctx.user.email, ctx.pepper || ""),
+          committedAt: now,
+          ledgerKey: idempotencyKey,
+        });
       } catch (err) {
         const errCode = err instanceof Error ? err.name : "WRITE_ERROR";
         await ledger.markFailed(idempotencyKey, errCode, now);
@@ -1473,7 +1935,7 @@ export function getLlmToolsForUser(user: WaBindingRecord): AgentToolDescriptor[]
   return WHATSAPP_TOOL_REGISTRY.filter((t) => {
     if (t.name === "commit_staged_update") return false;
     if (!t.allowedRoles.includes(user.role)) return false;
-    if (t.name === "stage_followup_update") {
+    if (t.name === "stage_followup_update" || t.name === "stage_batch_case_updates") {
       return user.role !== "PM" && user.canWriteSheets === true;
     }
     return true;

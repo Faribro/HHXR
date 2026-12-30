@@ -110,7 +110,11 @@ export interface RouterDeps {
   data: WhatsAppDataProvider;
   pepper: string;
   writeMode: "dry-run" | "live";
-  resolveIdentityByEmail: (email: string) => Promise<ResolvedAclIdentity | null>;
+  resolveIdentityByEmail: (
+    email: string,
+    preferredRole?: WaRole,
+    preferredState?: string
+  ) => Promise<ResolvedAclIdentity | null>;
   sendOtpEmail: (params: {
     email: string;
     otp: string;
@@ -286,6 +290,7 @@ export async function handleInboundWhatsAppEvent(
     store: deps.store,
     data: deps.data,
     writeMode: deps.writeMode,
+    pepper: deps.pepper,
     stagedEmailStore: deps.stagedEmailStore,
     sendDocumentToUser: async (doc: {
       buffer: Buffer;
@@ -1449,6 +1454,7 @@ export async function executeConversationalTurnForBoundUser(
     store: deps.store,
     data: deps.data,
     writeMode: deps.writeMode,
+    pepper: deps.pepper,
     stagedEmailStore: deps.stagedEmailStore,
     sendDocumentToUser: async (doc: {
       buffer: Buffer;

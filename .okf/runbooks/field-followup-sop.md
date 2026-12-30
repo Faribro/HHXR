@@ -47,3 +47,9 @@ keywords: sop, runbook, field followup, commands, start, menu, reset, new chat, 
 - Finance data stays strictly isolated from clinical `P&OCS_HHXR_P2` patient records.
 
 Related: [Overdue Thresholds & Backlogs](../metrics/overdue-and-backlogs.md) | [RBAC & Write Safety Policy](../policies/rbac-and-write-safety.md)
+
+## Longitudinal TB Follow-Up Lifecycle (Dual-Sheet)
+- **PC Sheet (`Patient_Linelist_TB_*`)** is the monthly intake register (Normal + Suspected TB cases).
+- **SPM Linelist** is the longitudinal follow-up ledger tracking Referral -> Diagnosis -> ATT -> Completion/Outcome.
+- Computed stages: `NOT_REFERRED`, `REFERRED_AWAITING_DIAGNOSIS`, `TB_NEGATIVE_CLOSED`, `TB_POSITIVE_AWAITING_ATT`, `ATT_INITIATED_ONGOING`, `TREATMENT_COMPLETED`, `OUTCOME_RECORDED`.
+- Updating PC-only suspected cases promotes them safely server-side into `SPM Linelist` (immutable demographics never touch LLM/WhatsApp) behind 1 combined `Confirm & Save` card, logging zero-PII transitions to append-only `wa_followup_events`.

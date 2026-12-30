@@ -51,6 +51,7 @@ export interface SheetAclResolverDeps {
   cacheTtlMs?: number;
   staleMaxMs?: number;
   pmAllowlistEmails?: string[];
+  testSpmMap?: Record<string, string[]>;
   logger?: {
     warn: (msg: string) => void;
   };
@@ -285,6 +286,46 @@ function getPmAllowlist(override?: string[]): Set<string> | null {
       .filter(Boolean);
   if (list.length === 0) return null;
   return new Set(list.map((e) => e.trim().toLowerCase()));
+}
+
+/**
+ * Parses optional `AUTH_TEST_SPM_MAP_JSON` (e.g. `{"faridsayyed1010@gmail.com":["JK"]}`)
+ * so designated sandbox testers can sign in under `SPM` strictly locked to mapped state(s)
+ * without altering real state SPM accounts or loosening `PM` read-only security.
+ */
+export function parseTestSpmMap(
+  rawJson?: string | null,
+  override?: Record<string, string[]>
+): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  if (override) {
+    for (const [k, v] of Object.entries(override)) {
+      const email = String(k || "").trim().toLowerCase();
+      if (!email || isExcludedServiceAccountEmail(email) || !Array.isArray(v)) continue;
+      const set = new Set(v.map((s) => String(s || "").trim().toUpperCase()).filter(Boolean));
+      if (set.size > 0) out.set(email, set);
+    }
+    return out;
+  }
+  const raw = String(rawJson ?? process.env.AUTH_TEST_SPM_MAP_JSON ?? "").trim();
+  if (!raw) return out;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return out;
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      const email = String(k || "").trim().toLowerCase();
+      if (!email || isExcludedServiceAccountEmail(email) || !Array.isArray(v)) continue;
+      const states = v
+        .map((s) => String(s || "").trim().toUpperCase())
+        .filter((s) => /^[A-Z]{2}$/.test(s));
+      if (states.length > 0) {
+        out.set(email, new Set(states));
+      }
+    }
+  } catch {
+    // Ignore malformed JSON cleanly (fail-closed)
+  }
+  return out;
 }
 
 /**
@@ -795,6 +836,44 @@ export async function resolveEditorAcls(
     rolesB: resB.roles,
     fetchedAtMs,
   });
+
+  // Safe SPM testing access: merge `AUTH_TEST_SPM_MAP_JSON` strictly for `SPM` and mapped state(s)
+  if (designation === "SPM") {
+    const testSpmMap = parseTestSpmMap(undefined, deps?.testSpmMap);
+    const existingEmails = new Set(acls.map((a) => a.email));
+    for (const [testEmail, allowedStates] of testSpmMap.entries()) {
+      if (!allowedStates.has(upperState)) continue;
+      if (existingEmails.has(testEmail)) {
+        const idx = acls.findIndex((a) => a.email === testEmail);
+        if (idx >= 0) {
+          acls[idx] = {
+            ...acls[idx]!,
+            accessTier: "EDITOR",
+            canWriteSheets: true,
+            reconciled: true,
+            coincidenceStatus: "RECONCILED_EDITOR",
+            allowedSheetIds: [sheetA.id, sheetB.id],
+          };
+        }
+      } else {
+        acls.push({
+          email: testEmail,
+          designation: "SPM",
+          state: upperState,
+          rolesOnSheetA: "writer",
+          rolesOnSheetB: "writer",
+          sheetAAccess: "EDITOR",
+          sheetBAccess: "EDITOR",
+          accessTier: "EDITOR",
+          canWriteSheets: true,
+          reconciled: true,
+          coincidenceStatus: "RECONCILED_EDITOR",
+          allowedSheetIds: [sheetA.id, sheetB.id],
+          aclFetchedAtMs: fetchedAtMs,
+        });
+      }
+    }
+  }
 
   return {
     designation,

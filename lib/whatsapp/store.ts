@@ -28,6 +28,18 @@ export interface WaOtpChallengeRecord {
   createdAt: number;
 }
 
+export interface WaPendingBatchItem {
+  caseId: string;
+  actionType: "UPDATE" | "PROMOTE_FROM_PC";
+  sheetId: string;
+  tabName: string;
+  rowNumber: number;
+  expectedRowHash: string;
+  fromStage: string;
+  toStage: string;
+  patch: Record<string, string>;
+}
+
 export interface WaPendingWriteRecord {
   token: string;
   waIdHash: string;
@@ -42,6 +54,7 @@ export interface WaPendingWriteRecord {
   patch: Record<string, string>;
   beforeSnapshot: Record<string, string>;
   afterSnapshot: Record<string, string>;
+  batchItems?: WaPendingBatchItem[];
   expiresAt: number;
   consumed: boolean;
 }

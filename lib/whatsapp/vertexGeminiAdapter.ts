@@ -170,7 +170,8 @@ const STATIC_SYSTEM_INSTRUCTION = [
   "- Custom format preference: if a user offers to share an image/screenshot of the exact Excel layout they want, warmly welcome it ('Yes please — send the screenshot and I'll match the columns as closely as I can from live data') instead of saying no need for the image.",
   "Closed program scope & accurate data sources:",
   "- SAMADHAAN HHXR covers EXACTLY 8 active states: GA, GJ, JK, MP, MH, MN, MZ, and UK.",
-  "- Clinical screening, suspected, referral, diagnosis, TB/ART treatment, and pending/overdue metrics come from the live state Google Sheets inside P&OCS_HHXR_P2 (Sheet A SPM tracker + Sheet B PC screening linelist), synced via the HHXR backend with a 2-minute cache.",
+  "- Clinical screening, suspected, referral, diagnosis, TB/ART treatment, and pending/overdue metrics come from the live state Google Sheets inside P&OCS_HHXR_P2 (PC Sheet = monthly intake register of Normal + Suspected TB; SPM Linelist = longitudinal follow-up ledger tracking Referral -> Diagnosis -> ATT -> Completion/Outcome), synced with a 2-minute cache.",
+  "- Monthly follow-up flow: when an SPM/ME asks for a specific month (e.g. 'total screened and suspected for January'), fetch the monthly dual-sheet summary and distinguish PC totals vs already in SPM vs PC-only. If they say '2 are diagnosed' without giving Case IDs, NEVER guess — list the de-identified suspected Case IDs with facility, screening date, and stage, and warmly ask which Case IDs, diagnosis date, and TB type (P/EP) (plus ATT start date / Nikshay ID if started). Once supplied, stage the Confirm & Save card (automatically promoting PC-only cases into SPM Linelist!).",
   "- AKROSS and DAVO apply strictly to the Vision missing DICOM/PDF file audit — NEVER cite AKROSS or DAVO as sources for clinical cascade totals.",
   "Strict anti-hallucination, anti-cliché & privacy rules:",
   "1. NEVER mention ANY clinical count, percentage, pending total, overdue total, or facility code unless a tool returned it in THIS exact turn. Zero tool output = zero clinical numbers.",
@@ -669,6 +670,7 @@ export class VertexGeminiAgentAdapter {
           // Deterministic Before -> After / Confirm & Send card handoff OR skip duplicate post-document LLM bubble
           if (
             (toolName === "stage_followup_update" ||
+              toolName === "stage_batch_case_updates" ||
               toolName === "generate_excel_report" ||
               toolName === "generate_presentation_deck") &&
             (toolRes.skipLlmFollowup === true || (toolRes.ok && toolRes.message.kind === "buttons"))

@@ -7,7 +7,17 @@ import {
 } from "@/lib/exports/settingClassifier";
 import { computeCascadeMetrics } from "@/lib/metrics/cascadeMetrics";
 import { fromCascadeKpis } from "@/lib/metrics/cascadeMetrics";
-import { getEngineCache, getPmSummary, updateFollowUpRow } from "@/lib/sheetsEngine";
+import {
+  computeFollowupStatus,
+  type FollowupStage,
+} from "@/lib/clinical/followupStatusEngine";
+import {
+  getEngineCache,
+  getPmSummary,
+  invalidateStateCache as invalidateSheetsEngineCache,
+  promotePcCaseToSpmRow,
+  updateFollowUpRow,
+} from "@/lib/sheetsEngine";
 import { getLiveTrackerBaselinesWithStatus } from "@/lib/vision/sheetsBaseline";
 import type { InmateRecord } from "@/types/hhxr";
 import { sendTypingIndicator } from "./client";
@@ -49,12 +59,51 @@ import {
 const ACTIVE_STATES = ["GA", "GJ", "JK", "MP", "MH", "MN", "MZ", "UK"] as const;
 
 export async function resolveWhatsAppIdentityByEmail(
-  rawEmail: string
+  rawEmail: string,
+  preferredRole?: "PM" | "SPM" | "ME",
+  preferredState?: string
 ): Promise<ResolvedAclIdentity | null> {
   const email = rawEmail.trim().toLowerCase();
   if (!email) return null;
 
-  // 1. Check PM role first (strictly read-only on WhatsApp)
+  const trySpm = async (targetState?: string): Promise<ResolvedAclIdentity | null> => {
+    const statesToCheck = targetState
+      ? [targetState.toUpperCase()].filter((s) => (ACTIVE_STATES as readonly string[]).includes(s))
+      : [...ACTIVE_STATES];
+    const matchedStates: string[] = [];
+    let canWriteAny = false;
+    for (const code of statesToCheck) {
+      try {
+        const acl = await resolveEditorAcls(preferredRole === "ME" ? "M&E" : "SPM", code);
+        const found = acl.acls.find((a: ResolvedEditorAcl) => a.email.toLowerCase() === email);
+        if (found) {
+          matchedStates.push(code);
+          if (found.canWriteSheets) canWriteAny = true;
+        }
+      } catch {
+        // Ignore individual state ACL lookup hiccup
+      }
+    }
+    if (matchedStates.length > 0) {
+      return {
+        email,
+        displayName: email.split("@")[0] || "State User",
+        role: preferredRole === "ME" ? "ME" : "SPM",
+        states: matchedStates,
+        canWriteSheets: canWriteAny,
+      };
+    }
+    return null;
+  };
+
+  // Explicit SPM / M&E sign-in checks state ACLs (incl. AUTH_TEST_SPM_MAP_JSON) FIRST
+  if (preferredRole === "SPM" || preferredRole === "ME") {
+    const spm = await trySpm(preferredState);
+    if (spm) return spm;
+    return null;
+  }
+
+  // 1. Default: check PM role first (strictly read-only on WhatsApp)
   try {
     const pm = await resolveEditorAcls("PM", null);
     const match = pm.acls.find((a: ResolvedEditorAcl) => a.email.toLowerCase() === email);
@@ -72,32 +121,7 @@ export async function resolveWhatsAppIdentityByEmail(
   }
 
   // 2. Check all 8 state dual-sheet ACLs
-  const matchedStates: string[] = [];
-  let canWriteAny = false;
-  for (const code of ACTIVE_STATES) {
-    try {
-      const acl = await resolveEditorAcls("SPM", code);
-      const found = acl.acls.find((a: ResolvedEditorAcl) => a.email.toLowerCase() === email);
-      if (found) {
-        matchedStates.push(code);
-        if (found.canWriteSheets) canWriteAny = true;
-      }
-    } catch {
-      // Ignore individual state ACL lookup hiccup
-    }
-  }
-
-  if (matchedStates.length > 0) {
-    return {
-      email,
-      displayName: email.split("@")[0] || "State User",
-      role: "SPM",
-      states: matchedStates,
-      canWriteSheets: canWriteAny,
-    };
-  }
-
-  return null;
+  return trySpm(preferredState);
 }
 
 const gWa = globalThis as typeof globalThis & { __HHXR_WA_DATA_PROVIDER__?: WhatsAppDataProvider };
@@ -472,6 +496,133 @@ export function createProductionWhatsAppDataProvider(): WhatsAppDataProvider {
         },
         params.actorEmail
       );
+    },
+
+    async promotePcCaseToSpm(params) {
+      return promotePcCaseToSpmRow(params, params.actorEmail);
+    },
+
+    invalidateStateCache(stateCode) {
+      invalidateSheetsEngineCache(stateCode);
+    },
+
+    async listSuspectedCasesByMonth(stateCode, monthIsoPrefix, stageFilter) {
+      const cache = await getEngineCache();
+      const upper = stateCode.toUpperCase();
+      const st = cache.states.get(upper);
+      if (!st) return null;
+      const nowMs = Date.now();
+      const monthRows = st.records.filter((r) =>
+        (r.cxrDate || "").startsWith(monthIsoPrefix)
+      );
+      let normal = 0;
+      let suspected = 0;
+      let inSpmTrackerCount = 0;
+      let missingFromSpmCount = 0;
+      const stageCounts: Record<string, number> = {};
+      const cases: Array<{
+        caseId: string;
+        facility: string;
+        district: string;
+        screeningDate: string;
+        inSpmTracker: boolean;
+        currentStage: FollowupStage;
+        gapClass: string;
+        actionRequired: string;
+        daysElapsed: number | null;
+      }> = [];
+
+      for (const r of monthRows) {
+        const isSusp = Boolean(r.isPresumptive || r.isReferred);
+        if (!isSusp) {
+          normal += 1;
+          continue;
+        }
+        suspected += 1;
+        const inSpm = r.spmSheetRowIndex !== null;
+        if (inSpm) inSpmTrackerCount += 1;
+        else missingFromSpmCount += 1;
+
+        const status = computeFollowupStatus(
+          {
+            inSpmTracker: inSpm,
+            screeningDate: r.cxrDate,
+            referralDate: r.referralDate,
+            referralFacility: r.referralFacility,
+            tbDiagnosed: r.tbDiagnosed,
+            diagnosisDate: r.diagnosisDate,
+            tbType: r.tbType,
+            attStartDate: r.tbTreatmentDate,
+            treatmentCompletionDate: r.treatmentCompletionDate,
+            finalOutcome: "",
+          },
+          nowMs
+        );
+        stageCounts[status.stage] = (stageCounts[status.stage] || 0) + 1;
+        if (stageFilter && status.stage !== stageFilter) continue;
+        cases.push({
+          caseId: r.inmateId,
+          facility: formatRealFacilityName(r.prisonFacility, r.district),
+          district: r.district || "Unspecified",
+          screeningDate: r.cxrDate || "",
+          inSpmTracker: inSpm,
+          currentStage: status.stage,
+          gapClass: status.gapClass,
+          actionRequired: status.actionRequired,
+          daysElapsed: status.daysElapsed,
+        });
+      }
+
+      return {
+        stateCode: upper,
+        month: monthIsoPrefix,
+        screened: monthRows.length,
+        normal,
+        suspected,
+        inSpmTrackerCount,
+        missingFromSpmCount,
+        stageCounts,
+        cases: cases.slice(0, 15),
+      };
+    },
+
+    async lookupCaseSnapshotIncludingPc(stateCode, caseId) {
+      const cache = await getEngineCache();
+      const upper = stateCode.toUpperCase();
+      const st = cache.states.get(upper);
+      if (!st) return null;
+      const norm = caseId.trim().toUpperCase();
+      const r = st.records.find(
+        (x) => x.inmateId.toUpperCase() === norm || x.normalizedId === norm
+      );
+      if (!r) return null;
+      const inSpm = r.spmSheetRowIndex !== null;
+      const c = classifyRecordOverdue(r);
+      return {
+        stateCode: st.manifest.code,
+        sheetId: st.manifest.spmTracker?.id || "",
+        tabName: r.spmTabName || "",
+        rowNumber: r.spmSheetRowIndex ?? 0,
+        caseId: r.inmateId,
+        facility: formatRealFacilityName(r.prisonFacility, r.district),
+        screeningDate: r.cxrDate,
+        daysSinceLastEvent: c.days ?? 0,
+        dueCategory: c.category,
+        inSpmTracker: inSpm,
+        fields: {
+          referralStatus: r.referralStatus || "",
+          referralDate: r.referralDate || "",
+          referralFacility: r.referralFacility || "",
+          testResult: r.testResult || "",
+          tbDiagnosed: r.tbDiagnosed || "",
+          diagnosisDate: r.diagnosisDate || "",
+          tbTreatmentStatus: r.tbTreatmentStatus || "",
+          tbTreatmentDate: r.tbTreatmentDate || "",
+          artStatus: r.artStatus || "",
+          artDate: r.artDate || "",
+          remarks: r.remarks || "",
+        },
+      };
     },
   };
   const useL2 =
