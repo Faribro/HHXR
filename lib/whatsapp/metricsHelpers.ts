@@ -42,16 +42,22 @@ export interface ReconciledBacklog {
   pendingReferralOverdue: number;
   pendingResultOverdue: number;
   pendingAttOverdue: number;
+  withinSlaReferral: number;
+  withinSlaResult: number;
+  withinSlaAtt: number;
   missingDateReferral: number;
   missingDateResult: number;
   missingDateAtt: number;
   totalMissingDates: number;
+  missingReferralDateOnDiagnosedCount: number;
 }
 
 function parseIsoDateDays(rawIso: string | undefined, nowMs: number): number | null {
   const s = String(rawIso || "").trim();
   if (s.length < 10) return null;
-  const ms = Date.parse(s.slice(0, 10));
+  const iso = s.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+  const ms = Date.parse(`${iso}T00:00:00Z`);
   if (!Number.isFinite(ms)) return null;
   return Math.max(0, Math.floor((nowMs - ms) / 86_400_000));
 }
@@ -80,8 +86,8 @@ export function classifyRecordOverdue(
 }
 
 /**
- * Computes BOTH total pending milestones AND confirmed date-overdue + missing-date counts
- * so WhatsApp replies never conflate "missing date" rows with "0 pending".
+ * Computes mutually exclusive pending partitions so for every bucket:
+ *   `overdue + withinSla + missingDate === totalPending` (zero off-by-1).
  */
 export function computeReconciledBacklog(
   records: readonly InmateRecord[],
@@ -94,27 +100,41 @@ export function computeReconciledBacklog(
   let pendingReferralOverdue = 0;
   let pendingResultOverdue = 0;
   let pendingAttOverdue = 0;
+  let withinSlaReferral = 0;
+  let withinSlaResult = 0;
+  let withinSlaAtt = 0;
   let missingDateReferral = 0;
   let missingDateResult = 0;
   let missingDateAtt = 0;
+  let missingReferralDateOnDiagnosedCount = 0;
 
   for (const r of records) {
+    if (
+      (r.isTbDiagnosed || r.isTbTreatmentInitiated || Boolean(r.diagnosisDate?.trim()) || Boolean(r.nikshayId?.trim())) &&
+      !(r.referralDate && r.referralDate.trim())
+    ) {
+      missingReferralDateOnDiagnosedCount += 1;
+    }
+
     const c = classifyRecordOverdue(r, nowMs);
     if (c.category === "none") continue;
     totalActionablePending += 1;
 
     if (c.category === "referral") {
       totalPendingReferral += 1;
-      if (c.missingDate) missingDateReferral += 1;
-      else if (c.days !== null && c.days >= REFERRAL_OVERDUE_DAYS) pendingReferralOverdue += 1;
+      if (c.days === null) missingDateReferral += 1;
+      else if (c.days >= REFERRAL_OVERDUE_DAYS) pendingReferralOverdue += 1;
+      else withinSlaReferral += 1;
     } else if (c.category === "test_result") {
       totalPendingResult += 1;
-      if (c.missingDate) missingDateResult += 1;
-      else if (c.days !== null && c.days >= RESULT_OVERDUE_DAYS) pendingResultOverdue += 1;
+      if (c.days === null) missingDateResult += 1;
+      else if (c.days >= RESULT_OVERDUE_DAYS) pendingResultOverdue += 1;
+      else withinSlaResult += 1;
     } else if (c.category === "att_init") {
       totalPendingAtt += 1;
-      if (c.missingDate) missingDateAtt += 1;
-      else if (c.days !== null && c.days >= ATT_OVERDUE_DAYS) pendingAttOverdue += 1;
+      if (c.days === null) missingDateAtt += 1;
+      else if (c.days >= ATT_OVERDUE_DAYS) pendingAttOverdue += 1;
+      else withinSlaAtt += 1;
     }
   }
 
@@ -126,10 +146,14 @@ export function computeReconciledBacklog(
     pendingReferralOverdue,
     pendingResultOverdue,
     pendingAttOverdue,
+    withinSlaReferral,
+    withinSlaResult,
+    withinSlaAtt,
     missingDateReferral,
     missingDateResult,
     missingDateAtt,
     totalMissingDates: missingDateReferral + missingDateResult + missingDateAtt,
+    missingReferralDateOnDiagnosedCount,
   };
 }
 

@@ -368,7 +368,7 @@ export class OpenAICompatibleAgentAdapter {
         rounds += 1;
         const toolChoice =
           params.allowedTools.length > 0 &&
-          (intent === "DATA_QUERY" || intent === "POLICY_OR_SOP_QUERY") &&
+          (intent === "DATA_QUERY" || intent === "DRAFT_MESSAGE" || intent === "POLICY_OR_SOP_QUERY") &&
           executedToolRecords.length === 0 &&
           rounds < this.config.maxRounds
             ? "required"

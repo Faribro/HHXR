@@ -273,10 +273,11 @@ export class VertexGeminiAgentAdapter {
         ? [{ functionDeclarations: toGeminiFunctionDeclarations(params.allowedTools) }]
         : undefined;
 
-    // Pass 53/54: LOW thinking budget on DATA_QUERY / POLICY_OR_SOP_QUERY / WRITE_REQUEST / media
+    // Pass 53/54/58B: LOW thinking budget on DATA_QUERY / DRAFT_MESSAGE / POLICY_OR_SOP_QUERY / WRITE_REQUEST / media
     const thinkingLevel =
       params.media ||
       intent === "DATA_QUERY" ||
+      intent === "DRAFT_MESSAGE" ||
       intent === "POLICY_OR_SOP_QUERY" ||
       intent === "WRITE_REQUEST" ||
       isAnalyticalComparison(params.userText)
@@ -314,6 +315,10 @@ export class VertexGeminiAgentAdapter {
           data: params.media.buffer.toString("base64"),
         },
       });
+    } else if (intent === "DRAFT_MESSAGE") {
+      userParts.push({
+        text: `${ctxHeader}\n${params.userText.trim()}\n[Instruction: First fetch the live state metrics via tools, then write ONLY a crisp, ready-to-forward outreach message addressed to the recipient using strictly verified counts and facility names from tool output. Plain text only, zero asterisks, zero fabricated numbers or codes.]`,
+      });
     } else {
       userParts.push({
         text: `${ctxHeader}\n${params.userText.trim()}`,
@@ -327,16 +332,17 @@ export class VertexGeminiAgentAdapter {
     let lastContextStateCode: string | null = classified.activeStates[0] || null;
     let rounds = 0;
     let retriedZeroTool = false;
+    let retriedDraftGrounding = false;
 
     try {
       const accessToken = await getToken();
 
       while (rounds < this.config.maxRounds) {
         rounds += 1;
-        // Forced tool calling on Round 1 of DATA_QUERY / POLICY_OR_SOP_QUERY (and retry if model skipped tools)
+        // Forced tool calling on Round 1 of DATA_QUERY / DRAFT_MESSAGE / POLICY_OR_SOP_QUERY
         const forceAny =
           Boolean(toolsPayload) &&
-          (intent === "DATA_QUERY" || intent === "POLICY_OR_SOP_QUERY") &&
+          (intent === "DATA_QUERY" || intent === "DRAFT_MESSAGE" || intent === "POLICY_OR_SOP_QUERY") &&
           executedToolRecords.length === 0 &&
           rounds < this.config.maxRounds;
         const toolMode = forceAny
@@ -405,9 +411,31 @@ export class VertexGeminiAgentAdapter {
             writeCommitted: false,
           });
 
-          // If DATA_QUERY answered without calling any tool, retry once with forced mode=ANY
+          // If DATA_QUERY / DRAFT_MESSAGE answered without calling any tool, retry once with forced mode=ANY
           if (!check.passed && check.reason === "ZERO_TOOL_DATA_QUERY" && !retriedZeroTool && rounds < this.config.maxRounds) {
             retriedZeroTool = true;
+            continue;
+          }
+
+          // Pass 58B: If DRAFT_MESSAGE fails numeric grounding, retry once with explicit feedback
+          if (
+            !check.passed &&
+            intent === "DRAFT_MESSAGE" &&
+            check.reason === "UNGROUNDED_NUMBER" &&
+            executedToolRecords.length > 0 &&
+            !retriedDraftGrounding &&
+            rounds < this.config.maxRounds
+          ) {
+            retriedDraftGrounding = true;
+            contents.push({ role: "model", parts: candidateContent.parts });
+            contents.push({
+              role: "user",
+              parts: [
+                {
+                  text: `Verification rejected the number "${check.detail}" because it did not appear in the live tool output. Rewrite the outreach message using ONLY exact counts and facility names returned by the tool above. Keep it short, human, and ready to forward.`,
+                },
+              ],
+            });
             continue;
           }
 

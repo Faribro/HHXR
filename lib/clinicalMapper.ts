@@ -436,7 +436,10 @@ export function deriveClinicalStatus(record: {
   cxrResult: string;
   referralStatus: string;
   referralFacility: string;
+  referralDate?: string;
   testResult: string;
+  diagnosisDate?: string;
+  nikshayId?: string;
   hivStatus: string;
   tbTreatmentStatus: string;
   tbTreatmentDate: string;
@@ -472,15 +475,25 @@ export function deriveClinicalStatus(record: {
     (/tb positive|tb\+|mtb detected|positive/.test(diag) &&
       !/negative|not detected|pending/.test(diag));
 
+  // Pass 58B: A diagnosed/treated case or one with NIKSHAY ID / diagnosis date is implicitly referred
+  // even when staff left Col S (`Date of referral`) & Col T (`Facility`) blank.
+  const hasImpliedReferral =
+    isTbDiagnosed ||
+    Boolean(record.diagnosisDate?.trim()) ||
+    isTbTreatmentInitiated ||
+    Boolean(record.nikshayId?.trim());
+
   const isPresumptive =
     /suspected tb case|presumptive|suspect|abnormal|tb|refer/.test(cxr) ||
     ref.trim().length > 0 ||
-    isTbDiagnosed ||
+    hasImpliedReferral ||
     /reactive|positive|hiv\+/.test(hiv);
 
   const isReferred =
     Boolean(record.referralFacility.trim()) ||
-    (/referred|dtc|done|complete|sent/.test(ref) && !/pending|not referred/.test(ref));
+    Boolean(record.referralDate?.trim()) ||
+    (/referred|dtc|done|complete|sent/.test(ref) && !/pending|not referred/.test(ref)) ||
+    hasImpliedReferral;
 
   const isHivPositive =
     /reactive|positive|hiv\+/.test(hiv) && !/non-reactive|non reactive|negative/.test(hiv);

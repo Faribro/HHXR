@@ -83,6 +83,10 @@ export interface BacklogSummary {
   missingDateResult?: number;
   missingDateAtt?: number;
   totalMissingDates?: number;
+  withinSlaReferral?: number;
+  withinSlaResult?: number;
+  withinSlaAtt?: number;
+  missingReferralDateOnDiagnosedCount?: number;
 }
 
 export interface VisionMissingSummary {
@@ -423,6 +427,9 @@ export const WHATSAPP_TOOL_REGISTRY: readonly RegisteredWhatsAppTool[] = [
         attLine,
         b.totalMissingDates && b.totalMissingDates > 0
           ? `Note: ${fmt(b.totalMissingDates)} pending rows have missing/unparsed dates.`
+          : "",
+        b.missingReferralDateOnDiagnosedCount && b.missingReferralDateOnDiagnosedCount > 0
+          ? `Data quality: ${fmt(b.missingReferralDateOnDiagnosedCount)} diagnosed/treated cases are missing Col S referral dates (counted as implicitly referred).`
           : "",
       ]
         .filter(Boolean)

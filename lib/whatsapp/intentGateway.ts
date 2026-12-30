@@ -84,10 +84,14 @@ export type TurnIntent =
   | "INACTIVE_STATE"
   | "PURE_GREETING"
   | "SMALL_TALK_OR_SUPPORT"
+  | "DRAFT_MESSAGE"
   | "POLICY_OR_SOP_QUERY"
   | "WRITE_REQUEST"
   | "DATA_QUERY"
   | "GREETING_OR_META";
+
+const DRAFT_MESSAGE_RE =
+  /\b(write|draft|compose|prepare|frame)\s+(a\s+|an\s+|me\s+a\s+)?(short\s+|brief\s+|quick\s+|urgent\s+|crisp\s+|polite\s+|firm\s+)?(message|msg|note|whatsapp|email|mail|text|reply|reminder)\b|\bmessage\s+for\s+[a-z]+|\bemail\s+to\s+[a-z]+/i;
 
 const POLICY_SOP_RE =
   /\b(how\s+is\s+.{0,25}(calculat|defin|track|count)\w*|which\s+sheet|what\s+sheet|difference\s+between|why\s+does\s+.{0,30}differ\w*|missing\s*date|unparsed\s*date|what\s+(are|is)\s+the\s+(sla|threshold|rule|policy|rbac|permission|taxonom|sop|command)\w*|how\s+do\s+i\s+(logout|unlink|reset|update|start)|who\s+can\s+(write|edit|update)|dry[- ]?run|confirm\s*&?\s*save|read[- ]?only|cache\s+(ttl|work|refresh)|what\s+is\s+(akross|davo|p&ocs|hhxr|sheet\s*[ab])|can\s+pm\s+(edit|write|update)|remarks?\s+(bucket|categor|taxonom)\w*)/i;
@@ -146,6 +150,10 @@ export function classifyTurnIntent(
 
   if (POLICY_SOP_RE.test(trimmed)) {
     return { intent: "POLICY_OR_SOP_QUERY", activeStates, inactiveState };
+  }
+
+  if (DRAFT_MESSAGE_RE.test(trimmed)) {
+    return { intent: "DRAFT_MESSAGE", activeStates, inactiveState };
   }
 
   if (

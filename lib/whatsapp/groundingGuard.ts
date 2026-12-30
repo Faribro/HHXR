@@ -77,11 +77,18 @@ function extractIntegers(text: string): number[] {
   return nums;
 }
 
-function isAllowedIgnorableNumber(raw: string, val: number, draft: string, index: number): boolean {
+function isAllowedIgnorableNumber(
+  raw: string,
+  val: number,
+  draft: string,
+  index: number,
+  isDraftMessage = false,
+  topFacilityCount = 0
+): boolean {
   // Ignore calendar years
   if (val >= 2020 && val <= 2035) return true;
   // Ignore program constant: 8 active states
-  const after = draft.slice(index + raw.length, index + raw.length + 20).toLowerCase();
+  const after = draft.slice(index + raw.length, index + raw.length + 24).toLowerCase();
   const before = draft.slice(Math.max(0, index - 16), index).toLowerCase();
   if (val === 8 && /^\s*(active\s+)?states?\b/.test(after)) return true;
   // Ignore standard cache/threshold constants & small enumerations
@@ -95,6 +102,17 @@ function isAllowedIgnorableNumber(raw: string, val: number, draft: string, index
   if (val <= 10 && /(^|\n)\s*$/.test(before) && /^[.)]\s/.test(after)) return true;
   // Ignore dates like "29 Dec" or "2026-12-29"
   if (/\d{4}-\d{2}-?$/.test(before) || /^-\d{2}/.test(after)) return true;
+  // Ignore clock times like "9:00 AM", "4:30 PM", "5 pm"
+  if (/^:\d{2}/.test(after) || /^\s*(am|pm)\b/.test(after)) return true;
+  // Pass 58B: Benign conversational numbers allowed in DRAFT_MESSAGE outreach notes
+  if (isDraftMessage) {
+    if ((val === 12 || val === 24 || val === 48 || val === 72) && /^\s*(hrs?|hours?)\b/.test(after)) return true;
+    if (val >= 1 && val <= 10 && /^\s*(pm|am|pm\s+ist|am\s+ist|o'?clock)\b/.test(after)) return true;
+    if (val >= 1 && val <= 10 && /^\s*(top\s+|priority\s+)?(facilit|jail|prison|site|centre|center)\w*\b/.test(after)) {
+      if (topFacilityCount <= 0 || val <= topFacilityCount) return true;
+    }
+    if (val >= 1 && val <= 10 && /^\s*(working\s+|business\s+)?days?\b/.test(after)) return true;
+  }
   return false;
 }
 
@@ -124,11 +142,12 @@ export function verifyGroundedResponse(
   const toolCorpus = input.toolResults.map((t) => `${t.name}\n${t.summary}`).join("\n");
   const toolCorpusLower = toolCorpus.toLowerCase();
 
-  // 1. Zero-tool block on DATA_QUERY and POLICY_OR_SOP_QUERY
-  if (
-    (input.intent === "DATA_QUERY" || input.intent === "POLICY_OR_SOP_QUERY") &&
-    input.toolResults.length === 0
-  ) {
+  // 1. Zero-tool block on DATA_QUERY, DRAFT_MESSAGE, and POLICY_OR_SOP_QUERY
+  const requiresTool =
+    input.intent === "DATA_QUERY" ||
+    input.intent === "DRAFT_MESSAGE" ||
+    input.intent === "POLICY_OR_SOP_QUERY";
+  if (requiresTool && input.toolResults.length === 0) {
     return {
       passed: false,
       reason: "ZERO_TOOL_DATA_QUERY",
@@ -184,13 +203,13 @@ export function verifyGroundedResponse(
     };
   }
 
-  // 5. Numeric grounding audit for DATA_QUERY & POLICY_OR_SOP_QUERY (quotes numbers from live tools & OKF docs)
-  if (
-    (input.intent === "DATA_QUERY" || input.intent === "POLICY_OR_SOP_QUERY") &&
-    input.toolResults.length > 0
-  ) {
+  // 5. Numeric grounding audit for DATA_QUERY, DRAFT_MESSAGE & POLICY_OR_SOP_QUERY
+  if (requiresTool && input.toolResults.length > 0) {
     const toolInts = extractIntegers(toolCorpus);
     const toolIntSet = new Set(toolInts);
+    // Count distinct bulleted facility lines so drafts like "across these 4 facilities" pass accurately
+    const facilityBulletMatches = toolCorpus.match(/^•\s+.+:\s*[\d,]+/gm) || [];
+    const topFacilityCount = facilityBulletMatches.length;
 
     const numRe = /\b\d{1,3}(?:,\d{3})+\b|\b\d+(?:\.\d+)?\b/g;
     let m: RegExpExecArray | null;
@@ -203,7 +222,18 @@ export function verifyGroundedResponse(
 
       const val = Number(raw.replace(/,/g, ""));
       if (!Number.isFinite(val)) continue;
-      if (isAllowedIgnorableNumber(raw, val, draft, m.index)) continue;
+      if (
+        isAllowedIgnorableNumber(
+          raw,
+          val,
+          draft,
+          m.index,
+          input.intent === "DRAFT_MESSAGE",
+          topFacilityCount
+        )
+      ) {
+        continue;
+      }
 
       // Exact match in tool output OR exact 2-number sum/diff (e.g. 77 + 977 = 1054)
       if (toolIntSet.has(val) || canExplainAsSumOrDiff(val, toolInts)) continue;

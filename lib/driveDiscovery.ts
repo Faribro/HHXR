@@ -61,14 +61,32 @@ const KNOWN_STATE_CODES: Record<string, string> = {
 };
 
 const MONTHLY_TAB_REGEX =
-  /^(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[\s'_-]*\d{2,4}$/i;
+  /^(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[\s'_-]*\d{2,4}\b/i;
+
+const SKIP_TAB_REGEX =
+  /\b(ref[_\s-]?symptoms|template|helper|summary|dashboard|pivot|dropdown|readme|instructions|notes|lookup)\b/i;
 
 export function isMonthlyTabName(tabName: string): boolean {
-  return MONTHLY_TAB_REGEX.test(tabName.trim());
+  const cleaned = tabName.trim().toLowerCase();
+  if (!cleaned || SKIP_TAB_REGEX.test(cleaned)) return false;
+  return MONTHLY_TAB_REGEX.test(cleaned);
 }
 
 export function isSpmLinelistTabName(tabName: string): boolean {
-  return /\bspm\s*linelist\b|\bspm\b.*\blinelist\b/i.test(tabName.trim());
+  const cleaned = tabName.trim().toLowerCase();
+  if (!cleaned || SKIP_TAB_REGEX.test(cleaned)) return false;
+  return /\bspm\s*linelist\b|\bspm\b.*\blinelist\b/i.test(cleaned);
+}
+
+/**
+ * Filters obvious dummy/placeholder rows (e.g. Inmate Name = "Test" or "Text").
+ */
+export function isDummyTestRow(patientName: string, inmateId?: string): boolean {
+  const name = String(patientName || "").trim().toLowerCase();
+  const id = String(inmateId || "").trim().toLowerCase();
+  if (/^(test|text|testing|dummy|sample|xxx|n\/a)$/.test(name)) return true;
+  if (/^(test|text|dummy|sample)$/.test(id)) return true;
+  return false;
 }
 
 export function inferStateCode(folderName: string): { code: string; name: string } {

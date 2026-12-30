@@ -43,6 +43,7 @@ export interface CanonicalCascadeMetrics {
   pendingPct: number;
   completed: number;
   avgLinkageDays: number;
+  missingReferralDateOnDiagnosedCount?: number;
 }
 
 export function clampPct(
@@ -62,11 +63,37 @@ export function isSuspectedRecord(r: Pick<InmateRecord, "isPresumptive" | "isRef
   return Boolean(r.isPresumptive || r.isReferred);
 }
 
-export function isDocumentedReferralRecord(
-  r: Pick<InmateRecord, "isReferred" | "referralDate" | "referralFacility">
+export function isImpliedReferralRecord(
+  r: Partial<
+    Pick<
+      InmateRecord,
+      "isTbDiagnosed" | "diagnosisDate" | "isTbTreatmentInitiated" | "tbTreatmentDate" | "nikshayId"
+    >
+  >
 ): boolean {
   return Boolean(
-    r.isReferred && ((r.referralDate && r.referralDate.trim()) || (r.referralFacility && r.referralFacility.trim()))
+    r.isTbDiagnosed ||
+      (r.diagnosisDate && r.diagnosisDate.trim()) ||
+      r.isTbTreatmentInitiated ||
+      (r.tbTreatmentDate && r.tbTreatmentDate.trim()) ||
+      (r.nikshayId && r.nikshayId.trim())
+  );
+}
+
+export function isDocumentedReferralRecord(
+  r: Pick<InmateRecord, "isReferred" | "referralDate" | "referralFacility"> &
+    Partial<
+      Pick<
+        InmateRecord,
+        "isTbDiagnosed" | "diagnosisDate" | "isTbTreatmentInitiated" | "tbTreatmentDate" | "nikshayId"
+      >
+    >
+): boolean {
+  return Boolean(
+    r.isReferred &&
+      ((r.referralDate && r.referralDate.trim()) ||
+        (r.referralFacility && r.referralFacility.trim()) ||
+        isImpliedReferralRecord(r))
   );
 }
 
@@ -147,12 +174,19 @@ export function computeCascadeMetrics(
   let completed = 0;
   let linkageDaysSum = 0;
   let linkageDaysCount = 0;
+  let missingReferralDateOnDiagnosedCount = 0;
 
   for (let i = 0; i < records.length; i += 1) {
     const r = records[i]!;
     if (r.hasDriveReady) readyInDrive += 1;
     if (isSuspectedRecord(r)) suspected += 1;
     if (isDocumentedReferralRecord(r)) referred += 1;
+    if (
+      isImpliedReferralRecord(r) &&
+      !(r.referralDate && r.referralDate.trim())
+    ) {
+      missingReferralDateOnDiagnosedCount += 1;
+    }
     if (r.isTbDiagnosed) diagnosedTb += 1;
     if (r.isHivPositive) diagnosedHiv += 1;
     if (r.isTbDiagnosed && r.isHivPositive) tbHivCoinfected += 1;
@@ -211,6 +245,7 @@ export function computeCascadeMetrics(
       linkageDaysCount > 0
         ? Math.round((linkageDaysSum / linkageDaysCount) * 10) / 10
         : 0,
+    missingReferralDateOnDiagnosedCount,
   };
 }
 

@@ -199,7 +199,8 @@ test("Single source of truth: Train, State Table, Heatmap (All), and 3D Map agre
   // Exact equality across ALL 4 surfaces
   assert.equal(canonical.screened, 7);
   assert.equal(canonical.suspected, 6);
-  assert.equal(canonical.referred, 4);
+  assert.equal(canonical.referred, 5); // Includes MP-3 implied referral (TB+ diagnosed & treated with blank Col S/T)
+  assert.equal(canonical.missingReferralDateOnDiagnosedCount, 2); // MP-3 + MH-4 missing Col S referral date
   assert.equal(canonical.diagnosedTotal, 4); // MH-1 (TB-HIV), MH-2 (HIV), MP-3 (TB), MH-4 (TB)
   assert.equal(canonical.diagnosedTb, 3);
   assert.equal(canonical.diagnosedHiv, 2);

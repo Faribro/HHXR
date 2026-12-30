@@ -50,6 +50,7 @@ import {
 import { buildDemoRecords, buildDemoStateManifests } from "./demoData";
 import {
   discoverStateManifests,
+  isDummyTestRow,
   isMonthlyTabName,
   isSpmLinelistTabName,
 } from "./driveDiscovery";
@@ -177,6 +178,8 @@ interface SheetTableData {
   tabName: string;
   headers: string[];
   rows: IndexedSheetRow[];
+  /** Optional per-row source tab name when merging multiple tabs (e.g. Phase 1st + Phase 2nd SPM Linelist). */
+  rowTabNames?: Map<number, string>;
 }
 
 async function fetchTabTable(
@@ -240,6 +243,11 @@ async function fetchAllPcTabs(spreadsheetId: string): Promise<SheetTableData | n
   };
 }
 
+/**
+ * Reads ALL SPM Linelist tabs in a state workbook (e.g. `Phase 1st SPM Linelist` AND
+ * `Phase 2nd SPM Linelist New`) using a single `values:batchGet` call while skipping raw
+ * screening tabs (`Phase 1 data` / `Phase 2 data`) and helper tabs.
+ */
 async function fetchSpmLinelistTab(
   spreadsheetId: string,
   preferredTab?: string
@@ -253,20 +261,65 @@ async function fetchSpmLinelistTab(
     return { tabName: "SPM Linelist", headers: [], rows: [] };
   }
 
-  let tabName = preferredTab || "";
-  if (!tabName) {
-    const exactSpm = sheets.find((s) => isSpmLinelistTabName(s.properties?.title || ""));
+  const allSpmTabs = sheets
+    .map((s) => s.properties?.title || "")
+    .filter((t) => Boolean(t) && isSpmLinelistTabName(t));
+
+  let tabsToRead: string[];
+  if (allSpmTabs.length > 0) {
+    tabsToRead = allSpmTabs;
+  } else if (preferredTab) {
+    tabsToRead = [preferredTab];
+  } else {
     const fallback = sheets.find((s) =>
-      /linelist|follow|master|tracker|data|2026/i.test(s.properties?.title || "")
+      /linelist|follow|master|tracker/i.test(s.properties?.title || "")
     );
-    tabName =
-      exactSpm?.properties?.title ||
-      fallback?.properties?.title ||
-      sheets[0].properties?.title ||
-      "Sheet1";
+    tabsToRead = [fallback?.properties?.title || sheets[0].properties?.title || "Sheet1"];
   }
 
-  return fetchTabTable(spreadsheetId, tabName);
+  if (tabsToRead.length === 1) {
+    const single = await fetchTabTable(spreadsheetId, tabsToRead[0]!);
+    const rowTabNames = new Map<number, string>();
+    for (let i = 0; i < single.rows.length; i += 1) {
+      rowTabNames.set(i, tabsToRead[0]!);
+    }
+    return { ...single, rowTabNames };
+  }
+
+  const params = new URLSearchParams({
+    valueRenderOption: "FORMATTED_VALUE",
+  });
+  for (const tab of tabsToRead) {
+    params.append("ranges", `'${tab}'!A1:AZ`);
+  }
+
+  const batchRes = await googleApiFetch<{ valueRanges?: Array<{ range?: string; values?: string[][] }> }>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchGet?${params.toString()}`
+  );
+
+  let mergedHeaders: string[] = [];
+  const mergedRows: IndexedSheetRow[] = [];
+  const rowTabNames = new Map<number, string>();
+  const valueRanges = batchRes.valueRanges || [];
+
+  for (let tIdx = 0; tIdx < valueRanges.length; tIdx += 1) {
+    const tabTitle = tabsToRead[tIdx] || tabsToRead[0]!;
+    const detected = detectHeaderAndDataRows(valueRanges[tIdx]?.values || []);
+    if (detected.headers.length > mergedHeaders.length) {
+      mergedHeaders = detected.headers;
+    }
+    for (const row of detected.rows) {
+      rowTabNames.set(mergedRows.length, tabTitle);
+      mergedRows.push(row);
+    }
+  }
+
+  return {
+    tabName: tabsToRead.join(", "),
+    headers: mergedHeaders,
+    rows: mergedRows,
+    rowTabNames,
+  };
 }
 
 function joinStateSheets(
@@ -278,23 +331,28 @@ function joinStateSheets(
   const spmHeaderMap = spmData ? buildHeaderMap(spmData.headers) : new Map();
 
   // Index SPM & M&E rows by primary normalized Unique ID + secondary composite key
-  const spmById = new Map<string, IndexedSheetRow>();
-  const spmByComposite = new Map<string, IndexedSheetRow>();
-  const matchedSpmRows = new Set<number>();
+  const spmById = new Map<string, { entry: IndexedSheetRow; tabName: string; mergedIdx: number }>();
+  const spmByComposite = new Map<string, { entry: IndexedSheetRow; tabName: string; mergedIdx: number }>();
+  const matchedSpmMergedIdx = new Set<number>();
 
   if (spmData) {
-    for (const entry of spmData.rows) {
-      const id = normalizeInmateId(getCellValue(entry.row, spmHeaderMap, "inmateId"));
+    for (let mIdx = 0; mIdx < spmData.rows.length; mIdx += 1) {
+      const entry = spmData.rows[mIdx]!;
+      const pName = getCellValue(entry.row, spmHeaderMap, "patientName");
+      const rawId = getCellValue(entry.row, spmHeaderMap, "inmateId");
+      if (isDummyTestRow(pName, rawId)) continue;
+      const tabName = spmData.rowTabNames?.get(mIdx) || spmData.tabName;
+      const id = normalizeInmateId(rawId);
       if (id && !spmById.has(id)) {
-        spmById.set(id, entry);
+        spmById.set(id, { entry, tabName, mergedIdx: mIdx });
       }
       const compKey = normalizeCompositeJoinKey(
-        getCellValue(entry.row, spmHeaderMap, "patientName"),
+        pName,
         getCellValue(entry.row, spmHeaderMap, "prisonFacility"),
         parseToIsoDate(getCellValue(entry.row, spmHeaderMap, "cxrDate"))
       );
       if (compKey && !spmByComposite.has(compKey)) {
-        spmByComposite.set(compKey, entry);
+        spmByComposite.set(compKey, { entry, tabName, mergedIdx: mIdx });
       }
     }
   }
@@ -306,7 +364,8 @@ function joinStateSheets(
     inmateId: string,
     pcRow: string[] | null,
     spmRow: string[] | null,
-    spmRowIndex: number | null
+    spmRowIndex: number | null,
+    spmSourceTab: string | null
   ): InmateRecord => {
     const getPc = (field: FieldKey) => (pcRow ? getCellValue(pcRow, pcHeaderMap, field) : "");
     const getSpm = (field: FieldKey) => (spmRow ? getCellValue(spmRow, spmHeaderMap, field) : "");
@@ -355,7 +414,10 @@ function joinStateSheets(
       cxrResult: cxrResultRaw || cxrResult,
       referralStatus,
       referralFacility,
+      referralDate,
       testResult,
+      diagnosisDate,
+      nikshayId,
       hivStatus,
       tbTreatmentStatus,
       tbTreatmentDate,
@@ -412,7 +474,7 @@ function joinStateSheets(
       updatedBy: getSpm("updatedBy"),
       updatedAt: getSpm("updatedAt"),
       spmSheetRowIndex: spmRowIndex,
-      spmTabName: spmData?.tabName || null,
+      spmTabName: spmSourceTab || spmData?.tabName || null,
       ...derived,
     };
   };
@@ -420,6 +482,8 @@ function joinStateSheets(
   if (pcData) {
     for (const entry of pcData.rows) {
       const inmateId = getCellValue(entry.row, pcHeaderMap, "inmateId");
+      const pName = getCellValue(entry.row, pcHeaderMap, "patientName");
+      if (isDummyTestRow(pName, inmateId)) continue;
       const norm = normalizeInmateId(inmateId);
       if (!norm || seenIds.has(norm)) continue;
       seenIds.add(norm);
@@ -427,7 +491,7 @@ function joinStateSheets(
       let spmMatch = spmById.get(norm);
       if (!spmMatch) {
         const compKey = normalizeCompositeJoinKey(
-          getCellValue(entry.row, pcHeaderMap, "patientName"),
+          pName,
           getCellValue(entry.row, pcHeaderMap, "prisonFacility"),
           parseToIsoDate(getCellValue(entry.row, pcHeaderMap, "cxrDate"))
         );
@@ -435,25 +499,37 @@ function joinStateSheets(
       }
 
       if (spmMatch) {
-        matchedSpmRows.add(spmMatch.sheetRowIndex);
+        matchedSpmMergedIdx.add(spmMatch.mergedIdx);
       }
 
       records.push(
-        buildFromJoined(inmateId, entry.row, spmMatch?.row || null, spmMatch?.sheetRowIndex ?? null)
+        buildFromJoined(
+          inmateId,
+          entry.row,
+          spmMatch?.entry.row || null,
+          spmMatch?.entry.sheetRowIndex ?? null,
+          spmMatch?.tabName ?? null
+        )
       );
     }
   }
 
-  // Union join: retain ALL unmatched SPM Linelist rows so zero existing SPM cases are hidden
+  // Union join: retain ALL unmatched SPM Linelist rows across Phase 1 + Phase 2 tabs
   if (spmData) {
-    for (const entry of spmData.rows) {
-      if (matchedSpmRows.has(entry.sheetRowIndex)) continue;
+    for (let mIdx = 0; mIdx < spmData.rows.length; mIdx += 1) {
+      if (matchedSpmMergedIdx.has(mIdx)) continue;
+      const entry = spmData.rows[mIdx]!;
+      const pName = getCellValue(entry.row, spmHeaderMap, "patientName");
       const rawId = getCellValue(entry.row, spmHeaderMap, "inmateId");
+      if (isDummyTestRow(pName, rawId)) continue;
+      const tabName = spmData.rowTabNames?.get(mIdx) || spmData.tabName;
       const fallbackId = rawId || `SPM-ROW-${entry.sheetRowIndex}`;
       const norm = normalizeInmateId(fallbackId);
       if (seenIds.has(norm)) continue;
       seenIds.add(norm);
-      records.push(buildFromJoined(fallbackId, null, entry.row, entry.sheetRowIndex));
+      records.push(
+        buildFromJoined(fallbackId, null, entry.row, entry.sheetRowIndex, tabName)
+      );
     }
   }
 
