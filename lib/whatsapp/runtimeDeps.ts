@@ -1,4 +1,4 @@
-import { dispatchOtpEmail } from "@/lib/auth/otpMailerPool";
+import { sendOtpViaTransactionalMailer } from "@/lib/email/transactionalMailer";
 import { resolveEditorAcls } from "@/lib/auth/sheetAclResolver";
 import type { Designation, ResolvedEditorAcl } from "@/lib/auth/types";
 import { fromCascadeKpis } from "@/lib/metrics/cascadeMetrics";
@@ -354,12 +354,12 @@ export function getProductionRouterDeps(): RouterDeps {
     resolveIdentityByEmail: resolveWhatsAppIdentityByEmail,
     sendOtpEmail: async ({ email, otp, role, stateLabel }) => {
       const designation: Designation = role === "ME" ? "M&E" : role;
-      const res = await dispatchOtpEmail({
+      const res = await sendOtpViaTransactionalMailer({
         toEmail: email,
         otp,
         designation,
         stateLabel,
-        expiresMinutes: 10,
+        expiresMinutes: 5,
       });
       return res.ok;
     },

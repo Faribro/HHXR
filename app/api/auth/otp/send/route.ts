@@ -16,7 +16,7 @@ import {
   jsonAuthError,
   jsonAuthOk,
 } from "@/lib/auth/httpGuards";
-import { dispatchOtpEmail } from "@/lib/auth/otpMailerPool";
+import { sendOtpViaTransactionalMailer } from "@/lib/email/transactionalMailer";
 import {
   isExcludedServiceAccountEmail,
   resolveEditorAcls,
@@ -131,7 +131,7 @@ export async function POST(req: NextRequest) {
   const stateLabel =
     designation === "PM" ? "National PM Scope (ALL)" : `${state || ""}`;
 
-  const dispatch = await dispatchOtpEmail({
+  const dispatch = await sendOtpViaTransactionalMailer({
     toEmail: email,
     otp,
     designation,
@@ -140,19 +140,23 @@ export async function POST(req: NextRequest) {
   });
 
   if (!dispatch.ok) {
+    const reasonCode = dispatch.reasonCode ?? "MAILER_UNREACHABLE";
     console.warn(
-      `[HHXR_OTP_SEND] Dispatch failed (${dispatch.reasonCode}) status=${dispatch.lastHttpStatus ?? "none"} ct=${dispatch.lastContentType ?? "none"} slots=${dispatch.attemptedSlots.join(",")}`
+      `[HHXR_OTP_SEND] Dispatch failed (${reasonCode}) status=${dispatch.statusCode ?? "none"} ct=${dispatch.lastContentType ?? "none"} providers=${dispatch.attemptedProviders.join(",")}`
     );
-    const messages: Record<typeof dispatch.reasonCode, string> = {
+    const messages: Record<string, string> = {
       MAILER_NOT_CONFIGURED: "OTP mailer not configured.",
-      MAILER_AUTH_REQUIRED: "Apps Script needs OAuth consent / Anyone access.",
+      MAILER_AUTH_REQUIRED: "Email provider needs valid credentials / OAuth consent.",
       MAILER_SIGNATURE_MISMATCH: "Mailer secret mismatch (check HHXR_HMAC_SECRET).",
       MAILER_QUOTA: "Daily OTP mail quota reached. Try later.",
       MAILER_UNREACHABLE: "OTP mailer unreachable. Please retry.",
+      PII_GUARD_BLOCKED: "Verification email blocked by privacy guard.",
     };
+    const errorCode =
+      reasonCode === "PII_GUARD_BLOCKED" ? "OTP_DISPATCH_FAILED" : reasonCode;
     return jsonAuthError(
-      dispatch.reasonCode,
-      messages[dispatch.reasonCode],
+      errorCode,
+      messages[reasonCode] || "OTP mailer unreachable. Please retry.",
       503
     );
   }
@@ -180,7 +184,7 @@ export async function POST(req: NextRequest) {
     maskedEmail: matchedAcl.email,
     expiresInSec: Math.round(OTP_TTL_MS / 1000),
     resendAfterSec: OTP_RESEND_COOLDOWN_SEC,
-    senderSlotId: dispatch.senderSlotId,
+    senderSlotId: dispatch.senderSlotId || dispatch.provider || "mailer",
   };
 
   return jsonAuthOk(response, 200);

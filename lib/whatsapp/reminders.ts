@@ -1,5 +1,9 @@
 import crypto from "node:crypto";
 import type { InmateRecord } from "../../types/hhxr.ts";
+import {
+  sendTransactionalEmail,
+  type TransactionalMailerDeps,
+} from "../email/transactionalMailer.ts";
 import { formatRealFacilityName } from "./metricsHelpers.ts";
 import {
   DIAGNOSED_ATT_DAYS,
@@ -95,4 +99,60 @@ export function buildStateReminderDigest(
       .map(([facility, overdue]) => ({ facility, overdue })),
     deepLink: WHATSAPP_DEEP_LINK,
   };
+}
+
+/**
+ * Formats a non-PII morning digest email (coded IDs + facility counts + deep link only).
+ */
+export function buildDigestEmailContent(digests: readonly StateDigestSummary[]): {
+  subject: string;
+  text: string;
+  html: string;
+} {
+  const subject = `SAMADHAAN HHXR — Daily Overdue Follow-Up Digest (${digests.length} state${digests.length === 1 ? "" : "s"})`;
+  const textLines = [
+    "SAMADHAAN HHXR — Morning Overdue Follow-Up Digest",
+    "Non-PII operational summary (coded IDs & counts only).",
+    "",
+  ];
+  for (const d of digests) {
+    const total = d.referralOverdue + d.resultOverdue + d.attOverdue;
+    textLines.push(
+      `${d.stateCode}: ${total} overdue (Referral: ${d.referralOverdue}, Result: ${d.resultOverdue}, ATT/ART: ${d.attOverdue})`
+    );
+    for (const fac of d.topFacilities.slice(0, 3)) {
+      textLines.push(`  - ${fac.facility}: ${fac.overdue}`);
+    }
+    if (d.sampleCaseIds.length > 0) {
+      textLines.push(`  Sample coded IDs: ${d.sampleCaseIds.slice(0, 5).join(", ")}`);
+    }
+    textLines.push("");
+  }
+  textLines.push(`Open pending backlog in WhatsApp: ${WHATSAPP_DEEP_LINK}`);
+  const text = textLines.join("\n");
+  const escaped = text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;padding:20px;border:2px solid #0f172a;color:#0f172a;"><pre style="white-space:pre-wrap;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:1.5;margin:0;">${escaped}</pre></div>`;
+  return { subject, text, html };
+}
+
+export async function sendReminderDigestEmail(
+  toEmail: string,
+  digests: readonly StateDigestSummary[],
+  deps?: TransactionalMailerDeps
+) {
+  const { subject, text, html } = buildDigestEmailContent(digests);
+  return sendTransactionalEmail(
+    {
+      toEmail,
+      subject,
+      text,
+      html,
+      category: "digest",
+      allowOfficialHelpline: true,
+    },
+    deps
+  );
 }

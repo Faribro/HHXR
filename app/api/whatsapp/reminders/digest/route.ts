@@ -3,6 +3,7 @@ import { getEngineCache } from "@/lib/sheetsEngine";
 import {
   buildStateReminderDigest,
   isAuthorizedCronRequest,
+  sendReminderDigestEmail,
   WHATSAPP_DEEP_LINK,
   type StateDigestSummary,
 } from "@/lib/whatsapp/reminders";
@@ -42,11 +43,38 @@ export async function POST(req: NextRequest) {
       digests.push(buildStateReminderDigest(code, st.records));
     }
 
+    if (dryRun) {
+      return NextResponse.json(
+        {
+          ok: true,
+          dryRun: true,
+          emailsSent: 0,
+          channel: "email_digest_with_wa_deeplink",
+          deepLink: WHATSAPP_DEEP_LINK,
+          digests,
+        },
+        { status: 200, headers: SEC_HEADERS }
+      );
+    }
+
+    let emailsSent = 0;
+    const recipientRaw = (process.env.DIGEST_RECIPIENT_EMAILS || "").trim();
+    if (recipientRaw && digests.length > 0) {
+      const recipients = recipientRaw
+        .split(",")
+        .map((e) => e.trim())
+        .filter((e) => e.includes("@"));
+      for (const recipient of recipients) {
+        const sendRes = await sendReminderDigestEmail(recipient, digests);
+        if (sendRes.ok) emailsSent += 1;
+      }
+    }
+
     return NextResponse.json(
       {
         ok: true,
-        dryRun,
-        emailsSent: 0,
+        dryRun: false,
+        emailsSent,
         channel: "email_digest_with_wa_deeplink",
         deepLink: WHATSAPP_DEEP_LINK,
         digests,
