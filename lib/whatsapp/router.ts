@@ -1,8 +1,26 @@
 import {
+  sendTransactionalEmail,
+  type TransactionalMailerDeps,
+} from "../email/transactionalMailer.ts";
+import {
+  compileExcelReport,
+  type StateExportBundle,
+} from "../exports/excelCompiler.ts";
+import {
   DeterministicFallbackAdapter,
   type NaturalLanguageAgentAdapter,
 } from "./agentAdapter.ts";
-import type { OutboundWhatsAppMessage } from "./client.ts";
+import {
+  sendWhatsAppDocument,
+  uploadWhatsAppMedia,
+  type OutboundWhatsAppMessage,
+  type WhatsAppClientConfig,
+} from "./client.ts";
+import {
+  buildEmailIdempotencyKey,
+  getStagedEmailStore,
+  type StagedEmailStore,
+} from "./emailStager.ts";
 import {
   buildInactiveStateReply,
   buildSmallTalkOrSupportText,
@@ -78,6 +96,9 @@ export interface RouterDeps {
     event: QueueableInboundEvent
   ) => Promise<{ ok: boolean; error?: string }>;
   onTypingNeeded?: (messageId: string) => void;
+  stagedEmailStore?: StagedEmailStore;
+  mailerDeps?: TransactionalMailerDeps;
+  waClientConfig?: WhatsAppClientConfig;
   nowMs?: () => number;
   generateOtp?: () => string;
 }
@@ -234,6 +255,24 @@ export async function handleInboundWhatsAppEvent(
     store: deps.store,
     data: deps.data,
     writeMode: deps.writeMode,
+    stagedEmailStore: deps.stagedEmailStore,
+    sendDocumentToUser: async (doc: {
+      buffer: Buffer;
+      filename: string;
+      mimeType: string;
+      caption: string;
+    }) => {
+      const up = await uploadWhatsAppMedia(
+        { buffer: doc.buffer, filename: doc.filename, mimeType: doc.mimeType },
+        deps.waClientConfig
+      );
+      if (!up.ok) return { ok: false, errorCode: up.errorCode };
+      const sent = await sendWhatsAppDocument(
+        { to: event.from, mediaId: up.mediaId, filename: doc.filename, caption: doc.caption },
+        deps.waClientConfig
+      );
+      return sent.ok ? { ok: true } : { ok: false, errorCode: sent.errorCode };
+    },
     nowMs: deps.nowMs,
   };
 
@@ -353,6 +392,121 @@ export async function handleInboundWhatsAppEvent(
           kind: "text",
           body: `To update result for *${caseId}*, reply:\nupdate ${caseId} tbDiagnosed=Yes diagnosisDate=YYYY-MM-DD`,
         },
+      };
+    }
+    if (id.startsWith("email_confirm:")) {
+      const token = id.slice("email_confirm:".length);
+      const emailStore = deps.stagedEmailStore ?? getStagedEmailStore();
+      const staged = await emailStore.get(token, now);
+      if (!staged) {
+        return {
+          status: 404,
+          reply: { kind: "text", body: "This email confirmation has expired or was already sent." },
+        };
+      }
+      if (staged.waIdHash !== user.waIdHash) {
+        return {
+          status: 403,
+          reply: { kind: "text", body: "You cannot confirm another user's email attachment." },
+        };
+      }
+      const idemKey = buildEmailIdempotencyKey(token, user.waIdHash);
+      const lock = await emailStore.acquireLedger(
+        idemKey,
+        user.waIdHash.slice(0, 8),
+        staged.reportType,
+        now
+      );
+      if (!lock.acquired) {
+        return {
+          status: 200,
+          reply: {
+            kind: "text",
+            body: `Already processed ${staged.filename} — no duplicate email was sent.`,
+          },
+        };
+      }
+      try {
+        const bundles: StateExportBundle[] = [];
+        if (staged.reportType === "hhxr_cascade" && deps.data.getStateExportBundle) {
+          for (const sc of staged.scopeStates) {
+            const b = await deps.data.getStateExportBundle(sc, staged.dateFrom, staged.dateTo);
+            if (b) bundles.push(b);
+          }
+        }
+        const compiled =
+          staged.reportType === "pocs_compilation"
+            ? await compileExcelReport({
+                reportType: "pocs_compilation",
+                scopeStates: staged.scopeStates,
+                dateFrom: staged.dateFrom,
+                dateTo: staged.dateTo,
+                delivery: "email",
+                nowMs: now,
+              })
+            : await compileExcelReport({
+                reportType: "hhxr_cascade",
+                scopeStates: staged.scopeStates,
+                dateFrom: staged.dateFrom,
+                dateTo: staged.dateTo,
+                delivery: "email",
+                states: bundles,
+                nowMs: now,
+              });
+
+        const sendRes = await sendTransactionalEmail(
+          {
+            toEmail: staged.toEmail,
+            cc: staged.ccEmails.length > 0 ? staged.ccEmails : undefined,
+            subject: staged.subject,
+            text: `Attached is the zero-PII ${staged.filename} report compiled from live SAMADHAAN HHXR data.`,
+            html: `<p>Attached is the zero-PII <strong>${staged.filename}</strong> report compiled from live SAMADHAAN HHXR data.</p>`,
+            category: "digest",
+            attachments: [
+              {
+                filename: compiled.filename,
+                contentBase64: compiled.buffer.toString("base64"),
+                mimeType: compiled.mimeType,
+              },
+            ],
+          },
+          deps.mailerDeps
+        );
+        if (!sendRes.ok) {
+          await emailStore.markLedgerFailed(idemKey, sendRes.reasonCode || "SEND_FAILED", now);
+          return {
+            status: 200,
+            reply: {
+              kind: "text",
+              body: `Email provider isn't configured yet (${sendRes.reasonCode || "unavailable"}). Say "send me the excel in chat" and I can drop ${compiled.filename} straight here instead.`,
+            },
+          };
+        }
+        await emailStore.markLedgerSent(idemKey, now);
+        await emailStore.markConsumed(token);
+        return {
+          status: 200,
+          reply: {
+            kind: "text",
+            body: `Sent ${compiled.filename} to ${staged.toEmail}${staged.ccEmails.length > 0 ? ` (CC: ${staged.ccEmails.join(", ")})` : ""}.`,
+          },
+        };
+      } catch (err) {
+        const errCode = err instanceof Error ? err.name : "EMAIL_EXPORT_ERROR";
+        await emailStore.markLedgerFailed(idemKey, errCode, now);
+        throw err;
+      }
+    }
+    if (id.startsWith("email_cancel:")) {
+      const token = id.slice("email_cancel:".length);
+      const emailStore = deps.stagedEmailStore ?? getStagedEmailStore();
+      const staged = await emailStore.get(token, now);
+      if (staged && staged.waIdHash === user.waIdHash) {
+        await emailStore.markConsumed(token);
+      }
+      return {
+        status: 200,
+        reply: { kind: "text", body: "Staged email cancelled. No email was sent." },
       };
     }
     if (id.startsWith("confirm:")) {
@@ -795,6 +949,24 @@ export async function executeConversationalTurnForBoundUser(
     store: deps.store,
     data: deps.data,
     writeMode: deps.writeMode,
+    stagedEmailStore: deps.stagedEmailStore,
+    sendDocumentToUser: async (doc: {
+      buffer: Buffer;
+      filename: string;
+      mimeType: string;
+      caption: string;
+    }) => {
+      const up = await uploadWhatsAppMedia(
+        { buffer: doc.buffer, filename: doc.filename, mimeType: doc.mimeType },
+        deps.waClientConfig
+      );
+      if (!up.ok) return { ok: false, errorCode: up.errorCode };
+      const sent = await sendWhatsAppDocument(
+        { to: event.from, mediaId: up.mediaId, filename: doc.filename, caption: doc.caption },
+        deps.waClientConfig
+      );
+      return sent.ok ? { ok: true } : { ok: false, errorCode: sent.errorCode };
+    },
     nowMs: deps.nowMs,
   };
 

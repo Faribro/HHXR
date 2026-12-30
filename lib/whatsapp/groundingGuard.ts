@@ -142,9 +142,10 @@ export function verifyGroundedResponse(
   const toolCorpus = input.toolResults.map((t) => `${t.name}\n${t.summary}`).join("\n");
   const toolCorpusLower = toolCorpus.toLowerCase();
 
-  // 1. Zero-tool block on DATA_QUERY, DRAFT_MESSAGE, and POLICY_OR_SOP_QUERY
+  // 1. Zero-tool block on DATA_QUERY, EXPORT_REQUEST, DRAFT_MESSAGE, and POLICY_OR_SOP_QUERY
   const requiresTool =
     input.intent === "DATA_QUERY" ||
+    input.intent === "EXPORT_REQUEST" ||
     input.intent === "DRAFT_MESSAGE" ||
     input.intent === "POLICY_OR_SOP_QUERY";
   if (requiresTool && input.toolResults.length === 0) {

@@ -57,6 +57,17 @@ export interface StateDetailSummary {
   topFacilities: Array<{ facility: string; pending: number }>;
 }
 
+import {
+  compileExcelReport,
+  type ExcelReportType,
+  type StateExportBundle,
+} from "../../exports/excelCompiler.ts";
+import {
+  buildEmailIdempotencyKey,
+  getStagedEmailStore,
+  STAGED_EMAIL_TTL_MS,
+  type StagedEmailStore,
+} from "../emailStager.ts";
 import { lookupProgramKnowledge } from "../okfKnowledge.ts";
 import type { PendingReasonsSummary } from "../metricsHelpers.ts";
 import {
@@ -117,6 +128,11 @@ export interface WhatsAppDataProvider {
     stateCode: string,
     limit?: number
   ): Promise<FollowUpProbeItem[]>;
+  getStateExportBundle?(
+    stateCode: string,
+    dateFrom?: string,
+    dateTo?: string
+  ): Promise<StateExportBundle | null>;
   getMissingVisionFiles(): Promise<VisionMissingSummary>;
   listDueCases(
     stateCode: string,
@@ -142,6 +158,13 @@ export interface ToolContext {
   data: WhatsAppDataProvider;
   writeMode: "dry-run" | "live";
   writeLedger?: WriteLedgerStore;
+  stagedEmailStore?: StagedEmailStore;
+  sendDocumentToUser?: (doc: {
+    buffer: Buffer;
+    filename: string;
+    mimeType: string;
+    caption: string;
+  }) => Promise<{ ok: boolean; errorCode?: string }>;
   nowMs?: () => number;
 }
 
@@ -746,6 +769,204 @@ export const WHATSAPP_TOOL_REGISTRY: readonly RegisteredWhatsAppTool[] = [
         ok: true,
         status: 200,
         message: { kind: "text", body: lines.join("\n") },
+      };
+    },
+  },
+  {
+    name: "generate_excel_report",
+    description: "Compiles a zero-PII, formula-driven .xlsx workbook (hhxr_cascade 4-tab or pocs_compilation 5-tab) and either sends it straight into WhatsApp chat or stages a 2-button Confirm & Send email card.",
+    allowedRoles: ["PM", "SPM", "ME"],
+    parametersSchema: {
+      type: "object",
+      properties: {
+        reportType: { type: "string", enum: ["hhxr_cascade", "pocs_compilation"] },
+        stateCodes: { type: "array", items: { type: "string" } },
+        stateCode: { type: "string" },
+        dateFrom: { type: "string" },
+        dateTo: { type: "string" },
+        delivery: { type: "string", enum: ["chat", "email"] },
+        toEmail: { type: "string" },
+        ccEmails: { type: "array", items: { type: "string" } },
+      },
+    },
+    async execute(ctx, args) {
+      const ALL_8 = ["GA", "GJ", "JK", "MP", "MH", "MN", "MZ", "UK"];
+      const rawList = Array.isArray(args.stateCodes)
+        ? args.stateCodes.map((s) => String(s || "").trim().toUpperCase()).filter(Boolean)
+        : args.stateCode
+        ? [String(args.stateCode).trim().toUpperCase()]
+        : [];
+      const wantsNational =
+        rawList.length === 0 ||
+        rawList.includes("ALL") ||
+        rawList.includes("NATIONAL");
+
+      let scopeStates: string[];
+      if (ctx.user.role === "PM") {
+        scopeStates = wantsNational
+          ? [...ALL_8]
+          : rawList.filter((c) => ALL_8.includes(c));
+        if (scopeStates.length === 0) {
+          return denyResult(400, "INVALID_STATE", "No valid active HHXR state code provided.");
+        }
+      } else {
+        // SPM / ME strictly locked to assigned states (deny national or out-of-scope)
+        if (wantsNational && rawList.some((c) => c === "ALL" || c === "NATIONAL")) {
+          return denyResult(
+            403,
+            "CROSS_STATE_FORBIDDEN",
+            `National exports are restricted to PM. You are scoped to: ${ctx.user.states.join(", ")}.`
+          );
+        }
+        const requested = rawList.length > 0 ? rawList : [ctx.user.states[0] || ""];
+        const allowedSet = new Set(ctx.user.states.map((s) => s.toUpperCase()));
+        const unauthorized = requested.filter((c) => !allowedSet.has(c));
+        if (unauthorized.length > 0) {
+          return denyResult(
+            403,
+            "CROSS_STATE_FORBIDDEN",
+            `Access denied for ${unauthorized.join(", ")}. You are scoped to: ${ctx.user.states.join(", ")}.`
+          );
+        }
+        scopeStates = requested;
+      }
+
+      const rawType = String(args.reportType || "hhxr_cascade").trim().toLowerCase();
+      const reportType: ExcelReportType =
+        rawType === "pocs_compilation" ? "pocs_compilation" : "hhxr_cascade";
+      const delivery =
+        String(args.delivery || "chat").trim().toLowerCase() === "email"
+          ? "email"
+          : "chat";
+      const dateFrom = args.dateFrom ? String(args.dateFrom).trim().slice(0, 10) : undefined;
+      const dateTo = args.dateTo ? String(args.dateTo).trim().slice(0, 10) : undefined;
+      const now = (ctx.nowMs ?? Date.now)();
+
+      const scopeLabel = scopeStates.length === 8 ? "National" : scopeStates.join("_");
+      const datePart = new Date(now + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const filename = `SAMADHAAN_${reportType}_${scopeLabel}_${datePart}.xlsx`.replace(/[^a-zA-Z0-9_.-]/g, "_");
+
+      if (delivery === "email") {
+        const toEmail = String(args.toEmail || ctx.user.email || "").trim().toLowerCase();
+        if (!toEmail || !toEmail.includes("@")) {
+          return denyResult(400, "INVALID_EMAIL", "A valid recipient email address is required.");
+        }
+        const ccEmails = Array.isArray(args.ccEmails)
+          ? args.ccEmails
+              .map((e) => String(e || "").trim().toLowerCase())
+              .filter((e) => e.includes("@") && e !== toEmail)
+          : [];
+        const token = crypto.randomBytes(8).toString("hex");
+        const subject = `SAMADHAAN HHXR — ${scopeStates.length === 8 ? "National" : scopeStates.join(", ")} ${reportType === "pocs_compilation" ? "P&OCS 5-Tab" : "Cascade"} Report (${datePart})`;
+
+        const stagedStore = ctx.stagedEmailStore ?? getStagedEmailStore();
+        await stagedStore.save({
+          token,
+          waIdHash: ctx.user.waIdHash,
+          actorEmail: ctx.user.email,
+          role: ctx.user.role,
+          reportType,
+          scopeStates,
+          dateFrom,
+          dateTo,
+          toEmail,
+          ccEmails,
+          subject,
+          filename,
+          createdAt: now,
+          expiresAt: now + STAGED_EMAIL_TTL_MS,
+          consumed: false,
+        });
+
+        const body = [
+          `To: ${toEmail}`,
+          ccEmails.length > 0 ? `CC: ${ccEmails.join(", ")}` : "CC: None",
+          `Subject: ${subject}`,
+          `Attachment: ${filename}`,
+          "",
+          "Fresh zero-PII workbook will be compiled on confirmation. Expires in 15 min.",
+        ].join("\n");
+
+        return {
+          ok: true,
+          status: 200,
+          message: {
+            kind: "buttons",
+            header: "Confirm Email Attachment",
+            body,
+            buttons: [
+              { id: `email_confirm:${token}`, title: "Confirm & Send" },
+              { id: `email_cancel:${token}`, title: "Cancel" },
+            ],
+          },
+        };
+      }
+
+      // Direct WhatsApp chat document delivery
+      const bundles: StateExportBundle[] = [];
+      let totalScreened = 0;
+      let totalPending = 0;
+      if (reportType === "hhxr_cascade" && ctx.data.getStateExportBundle) {
+        for (const sc of scopeStates) {
+          const b = await ctx.data.getStateExportBundle(sc, dateFrom, dateTo);
+          if (b) {
+            bundles.push(b);
+            totalScreened += b.metrics.screened;
+            totalPending += b.metrics.pendingFollowUp;
+          }
+        }
+      }
+
+      const compiled =
+        reportType === "pocs_compilation"
+          ? await compileExcelReport({
+              reportType: "pocs_compilation",
+              scopeStates,
+              dateFrom,
+              dateTo,
+              delivery: "chat",
+              nowMs: now,
+            })
+          : await compileExcelReport({
+              reportType: "hhxr_cascade",
+              scopeStates,
+              dateFrom,
+              dateTo,
+              delivery: "chat",
+              states: bundles,
+              nowMs: now,
+            });
+
+      const scopeText = scopeStates.length === 8 ? "National (8 states)" : scopeStates.join(", ");
+      const summary =
+        reportType === "pocs_compilation"
+          ? `Sent ${compiled.filename} (${scopeText}, 5-tab P&OCS scaffold).`
+          : `Sent ${compiled.filename} (${scopeText}) — ${fmt(totalScreened)} screened, ${fmt(totalPending)} pending follow-up.`;
+
+      if (ctx.sendDocumentToUser) {
+        const sent = await ctx.sendDocumentToUser({
+          buffer: compiled.buffer,
+          filename: compiled.filename,
+          mimeType: compiled.mimeType,
+          caption: summary,
+        });
+        if (!sent.ok) {
+          return {
+            ok: false,
+            status: 409,
+            errorCode: sent.errorCode || "MEDIA_SEND_FAILED",
+            message: {
+              kind: "text",
+              body: `Compiled ${compiled.filename} cleanly, but WhatsApp document upload failed (${sent.errorCode || "transport"}). Please try again shortly.`,
+            },
+          };
+        }
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        message: { kind: "text", body: summary },
       };
     },
   },

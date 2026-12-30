@@ -84,11 +84,15 @@ export type TurnIntent =
   | "INACTIVE_STATE"
   | "PURE_GREETING"
   | "SMALL_TALK_OR_SUPPORT"
+  | "EXPORT_REQUEST"
   | "DRAFT_MESSAGE"
   | "POLICY_OR_SOP_QUERY"
   | "WRITE_REQUEST"
   | "DATA_QUERY"
   | "GREETING_OR_META";
+
+const EXPORT_REQUEST_RE =
+  /\b(excel|xlsx|spreadsheet|workbook|export\s+(the\s+)?(sheet|data|report|xlsx|excel|p&ocs)|send\s+me\s+(the\s+)?.*\b(excel|xlsx|sheet|file|report|workbook)|compile\s+.*\b(data|sheet|excel|xlsx|p&ocs|jan|dec)|5[- ]tab|email\s+(the\s+)?(compiled\s+)?(excel|xlsx|sheet|report)|download\s+(the\s+)?(excel|xlsx|sheet|report))\b/i;
 
 const DRAFT_MESSAGE_RE =
   /\b(write|draft|compose|prepare|frame)\s+(a\s+|an\s+|me\s+a\s+)?(short\s+|brief\s+|quick\s+|urgent\s+|crisp\s+|polite\s+|firm\s+)?(message|msg|note|whatsapp|email|mail|text|reply|reminder)\b|\bmessage\s+for\s+[a-z]+|\bemail\s+to\s+[a-z]+/i;
@@ -150,6 +154,10 @@ export function classifyTurnIntent(
 
   if (POLICY_SOP_RE.test(trimmed)) {
     return { intent: "POLICY_OR_SOP_QUERY", activeStates, inactiveState };
+  }
+
+  if (EXPORT_REQUEST_RE.test(trimmed)) {
+    return { intent: "EXPORT_REQUEST", activeStates, inactiveState };
   }
 
   if (DRAFT_MESSAGE_RE.test(trimmed)) {

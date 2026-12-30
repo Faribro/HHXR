@@ -26,4 +26,11 @@ keywords: sop, runbook, field followup, commands, start, menu, reset, new chat, 
 - **Join Key Rules:** Exact normalized Case ID first; fallback composite key of normalized `district + facility + screeningDate` (hyphen/whitespace insensitive, e.g., `Gir-Somnath` == `Gir Somnath`).
 - **Guided WhatsApp Probing:** Authorized `SPM`/`ME` users can ask to *"walk through my pending cases"* to triage up to 5 de-identified cases one at a time via HITL `Confirm & Save` cards (`PM` stays read-only).
 
+## On-Demand Excel Exports (Zero-PII)
+- Request compiled `.xlsx` workbooks directly in WhatsApp (e.g., *"Send me the MP pending Excel"*, *"Export P&OCS 5-tab sheet"*).
+- `hhxr_cascade` generates 4 formula-driven tabs (`Executive Summary`, `State Cascade`, `Facility Backlog`, `PC vs SPM Gaps`); `pocs_compilation` generates 5 tabs (`Combined`, `Prison`, `OCS`, `JH_CCI`, `DRC`).
+- All totals use live Excel `=SUM(...)` formulas; every workbook passes `assertZeroPiiExport` (strictly aggregated counts, zero inmate names, Aadhaar numbers, or phones).
+- `PM` can export National or any of the 8 active states; `SPM`/`ME` are locked to their assigned states (`403` otherwise).
+- Emailing an `.xlsx` ALWAYS requires tapping a 2-button `Confirm & Send` / `Cancel` approval card (15-min TTL, atomic duplicate guard).
+
 Related: [Overdue Thresholds & Backlogs](../metrics/overdue-and-backlogs.md) | [RBAC & Write Safety Policy](../policies/rbac-and-write-safety.md)

@@ -1,6 +1,7 @@
 import { sendOtpViaTransactionalMailer } from "@/lib/email/transactionalMailer";
 import { resolveEditorAcls } from "@/lib/auth/sheetAclResolver";
 import type { Designation, ResolvedEditorAcl } from "@/lib/auth/types";
+import { computeCascadeMetrics } from "@/lib/metrics/cascadeMetrics";
 import { fromCascadeKpis } from "@/lib/metrics/cascadeMetrics";
 import { getEngineCache, getPmSummary, updateFollowUpRow } from "@/lib/sheetsEngine";
 import { getLiveTrackerBaselinesWithStatus } from "@/lib/vision/sheetsBaseline";
@@ -15,6 +16,7 @@ import {
   classifyRecordOverdue,
   computeReconciledBacklog,
   formatRealFacilityName,
+  normalizePendingReasonBucket,
   summarizePendingReasons,
 } from "./metricsHelpers";
 import {
@@ -226,6 +228,83 @@ export function createProductionWhatsAppDataProvider(): WhatsAppDataProvider {
       const cache = await getEngineCache();
       const st = cache.states.get(stateCode.toUpperCase());
       return buildFollowUpProbeQueue(st?.records ?? [], limit);
+    },
+
+    async getStateExportBundle(stateCode: string, dateFrom?: string, dateTo?: string) {
+      const upper = stateCode.toUpperCase();
+      const cache = await getEngineCache();
+      const st = cache.states.get(upper);
+      if (!st) return null;
+      const filtered =
+        dateFrom || dateTo
+          ? st.records.filter((r) => {
+              if (!r.cxrDate) return false;
+              if (dateFrom && r.cxrDate < dateFrom) return false;
+              if (dateTo && r.cxrDate > dateTo) return false;
+              return true;
+            })
+          : st.records;
+      const nowMs = Date.now();
+      const weekWindow = getIstWeekWindow(nowMs, 0);
+      const metrics = computeCascadeMetrics(filtered);
+      const reconciliation = buildStateReconciliationFromRecords(upper, filtered, {
+        weekWindow,
+        nowMs,
+      });
+
+      const facMap = new Map<
+        string,
+        { district: string; facility: string; pendingReferral: number; overdue3d: number; missingDate: number; remarks: Map<string, number> }
+      >();
+      for (const r of filtered) {
+        const c = classifyRecordOverdue(r, nowMs);
+        if (c.category !== "referral") continue;
+        const fac = formatRealFacilityName(r.prisonFacility, r.district);
+        const key = `${r.district}|${fac}`;
+        let entry = facMap.get(key);
+        if (!entry) {
+          entry = {
+            district: r.district || "Unspecified",
+            facility: fac,
+            pendingReferral: 0,
+            overdue3d: 0,
+            missingDate: 0,
+            remarks: new Map(),
+          };
+          facMap.set(key, entry);
+        }
+        entry.pendingReferral += 1;
+        if (c.days === null) entry.missingDate += 1;
+        else if (c.days >= 3) entry.overdue3d += 1;
+        const bucket = normalizePendingReasonBucket(r.remarks, r.clinicalNotes);
+        entry.remarks.set(bucket, (entry.remarks.get(bucket) || 0) + 1);
+      }
+
+      const facilities = Array.from(facMap.values())
+        .sort((a, b) => b.pendingReferral - a.pendingReferral)
+        .slice(0, 100)
+        .map((e) => {
+          const topRemark =
+            Array.from(e.remarks.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ||
+            "No remarks recorded";
+          return {
+            stateCode: upper,
+            district: e.district,
+            facility: e.facility,
+            pendingReferral: e.pendingReferral,
+            overdue3d: e.overdue3d,
+            missingDate: e.missingDate,
+            topRemarkCategory: topRemark,
+          };
+        });
+
+      return {
+        stateCode: upper,
+        stateName: st.manifest.name,
+        metrics,
+        reconciliation,
+        facilities,
+      };
     },
 
     async getMissingVisionFiles(): Promise<VisionMissingSummary> {

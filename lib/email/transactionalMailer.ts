@@ -8,6 +8,12 @@ import {
 export type EmailProviderId = "emitlo" | "brevo" | "apps-script";
 export type EmailCategory = "otp" | "digest";
 
+export interface EmailAttachment {
+  filename: string;
+  contentBase64: string;
+  mimeType: string;
+}
+
 export interface TransactionalEmailInput {
   toEmail: string;
   cc?: string[];
@@ -16,6 +22,7 @@ export interface TransactionalEmailInput {
   html: string;
   category: EmailCategory;
   allowOfficialHelpline?: boolean;
+  attachments?: EmailAttachment[];
   /** Required when failing over to the legacy Apps Script OTP Web App pool. */
   otpPayload?: CanonicalOtpMailPayload;
 }
@@ -207,6 +214,8 @@ async function fetchWithTimeout(
   }
 }
 
+const MAX_TOTAL_ATTACHMENT_BYTES = 5 * 1024 * 1024; // 5 MB
+
 export async function sendTransactionalEmail(
   input: TransactionalEmailInput,
   deps?: TransactionalMailerDeps
@@ -216,6 +225,22 @@ export async function sendTransactionalEmail(
   const timeoutMs = deps?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const nowMs = deps?.nowMs ?? (() => Date.now());
   const logFn = deps?.logFn ?? emitDefaultLog;
+
+  if (input.attachments && input.attachments.length > 0) {
+    const totalBytes = input.attachments.reduce(
+      (sum, a) => sum + Buffer.byteLength(a.contentBase64 || "", "base64"),
+      0
+    );
+    if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+      return {
+        ok: false,
+        fallbackDepth: 0,
+        attemptedProviders: [],
+        reasonCode: "MAILER_UNREACHABLE",
+        message: "Attachment exceeds 5 MB limit.",
+      };
+    }
+  }
 
   // 1. Deterministic Pre-Send PII Guard
   const guard = assertSafeOutboundEmail(input);
@@ -272,6 +297,15 @@ export async function sendTransactionalEmail(
               from: `${fromName} <${fromEmail}>`,
               to: input.toEmail,
               ...(input.cc && input.cc.length > 0 ? { cc: input.cc } : {}),
+              ...(input.attachments && input.attachments.length > 0
+                ? {
+                    attachments: input.attachments.map((a) => ({
+                      filename: a.filename,
+                      content: a.contentBase64,
+                      content_type: a.mimeType,
+                    })),
+                  }
+                : {}),
               subject: input.subject,
               text: input.text,
               html: input.html,
@@ -344,6 +378,14 @@ export async function sendTransactionalEmail(
               ...(input.cc && input.cc.length > 0
                 ? { cc: input.cc.map((email) => ({ email })) }
                 : {}),
+              ...(input.attachments && input.attachments.length > 0
+                ? {
+                    attachment: input.attachments.map((a) => ({
+                      name: a.filename,
+                      content: a.contentBase64,
+                    })),
+                  }
+                : {}),
               subject: input.subject,
               textContent: input.text,
               htmlContent: input.html,
@@ -395,6 +437,8 @@ export async function sendTransactionalEmail(
     }
 
     if (provider === "apps-script") {
+      // Legacy Apps Script pool does not carry binary attachments cleanly.
+      if (input.attachments && input.attachments.length > 0) continue;
       const genericEnabled =
         (env.APPS_SCRIPT_GENERIC_EMAIL_ENABLED || "").trim().toLowerCase() === "true";
       if (!input.otpPayload && !genericEnabled) continue;

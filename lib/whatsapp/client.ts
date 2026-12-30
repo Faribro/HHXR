@@ -554,3 +554,88 @@ export async function downloadWhatsAppMedia(
     };
   }
 }
+
+export type MediaUploadResult =
+  | { ok: true; mediaId: string; status: number }
+  | { ok: false; status: number; errorCode?: string };
+
+/**
+ * Uploads an in-memory Buffer (e.g. `.xlsx`) to the WhatsApp Business Media API.
+ * Uses a 15s timeout and never persists bytes to disk or logs secrets/content.
+ */
+export async function uploadWhatsAppMedia(
+  input: {
+    buffer: Buffer;
+    filename: string;
+    mimeType: string;
+  },
+  cfg?: WhatsAppClientConfig
+): Promise<MediaUploadResult> {
+  const { apiVersion, phoneNumberId, accessToken, fetchFn } = resolveClientConfig(cfg);
+  if (!phoneNumberId || !accessToken) {
+    return { ok: false, status: 0, errorCode: "UNCONFIGURED" };
+  }
+
+  const endpoint = `https://graph.facebook.com/${encodeURIComponent(apiVersion)}/${encodeURIComponent(phoneNumberId)}/media`;
+  const form = new FormData();
+  form.append("messaging_product", "whatsapp");
+  form.append("type", input.mimeType);
+  const blob = new Blob([new Uint8Array(input.buffer)], { type: input.mimeType });
+  form.append("file", blob, input.filename);
+
+  try {
+    const res = await fetchFn(endpoint, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}` },
+      body: form,
+      signal: AbortSignal.timeout(cfg?.timeoutMs ?? 15_000),
+    });
+
+    if (!res.ok) {
+      return { ok: false, status: res.status, errorCode: `MEDIA_UPLOAD_HTTP_${res.status}` };
+    }
+    const json = (await res.json()) as { id?: unknown };
+    const mediaId = typeof json?.id === "string" ? json.id.trim() : "";
+    if (!mediaId) {
+      return { ok: false, status: res.status, errorCode: "MISSING_MEDIA_ID" };
+    }
+    return { ok: true, mediaId, status: res.status };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      errorCode: err instanceof Error ? err.name : "MEDIA_UPLOAD_ERROR",
+    };
+  }
+}
+
+/**
+ * Sends a document message (`type: "document"`) referencing a previously uploaded `mediaId`.
+ */
+export async function sendWhatsAppDocument(
+  input: {
+    to: string;
+    mediaId: string;
+    filename: string;
+    caption?: string;
+  },
+  cfg?: WhatsAppClientConfig
+): Promise<WhatsAppSendResult> {
+  const cleanCaption = input.caption
+    ? clampText(sanitizeWhatsAppText(input.caption), 1024)
+    : undefined;
+  return postGraphMessage(
+    {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: input.to,
+      type: "document",
+      document: {
+        id: input.mediaId,
+        filename: input.filename,
+        ...(cleanCaption ? { caption: cleanCaption } : {}),
+      },
+    },
+    { ...cfg, timeoutMs: cfg?.timeoutMs ?? 15_000 }
+  );
+}

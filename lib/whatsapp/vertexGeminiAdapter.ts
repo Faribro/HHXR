@@ -273,10 +273,11 @@ export class VertexGeminiAgentAdapter {
         ? [{ functionDeclarations: toGeminiFunctionDeclarations(params.allowedTools) }]
         : undefined;
 
-    // Pass 53/54/58B: LOW thinking budget on DATA_QUERY / DRAFT_MESSAGE / POLICY_OR_SOP_QUERY / WRITE_REQUEST / media
+    // Pass 53/54/58B/59: LOW thinking budget on DATA_QUERY / EXPORT_REQUEST / DRAFT_MESSAGE / POLICY_OR_SOP_QUERY / WRITE_REQUEST / media
     const thinkingLevel =
       params.media ||
       intent === "DATA_QUERY" ||
+      intent === "EXPORT_REQUEST" ||
       intent === "DRAFT_MESSAGE" ||
       intent === "POLICY_OR_SOP_QUERY" ||
       intent === "WRITE_REQUEST" ||
@@ -339,10 +340,13 @@ export class VertexGeminiAgentAdapter {
 
       while (rounds < this.config.maxRounds) {
         rounds += 1;
-        // Forced tool calling on Round 1 of DATA_QUERY / DRAFT_MESSAGE / POLICY_OR_SOP_QUERY
+        // Forced tool calling on Round 1 of DATA_QUERY / EXPORT_REQUEST / DRAFT_MESSAGE / POLICY_OR_SOP_QUERY
         const forceAny =
           Boolean(toolsPayload) &&
-          (intent === "DATA_QUERY" || intent === "DRAFT_MESSAGE" || intent === "POLICY_OR_SOP_QUERY") &&
+          (intent === "DATA_QUERY" ||
+            intent === "EXPORT_REQUEST" ||
+            intent === "DRAFT_MESSAGE" ||
+            intent === "POLICY_OR_SOP_QUERY") &&
           executedToolRecords.length === 0 &&
           rounds < this.config.maxRounds;
         const toolMode = forceAny
@@ -600,9 +604,9 @@ export class VertexGeminiAgentAdapter {
             });
           }
 
-          // Deterministic Before -> After confirmation card handoff for staged writes
+          // Deterministic Before -> After / Confirm & Send card handoff for staged writes & staged emails
           if (
-            toolName === "stage_followup_update" &&
+            (toolName === "stage_followup_update" || toolName === "generate_excel_report") &&
             toolRes.ok &&
             toolRes.message.kind === "buttons"
           ) {
