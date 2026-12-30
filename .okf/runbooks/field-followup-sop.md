@@ -39,4 +39,11 @@ keywords: sop, runbook, field followup, commands, start, menu, reset, new chat, 
 - Every deck passes `assertZeroPiiDeck` (zero inmate names, Aadhaar numbers, or phones) and uses exact deterministic numbers matching Pass 59 Excel exports.
 - Emailing a `.pptx`/`.pdf` deck requires tapping the 2-button `Confirm & Send` / `Cancel` HITL card guarded by atomic `wa_email_ledger`.
 
+## Guided Meeting TA & Stationery Finance Claims
+- Say *"create meeting bills"* or *"finance voucher"* to start an isolated draft claim (`wa_finance_claims`, 2-hour TTL, max 15 receipts).
+- Provide *Meeting Name, Dates, and City*, upload receipt photos/PDFs (or type manual lines like *"Auto fare ₹350 today"*), then type `DONE`.
+- Unreadable/blurry receipts (`confidence < 0.75`) are flagged `NEEDS_USER_AMOUNT` instead of guessing; edit any line with *"fix bill 2 to 640"* or *"remove bill 3"*.
+- Tapping **Generate Bills** builds a print-ready A4 PDF (voucher + stitched receipt annexures) and formula-backed `.xlsx` directly in chat; emailing Finance requires a 2-button `Confirm & Send` card.
+- Finance data stays strictly isolated from clinical `P&OCS_HHXR_P2` patient records.
+
 Related: [Overdue Thresholds & Backlogs](../metrics/overdue-and-backlogs.md) | [RBAC & Write Safety Policy](../policies/rbac-and-write-safety.md)

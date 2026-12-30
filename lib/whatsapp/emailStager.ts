@@ -4,7 +4,7 @@ import type { ExcelReportType } from "../exports/excelCompiler.ts";
 import type { DeckExportFormat } from "../exports/googleSlidesHydrator.ts";
 import type { DeckType } from "../exports/pptxBuilder.ts";
 
-export type StagedArtifactKind = "excel" | "deck";
+export type StagedArtifactKind = "excel" | "deck" | "finance_claim";
 
 export interface StagedEmailRecord {
   token: string;
@@ -16,6 +16,7 @@ export interface StagedEmailRecord {
   deckType?: DeckType;
   format?: DeckExportFormat;
   periodLabel?: string;
+  financeClaimId?: string;
   scopeStates: string[];
   dateFrom?: string;
   dateTo?: string;

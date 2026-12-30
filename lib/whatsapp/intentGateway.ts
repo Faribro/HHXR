@@ -91,6 +91,13 @@ export type TurnIntent =
   | "DATA_QUERY"
   | "GREETING_OR_META";
 
+const FINANCE_CLAIM_RE =
+  /\b(create|make|start|prepare|submit|generate|file)\s+(my\s+|the\s+)?(meeting|travel|ta|da|hotel|stationery|finance|expense)\s*(bills?|allowance|claim|voucher|reimbursement)s?\b|\btravel\s+allowance\s+claim\b|\bstationery\s+bills?\b|\bfinance\s+voucher\b|\bexpense\s+claim\b/i;
+
+export function isFinanceClaimIntent(text: string): boolean {
+  return FINANCE_CLAIM_RE.test(String(text || ""));
+}
+
 const EXPORT_REQUEST_RE =
   /\b(excel|xlsx|spreadsheet|workbook|ppt|pptx|powerpoint|slides?|presentation|review\s+deck|deck|export\s+(the\s+)?(sheet|data|report|xlsx|excel|p&ocs|ppt|pptx|deck|slides?)|send\s+me\s+(the\s+)?.*\b(excel|xlsx|sheet|file|report|workbook|ppt|pptx|deck|slides?|presentation)|make\s+(a\s+|the\s+)?.*\b(ppt|pptx|deck|slides?|presentation|excel|xlsx)|create\s+(a\s+|an\s+|the\s+)?.*\b(ppt|pptx|deck|slides?|presentation|excel|xlsx)|generate\s+(a\s+|the\s+)?.*\b(ppt|pptx|deck|slides?|presentation|excel|xlsx)|compile\s+.*\b(data|sheet|excel|xlsx|p&ocs|jan|dec)|5[- ]tab|email\s+(the\s+)?(compiled\s+|national\s+)?(excel|xlsx|sheet|report|ppt|pptx|deck|presentation)|download\s+(the\s+)?(excel|xlsx|sheet|report|ppt|pptx|deck))\b/i;
 

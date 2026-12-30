@@ -1,3 +1,24 @@
+import crypto from "node:crypto";
+import {
+  calculateClaimTotals,
+  formatInr,
+  type FinanceLineItem,
+} from "../finance/claimCalculator.ts";
+import {
+  applyClaimTextEdit,
+  buildClaimReviewMessage,
+  createDraftClaim,
+  FINANCE_CLAIM_TTL_MS,
+  getFinanceClaimStore,
+  MAX_CLAIM_RECEIPTS,
+  parseMeetingMetaText,
+  type FinanceClaimStore,
+} from "../finance/financeWorkflow.ts";
+import {
+  extractReceiptWithVision,
+  type ExtractedReceiptResult,
+} from "../finance/receiptExtractor.ts";
+import { buildFinanceVoucherPack } from "../finance/voucherGenerator.ts";
 import {
   sendTransactionalEmail,
   type TransactionalMailerDeps,
@@ -12,6 +33,7 @@ import {
   type NaturalLanguageAgentAdapter,
 } from "./agentAdapter.ts";
 import {
+  downloadWhatsAppMedia,
   sendWhatsAppDocument,
   uploadWhatsAppMedia,
   type OutboundWhatsAppMessage,
@@ -20,12 +42,14 @@ import {
 import {
   buildEmailIdempotencyKey,
   getStagedEmailStore,
+  STAGED_EMAIL_TTL_MS,
   type StagedEmailStore,
 } from "./emailStager.ts";
 import {
   buildInactiveStateReply,
   buildSmallTalkOrSupportText,
   classifyTurnIntent,
+  isFinanceClaimIntent,
   isFollowUpProbeIntent,
   LLM_DAILY_MAX_TURNS,
   LLM_DAILY_WINDOW_MS,
@@ -98,6 +122,9 @@ export interface RouterDeps {
   ) => Promise<{ ok: boolean; error?: string }>;
   onTypingNeeded?: (messageId: string) => void;
   stagedEmailStore?: StagedEmailStore;
+  financeClaimStore?: FinanceClaimStore;
+  receiptExtractorFn?: (input: { buffer: Buffer; mimeType: string }) => Promise<ExtractedReceiptResult>;
+  mediaDownloaderFn?: (mediaId: string) => Promise<{ ok: true; buffer: Buffer; mimeType: string } | { ok: false; reason: string }>;
   mailerDeps?: TransactionalMailerDeps;
   waClientConfig?: WhatsAppClientConfig;
   nowMs?: () => number;
@@ -395,6 +422,173 @@ export async function handleInboundWhatsAppEvent(
         },
       };
     }
+    if (id.startsWith("finance_cancel:")) {
+      const claimId = id.slice("finance_cancel:".length);
+      const fcStore = deps.financeClaimStore ?? getFinanceClaimStore();
+      const claim = await fcStore.get(user.waIdHash, now);
+      if (!claim || claim.claimId !== claimId) {
+        return {
+          status: 403,
+          reply: { kind: "text", body: "That finance claim does not belong to your session or has expired." },
+        };
+      }
+      await fcStore.clear(user.waIdHash);
+      return {
+        status: 200,
+        reply: { kind: "text", body: `Cancelled finance claim ${claimId}.` },
+      };
+    }
+    if (id.startsWith("finance_done:")) {
+      return {
+        status: 200,
+        reply: { kind: "text", body: "All set! Your print-ready voucher PDF and Excel backup are right above in chat." },
+      };
+    }
+    if (id.startsWith("finance_generate:")) {
+      const claimId = id.slice("finance_generate:".length);
+      const fcStore = deps.financeClaimStore ?? getFinanceClaimStore();
+      const claim = await fcStore.get(user.waIdHash, now);
+      if (!claim || claim.claimId !== claimId) {
+        return {
+          status: 403,
+          reply: { kind: "text", body: "That finance claim does not belong to your session or has expired." },
+        };
+      }
+      const totals = calculateClaimTotals(claim.items);
+      if (claim.items.length === 0) {
+        return {
+          status: 400,
+          reply: { kind: "text", body: "No receipts added yet. Upload a bill photo or type an expense like 'Auto fare 350'." },
+        };
+      }
+      if (totals.unresolvedCount > 0) {
+        return {
+          status: 400,
+          reply: { kind: "text", body: `Please confirm the exact rupee amount for the ${totals.unresolvedCount} flagged bill(s) first (e.g. 'fix bill 1 to 500').` },
+        };
+      }
+
+      const downloader =
+        deps.mediaDownloaderFn ??
+        ((mediaId: string) => downloadWhatsAppMedia(mediaId, undefined, 10 * 1024 * 1024, deps.waClientConfig));
+      const receiptBinaries: Array<{ index: number; buffer: Buffer; mimeType: string }> = [];
+      for (const item of claim.items) {
+        if (!item.mediaId) continue;
+        const dl = await downloader(item.mediaId);
+        if (dl.ok) {
+          receiptBinaries.push({
+            index: item.index,
+            buffer: dl.buffer,
+            mimeType: dl.mimeType,
+          });
+        }
+      }
+
+      const pack = await buildFinanceVoucherPack({
+        claimId: claim.claimId,
+        claimantName: claim.claimantName,
+        claimantEmail: claim.claimantEmail,
+        role: claim.role,
+        meetingName: claim.meetingName,
+        meetingDates: claim.meetingDates,
+        city: claim.city,
+        items: claim.items,
+        receiptBinaries,
+        nowMs: now,
+      });
+
+      const pdfUp = await uploadWhatsAppMedia(
+        { buffer: pack.pdfBuffer, filename: pack.pdfFilename, mimeType: pack.pdfMimeType },
+        deps.waClientConfig
+      );
+      if (pdfUp.ok) {
+        await sendWhatsAppDocument(
+          {
+            to: event.from,
+            mediaId: pdfUp.mediaId,
+            filename: pack.pdfFilename,
+            caption: `${claim.claimId} Print-Ready Voucher (${pack.pdfPageCount} pages) — Grand Total: ${totals.grandTotalFormatted}`,
+          },
+          deps.waClientConfig
+        );
+      }
+
+      const xlsxUp = await uploadWhatsAppMedia(
+        { buffer: pack.xlsxBuffer, filename: pack.xlsxFilename, mimeType: pack.xlsxMimeType },
+        deps.waClientConfig
+      );
+      if (xlsxUp.ok) {
+        await sendWhatsAppDocument(
+          {
+            to: event.from,
+            mediaId: xlsxUp.mediaId,
+            filename: pack.xlsxFilename,
+            caption: `${claim.claimId} Excel Summary Backup — ${claim.items.length} bill(s), ${totals.grandTotalFormatted}`,
+          },
+          deps.waClientConfig
+        );
+      }
+
+      await fcStore.save({ ...claim, stage: "GENERATED", updatedAt: now, expiresAt: now + FINANCE_CLAIM_TTL_MS });
+      return {
+        status: 200,
+        reply: {
+          kind: "buttons",
+          header: "Claim Pack Ready",
+          body: `Generated ${pack.pdfFilename} (${pack.pdfPageCount} pages) and ${pack.xlsxFilename} — Grand Total: ${totals.grandTotalFormatted}. Would you like to email this pack to Finance?`,
+          buttons: [
+            { id: `finance_email:${claim.claimId}`, title: "Email to Finance" },
+            { id: `finance_done:${claim.claimId}`, title: "Done" },
+          ],
+        },
+      };
+    }
+    if (id.startsWith("finance_email:")) {
+      const claimId = id.slice("finance_email:".length);
+      const fcStore = deps.financeClaimStore ?? getFinanceClaimStore();
+      const claim = await fcStore.get(user.waIdHash, now);
+      if (!claim || claim.claimId !== claimId) {
+        return {
+          status: 403,
+          reply: { kind: "text", body: "That finance claim does not belong to your session or has expired." },
+        };
+      }
+      const toEmail = (process.env.FINANCE_CLAIM_TO_EMAIL || user.email || "").trim().toLowerCase();
+      const token = crypto.randomBytes(8).toString("hex");
+      const totals = calculateClaimTotals(claim.items);
+      const subject = `SAMADHAAN HHXR — Expense Claim ${claim.claimId} (${claim.meetingName}, ${totals.grandTotalFormatted})`;
+      const filename = `SAMADHAAN_Claim_${claim.claimId}.pdf + .xlsx`;
+      const emailStore = deps.stagedEmailStore ?? getStagedEmailStore();
+      await emailStore.save({
+        token,
+        waIdHash: user.waIdHash,
+        actorEmail: user.email,
+        role: user.role,
+        artifactKind: "finance_claim",
+        reportType: "hhxr_cascade",
+        financeClaimId: claim.claimId,
+        scopeStates: user.states,
+        toEmail,
+        ccEmails: [],
+        subject,
+        filename,
+        createdAt: now,
+        expiresAt: now + STAGED_EMAIL_TTL_MS,
+        consumed: false,
+      });
+      return {
+        status: 200,
+        reply: {
+          kind: "buttons",
+          header: "Confirm Finance Email",
+          body: `To: ${toEmail}\nCC: None\nSubject: ${subject}\nAttachments: Print-ready PDF + Excel\n\nExpires in 15 min.`,
+          buttons: [
+            { id: `email_confirm:${token}`, title: "Confirm & Send" },
+            { id: `email_cancel:${token}`, title: "Cancel" },
+          ],
+        },
+      };
+    }
     if (id.startsWith("email_confirm:")) {
       const token = id.slice("email_confirm:".length);
       const emailStore = deps.stagedEmailStore ?? getStagedEmailStore();
@@ -428,6 +622,74 @@ export async function handleInboundWhatsAppEvent(
         };
       }
       try {
+        if (staged.artifactKind === "finance_claim") {
+          const fcStore = deps.financeClaimStore ?? getFinanceClaimStore();
+          const claim = await fcStore.get(user.waIdHash, now);
+          if (!claim || claim.claimId !== staged.financeClaimId) {
+            await emailStore.markLedgerFailed(idemKey, "CLAIM_NOT_FOUND", now);
+            return {
+              status: 404,
+              reply: { kind: "text", body: "That finance claim draft has expired or is unavailable." },
+            };
+          }
+          const downloader =
+            deps.mediaDownloaderFn ??
+            ((mediaId: string) => downloadWhatsAppMedia(mediaId, undefined, 10 * 1024 * 1024, deps.waClientConfig));
+          const receiptBinaries: Array<{ index: number; buffer: Buffer; mimeType: string }> = [];
+          for (const item of claim.items) {
+            if (!item.mediaId) continue;
+            const dl = await downloader(item.mediaId);
+            if (dl.ok) receiptBinaries.push({ index: item.index, buffer: dl.buffer, mimeType: dl.mimeType });
+          }
+          const pack = await buildFinanceVoucherPack({
+            claimId: claim.claimId,
+            claimantName: claim.claimantName,
+            claimantEmail: claim.claimantEmail,
+            role: claim.role,
+            meetingName: claim.meetingName,
+            meetingDates: claim.meetingDates,
+            city: claim.city,
+            items: claim.items,
+            receiptBinaries,
+            nowMs: now,
+          });
+          const totals = calculateClaimTotals(claim.items);
+          const sendRes = await sendTransactionalEmail(
+            {
+              toEmail: staged.toEmail,
+              cc: staged.ccEmails.length > 0 ? staged.ccEmails : undefined,
+              subject: staged.subject,
+              text: `Attached is Meeting Expense Claim ${claim.claimId} (${claim.meetingName}, ${totals.grandTotalFormatted}) with stitched receipt annexures and Excel backup.`,
+              html: `<p>Attached is Meeting Expense Claim <strong>${claim.claimId}</strong> (${claim.meetingName}, ${totals.grandTotalFormatted}) with stitched receipt annexures and Excel backup.</p>`,
+              category: "digest",
+              attachments: [
+                { filename: pack.pdfFilename, contentBase64: pack.pdfBuffer.toString("base64"), mimeType: pack.pdfMimeType },
+                { filename: pack.xlsxFilename, contentBase64: pack.xlsxBuffer.toString("base64"), mimeType: pack.xlsxMimeType },
+              ],
+            },
+            deps.mailerDeps
+          );
+          if (!sendRes.ok) {
+            await emailStore.markLedgerFailed(idemKey, sendRes.reasonCode || "SEND_FAILED", now);
+            return {
+              status: 200,
+              reply: {
+                kind: "text",
+                body: `Email provider isn't configured yet (${sendRes.reasonCode || "unavailable"}). Both ${pack.pdfFilename} and ${pack.xlsxFilename} are already delivered right above in chat.`,
+              },
+            };
+          }
+          await emailStore.markLedgerSent(idemKey, now);
+          await emailStore.markConsumed(token);
+          return {
+            status: 200,
+            reply: {
+              kind: "text",
+              body: `Sent ${pack.pdfFilename} & ${pack.xlsxFilename} to ${staged.toEmail}.`,
+            },
+          };
+        }
+
         const bundles: StateExportBundle[] = [];
         const needsBundles =
           staged.artifactKind === "deck" || staged.reportType === "hhxr_cascade";
@@ -541,8 +803,71 @@ export async function handleInboundWhatsAppEvent(
     return { status: 200, reply: buildWelcomeMenuForRole(user) };
   }
 
-  // 6b. Authenticated voice note / photo -> async Cloud Tasks (or graceful menu if LLM off)
+  // 6b. Authenticated voice note / photo -> Finance receipt intake if active claim, else Cloud Tasks
   if (event.kind === "audio" || event.kind === "image") {
+    if (event.kind === "image") {
+      const fcStore = deps.financeClaimStore ?? getFinanceClaimStore();
+      const activeClaim = await fcStore.get(user.waIdHash, now);
+      if (activeClaim && (activeClaim.stage === "COLLECTING_RECEIPTS" || activeClaim.stage === "AWAITING_REVIEW")) {
+        if (activeClaim.items.length >= MAX_CLAIM_RECEIPTS) {
+          return {
+            status: 200,
+            reply: { kind: "text", body: `Maximum of ${MAX_CLAIM_RECEIPTS} receipts reached for ${activeClaim.claimId}. Reply DONE to review and generate your voucher.` },
+          };
+        }
+        const downloader =
+          deps.mediaDownloaderFn ??
+          ((mediaId: string) => downloadWhatsAppMedia(mediaId, undefined, 10 * 1024 * 1024, deps.waClientConfig));
+        const dl = await downloader(event.mediaId);
+        if (!dl.ok) {
+          return {
+            status: 200,
+            reply: { kind: "text", body: `Couldn't download that receipt (${dl.reason}). Please resend a clear JPEG/PNG photo.` },
+          };
+        }
+        const extractor = deps.receiptExtractorFn ?? extractReceiptWithVision;
+        const ext = await extractor({ buffer: dl.buffer, mimeType: dl.mimeType });
+        const nextItem: FinanceLineItem = {
+          index: activeClaim.items.length + 1,
+          vendor: ext.vendor,
+          billDate: ext.billDate,
+          billNo: ext.billNo,
+          category: ext.category,
+          baseAmountPaise: ext.baseAmountPaise,
+          gstAmountPaise: ext.gstAmountPaise,
+          totalAmountPaise: ext.totalAmountPaise,
+          confidence: ext.confidence,
+          needsManualAmount: ext.needsManualAmount,
+          notes: ext.notes,
+          mediaId: event.mediaId,
+          mimeType: dl.mimeType,
+        };
+        const updatedClaim = {
+          ...activeClaim,
+          stage: "COLLECTING_RECEIPTS" as const,
+          items: [...activeClaim.items, nextItem],
+          updatedAt: now,
+          expiresAt: now + FINANCE_CLAIM_TTL_MS,
+        };
+        await fcStore.save(updatedClaim);
+        if (nextItem.needsManualAmount) {
+          return {
+            status: 200,
+            reply: {
+              kind: "text",
+              body: `Added Bill #${nextItem.index} (${nextItem.vendor}), but the total looks blurry or unclear. Please reply "fix bill ${nextItem.index} to <amount>" before generating, or send the next bill.`,
+            },
+          };
+        }
+        return {
+          status: 200,
+          reply: {
+            kind: "text",
+            body: `Added Bill #${nextItem.index}: ${nextItem.vendor} (${nextItem.category}) — ${formatInr(nextItem.totalAmountPaise)}. Send the next bill or reply DONE.`,
+          },
+        };
+      }
+    }
     if (!deps.conversationalAdapter) {
       return {
         status: 200,
@@ -672,6 +997,82 @@ export async function handleInboundWhatsAppEvent(
       patch,
     });
     return { status: r.status, reply: r.message };
+  }
+
+  // 7a-0. Guided FINANCE_CLAIM State Machine (isolated from clinical P&OCS_HHXR_P2 data)
+  const fcStore = deps.financeClaimStore ?? getFinanceClaimStore();
+  const activeClaim = await fcStore.get(user.waIdHash, now);
+  if (activeClaim && activeClaim.stage !== "GENERATED") {
+    if (lower === "cancel" || lower === "cancel claim") {
+      await fcStore.clear(user.waIdHash);
+      return {
+        status: 200,
+        reply: { kind: "text", body: `Cancelled finance claim ${activeClaim.claimId}.` },
+      };
+    }
+    if (activeClaim.stage === "AWAITING_META") {
+      const meta = parseMeetingMetaText(rawText);
+      const next = {
+        ...activeClaim,
+        ...meta,
+        stage: "COLLECTING_RECEIPTS" as const,
+        updatedAt: now,
+        expiresAt: now + FINANCE_CLAIM_TTL_MS,
+      };
+      await fcStore.save(next);
+      return {
+        status: 200,
+        reply: {
+          kind: "text",
+          body: `Got it — ${next.meetingName} (${next.meetingDates}, ${next.city}).\nNow send photos of your travel, hotel, or stationery bills (or type a manual line like "Auto fare 350 today"). Reply DONE when you're ready to review.`,
+        },
+      };
+    }
+    if (lower === "done" || lower === "review" || lower === "finish") {
+      if (activeClaim.items.length === 0) {
+        return {
+          status: 200,
+          reply: { kind: "text", body: "No bills added yet! Send a receipt photo or type an expense like 'Auto fare 350', or type CANCEL to exit." },
+        };
+      }
+      const next = { ...activeClaim, stage: "AWAITING_REVIEW" as const, updatedAt: now, expiresAt: now + FINANCE_CLAIM_TTL_MS };
+      await fcStore.save(next);
+      return { status: 200, reply: buildClaimReviewMessage(next) };
+    }
+    const edited = applyClaimTextEdit(activeClaim.items, rawText);
+    if (edited) {
+      const next = { ...activeClaim, items: edited.updated, updatedAt: now, expiresAt: now + FINANCE_CLAIM_TTL_MS };
+      await fcStore.save(next);
+      if (activeClaim.stage === "AWAITING_REVIEW") {
+        const rev = buildClaimReviewMessage(next);
+        return {
+          status: 200,
+          reply: rev.kind === "buttons" ? { ...rev, body: `${edited.replyNote}\n\n${rev.body}`.slice(0, 1020) } : rev,
+        };
+      }
+      return {
+        status: 200,
+        reply: { kind: "text", body: `${edited.replyNote} Send the next bill or reply DONE.` },
+      };
+    }
+  }
+
+  if (isFinanceClaimIntent(rawText)) {
+    const draft = createDraftClaim({
+      waIdHash: user.waIdHash,
+      claimantName: user.displayName,
+      claimantEmail: user.email,
+      role: user.role,
+      nowMs: now,
+    });
+    await fcStore.save(draft);
+    return {
+      status: 200,
+      reply: {
+        kind: "text",
+        body: `Happy to help put together your meeting expense claim (${draft.claimId})!\nPlease share the Meeting Name, Dates, and City (for example: "National Review Meeting, Dec 28-29, New Delhi").`,
+      },
+    };
   }
 
   // 7a. Guided FOLLOWUP_PROBE Workflow (SPM/ME step-by-step case triage; PM strictly read-only)
