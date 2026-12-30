@@ -1,0 +1,217 @@
+import { sanitizeWhatsAppText } from "./client.ts";
+import { detectInactiveStateMention, type TurnIntent } from "./intentGateway.ts";
+
+export interface ExecutedToolRecord {
+  name: string;
+  ok: boolean;
+  status: number;
+  summary: string;
+}
+
+export interface GroundingVerificationInput {
+  draftText: string;
+  intent: TurnIntent;
+  toolCalls: readonly string[];
+  toolResults: readonly ExecutedToolRecord[];
+  writeCommitted?: boolean;
+}
+
+export interface GroundingVerificationResult {
+  passed: boolean;
+  reason?:
+    | "ZERO_TOOL_DATA_QUERY"
+    | "FABRICATED_FACILITY_CODE"
+    | "INACTIVE_STATE_LEAKAGE"
+    | "FAKE_MUTATION_CLAIM"
+    | "UNGROUNDED_NUMBER";
+  detail?: string;
+}
+
+const SYNTHETIC_CODE_RE = /\b[A-Z]{2}-[A-Z]{2,5}-\d{2,3}\b/g;
+
+const FAKE_MUTATION_RE =
+  /\b(i\s+have|i['’]ve|we\s+have|we['’]ve)\s+(flagged|excluded|updated|marked|saved|removed|modified|logged|deleted|changed)\b|\bsaved\s+to\s+(the\s+)?(google\s+)?sheets?\b|\bremoved\s+from\s+future\b|\bflagged\b.{0,40}\binactive\b|\bexcluded\b.{0,40}\bfrom\s+future\b/i;
+
+function extractIntegers(text: string): number[] {
+  const nums: number[] = [];
+  const matches = text.match(/\b\d{1,3}(?:,\d{3})+\b|\b\d+\b/g) || [];
+  for (const m of matches) {
+    const val = Number(m.replace(/,/g, ""));
+    if (Number.isFinite(val)) nums.push(val);
+  }
+  return nums;
+}
+
+function isAllowedIgnorableNumber(raw: string, val: number, draft: string, index: number): boolean {
+  // Ignore calendar years
+  if (val >= 2020 && val <= 2035) return true;
+  // Ignore program constant: 8 active states
+  const after = draft.slice(index + raw.length, index + raw.length + 20).toLowerCase();
+  const before = draft.slice(Math.max(0, index - 16), index).toLowerCase();
+  if (val === 8 && /^\s*(active\s+)?states?\b/.test(after)) return true;
+  // Ignore standard cache/threshold constants & small enumerations
+  if (val === 2 && /^\s*(-|\s)?(min|minute)/i.test(after)) return true;
+  if ((val === 3 || val === 7) && /^\s*(d\b|\+?\s*days?\b)/i.test(after)) return true;
+  if (val === 5 && /^\s*(min|minute)/i.test(after)) return true;
+  if (val === 100 && /^\s*%/.test(after)) return true;
+  if (val === 1 && /^\s*(st|nd|rd|th)?\s*(turn|round|tap|step)\b/i.test(after)) return true;
+  if (val === 0 && /^\s*(pending|overdue|missing|att|result|errors?)\b/i.test(after)) return true;
+  // Ignore list numbering like "1. " or "2) " at line start
+  if (val <= 10 && /(^|\n)\s*$/.test(before) && /^[.)]\s/.test(after)) return true;
+  // Ignore dates like "29 Dec" or "2026-12-29"
+  if (/\d{4}-\d{2}-?$/.test(before) || /^-\d{2}/.test(after)) return true;
+  return false;
+}
+
+function canExplainAsSumOrDiff(val: number, toolNums: readonly number[]): boolean {
+  if (toolNums.length < 2) return false;
+  // Dedupe & cap to keep check strictly O(k^2) tiny on hot path
+  const unique = [...new Set(toolNums.filter((n) => n >= 0))].slice(0, 60);
+  const set = new Set(unique);
+  for (let i = 0; i < unique.length; i++) {
+    const a = unique[i]!;
+    if (set.has(val - a) && val - a >= 0) return true;
+    if (set.has(a - val) && a - val >= 0) return true;
+    if (set.has(val + a)) return true;
+  }
+  return false;
+}
+
+/**
+ * Hot-path post-generation grounding verifier.
+ * Blocks hallucinated numbers, fake facility codes, inactive state leaks, and fake mutation claims
+ * BEFORE any LLM text reaches WhatsApp.
+ */
+export function verifyGroundedResponse(
+  input: GroundingVerificationInput
+): GroundingVerificationResult {
+  const draft = sanitizeWhatsAppText(input.draftText);
+  const toolCorpus = input.toolResults.map((t) => `${t.name}\n${t.summary}`).join("\n");
+  const toolCorpusLower = toolCorpus.toLowerCase();
+
+  // 1. Zero-tool block on DATA_QUERY
+  if (input.intent === "DATA_QUERY" && input.toolResults.length === 0) {
+    return {
+      passed: false,
+      reason: "ZERO_TOOL_DATA_QUERY",
+      detail: "DATA_QUERY answered without executing any live read tool",
+    };
+  }
+
+  // 2. Fake mutation claim blocker
+  if (input.writeCommitted !== true && FAKE_MUTATION_RE.test(draft)) {
+    return {
+      passed: false,
+      reason: "FAKE_MUTATION_CLAIM",
+      detail: "Draft claimed a sheet/state mutation without a committed write",
+    };
+  }
+
+  // 3. Fabricated facility/state code detector (e.g. WB-KOL-04, MN-IMP-01)
+  const codeMatches = draft.match(SYNTHETIC_CODE_RE) || [];
+  for (const code of codeMatches) {
+    if (!toolCorpus.includes(code)) {
+      return {
+        passed: false,
+        reason: "FABRICATED_FACILITY_CODE",
+        detail: code,
+      };
+    }
+  }
+
+  // 4. Inactive state leakage detector when draft attaches numbers to a non-program state
+  const mentionedInactive = detectInactiveStateMention(draft);
+  if (
+    mentionedInactive &&
+    !toolCorpusLower.includes(mentionedInactive.toLowerCase()) &&
+    /\d/.test(draft) &&
+    !/does not run screening|not (in|part of) the program|not covered|inactive/i.test(draft)
+  ) {
+    return {
+      passed: false,
+      reason: "INACTIVE_STATE_LEAKAGE",
+      detail: mentionedInactive,
+    };
+  }
+
+  // 5. Numeric grounding audit for DATA_QUERY (and whenever tool results were consulted)
+  if (input.intent === "DATA_QUERY" && input.toolResults.length > 0) {
+    const toolInts = extractIntegers(toolCorpus);
+    const toolIntSet = new Set(toolInts);
+
+    const numRe = /\b\d{1,3}(?:,\d{3})+\b|\b\d+(?:\.\d+)?\b/g;
+    let m: RegExpExecArray | null;
+    while ((m = numRe.exec(draft)) !== null) {
+      const raw = m[0];
+      // Skip decimals/percentages for strict integer audit (e.g. 98.1%, 1.3%)
+      if (raw.includes(".")) continue;
+      const after = draft.slice(m.index + raw.length, m.index + raw.length + 2);
+      if (after.startsWith("%")) continue;
+
+      const val = Number(raw.replace(/,/g, ""));
+      if (!Number.isFinite(val)) continue;
+      if (isAllowedIgnorableNumber(raw, val, draft, m.index)) continue;
+
+      // Exact match in tool output OR exact 2-number sum/diff (e.g. 77 + 977 = 1054)
+      if (toolIntSet.has(val) || canExplainAsSumOrDiff(val, toolInts)) continue;
+
+      return {
+        passed: false,
+        reason: "UNGROUNDED_NUMBER",
+        detail: String(val),
+      };
+    }
+  }
+
+  return { passed: true };
+}
+
+/**
+ * Guaranteed-faithful, zero-asterisk deterministic summary rendered straight from
+ * verified live tool outputs whenever the LLM draft fails grounding verification.
+ */
+export function buildDeterministicToolSummary(
+  toolResults: readonly ExecutedToolRecord[]
+): string {
+  const usable = toolResults.filter((t) => t.summary.trim());
+  if (usable.length === 0) {
+    return "I could not verify live figures from P&OCS_HHXR_P2 just now. Please try again or send menu.";
+  }
+  const combined = usable
+    .map((t) => sanitizeWhatsAppText(t.summary))
+    .join("\n\n");
+  return combined.length > 900 ? combined.slice(0, 899).trimEnd() + "…" : combined;
+}
+
+export interface WhatsAppTurnTrace {
+  traceId: string;
+  waIdHashPrefix: string;
+  role: string;
+  intent: string;
+  provider: string;
+  model: string;
+  toolsCalled: string[];
+  toolRounds: number;
+  verifierPassed: boolean;
+  verifierReason?: string;
+  fallbackUsed: boolean;
+  latencyMs: number;
+}
+
+/**
+ * Emits one single-line structured JSON trace per turn (zero message text, zero phone numbers,
+ * zero patient PII) for Cloud Logging / OpenTelemetry / Langfuse ingestion.
+ */
+export function emitTurnTrace(trace: WhatsAppTurnTrace): void {
+  try {
+    console.log(
+      JSON.stringify({
+        event: "hhxr_wa_turn_trace",
+        timestamp: new Date().toISOString(),
+        ...trace,
+      })
+    );
+  } catch {
+    // Never break user response on telemetry serialization
+  }
+}

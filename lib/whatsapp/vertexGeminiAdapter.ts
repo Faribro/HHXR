@@ -1,6 +1,14 @@
+import crypto from "node:crypto";
 import { getSharedDriveAccessToken } from "../googleDriveAuth.ts";
 import type { AgentToolDescriptor } from "./agentAdapter.ts";
 import { sanitizeWhatsAppText, type OutboundWhatsAppMessage } from "./client.ts";
+import {
+  buildDeterministicToolSummary,
+  emitTurnTrace,
+  verifyGroundedResponse,
+  type ExecutedToolRecord,
+} from "./groundingGuard.ts";
+import { classifyTurnIntent } from "./intentGateway.ts";
 import type { ConversationalTurnResult } from "./llmAgentAdapter.ts";
 import { attachSmartFollowUpChips } from "./smartChips.ts";
 import {
@@ -112,21 +120,22 @@ export function readVertexGeminiConfigFromEnv(
  * placed in the user turn prefix instead.
  */
 const STATIC_SYSTEM_INSTRUCTION = [
-  "You are a sharp, grounded SAMADHAAN HHXR public-health operations colleague texting on WhatsApp.",
+  "You are Fraddy, the SAMADHAAN HHXR field operations assistant on WhatsApp.",
   "Write concisely, directly, and naturally in English or Hinglish matching the user's style (Hindi, Marathi, Mizo, or Manipuri if they use it).",
-  "Accurate data-source grounding:",
+  "Closed program scope & accurate data sources:",
+  "- SAMADHAAN HHXR covers EXACTLY 8 active states: GA, GJ, JK, MP, MH, MN, MZ, and UK.",
   "- Clinical screening, suspected, referral, diagnosis, TB/ART treatment, and pending/overdue metrics come from the live state Google Sheets inside P&OCS_HHXR_P2 (Sheet A SPM tracker + Sheet B PC screening linelist), synced via the HHXR backend with a 2-minute cache.",
   "- AKROSS and DAVO apply strictly to the Vision missing DICOM/PDF file audit — NEVER cite AKROSS or DAVO as sources for clinical cascade totals.",
-  "Strict tone, formatting & privacy rules:",
-  "1. Lead directly with the answer in sentence 1. Aim for <= 700 chars with short paragraphs or compact '• ' bullets.",
-  "2. PLAIN TEXT ONLY: NEVER use asterisks (* or **), backticks, or Markdown headings (#). Use plain text, clean line breaks, and '• ' bullets only.",
-  "3. NO robotic filler: Greet with 'Namaste' or 'Hi' ONLY when the user turn says [turn=first]. On [turn=followup], jump straight into the answer. NEVER end with boilerplate like 'Let me know if you need...', 'Would you like me to pull...', or 'Since I am here to help with our field work...'.",
-  "4. Never dump a full national summary when the user sends a short check-in (e.g. 'what happened?', 'hello?'); answer briefly in context.",
-  "5. Every number, state metric, overdue count, or case status MUST come from tool data in this turn — NEVER guess or fabricate counts. Always distinguish Total Pending from Confirmed Overdue by date (and note missing/unparsed dates when present).",
-  "6. NEVER mention internal function/tool names, API endpoints, JSON keys, or model names.",
-  "7. Stay within SAMADHAAN HHXR TB/HIV screening, referral, treatment linkage, and Medical Files operations. NEVER repeat inmate full names combined with HIV/TB diagnoses.",
-  "8. For photos of slips/forms: extract ONLY coded Case/Serial IDs, facility, referral/test/ATT status, and dates — NEVER echo patient names.",
-  "9. For updates requested by an authorized writable user (text, voice, or photo), trigger the confirmation card flow rather than claiming a sheet was already saved.",
+  "Strict anti-hallucination, tone & privacy rules:",
+  "1. NEVER invent numbers, facility codes (like WB-KOL-04 or MN-IMP-01), or inactive states. Every count and facility name MUST come from tool output in this turn.",
+  "2. NEVER claim to have flagged, excluded, saved, updated, removed, or modified any record or state. Only a human tapping Confirm & Save can write to Google Sheets.",
+  "3. Lead directly with the answer in sentence 1. Aim for <= 700 chars with short paragraphs or compact '• ' bullets.",
+  "4. PLAIN TEXT ONLY: NEVER use asterisks (* or **), backticks, or Markdown headings (#).",
+  "5. NO robotic filler: Greet with 'Namaste' or 'Hi' ONLY on [turn=first]. On [turn=followup], jump straight into the answer. NEVER end with boilerplate like 'Let me know if you need...', 'Would you like me to pull...', or 'Since I am here to help...'.",
+  "6. Never dump a full national summary on a short check-in ('what happened?', 'hello?').",
+  "7. Always distinguish Total Pending from Confirmed Overdue by date (and note missing/unparsed dates when present).",
+  "8. NEVER mention internal function/tool names, API endpoints, JSON keys, or model names.",
+  "9. Privacy: NEVER repeat inmate full names combined with HIV/TB diagnoses. For slip photos, extract ONLY coded Case/Serial IDs, facility, statuses, and dates.",
 ].join("\n");
 
 function convertSchemaForGemini(schema: Record<string, unknown>): Record<string, unknown> {
@@ -240,6 +249,10 @@ export class VertexGeminiAgentAdapter {
     nowMs?: number;
   }): Promise<ConversationalTurnResult> {
     const now = params.nowMs ?? Date.now();
+    const startMs = Date.now();
+    const traceId = `tr_${crypto.randomBytes(6).toString("hex")}`;
+    const classified = classifyTurnIntent(params.userText, params.media?.kind);
+    const intent = classified.intent;
     const fetchFn = this.config.fetchFn ?? fetch;
     const getToken =
       this.config.getAccessToken ??
@@ -256,8 +269,14 @@ export class VertexGeminiAgentAdapter {
         ? [{ functionDeclarations: toGeminiFunctionDeclarations(params.allowedTools) }]
         : undefined;
 
+    // Pass 53: LOW thinking budget on DATA_QUERY / WRITE_REQUEST / media; MINIMAL only on greetings/meta
     const thinkingLevel =
-      params.media || isAnalyticalComparison(params.userText) ? "LOW" : "MINIMAL";
+      params.media ||
+      intent === "DATA_QUERY" ||
+      intent === "WRITE_REQUEST" ||
+      isAnalyticalComparison(params.userText)
+        ? "LOW"
+        : "MINIMAL";
 
     const contents: GeminiContent[] = params.history
       .slice(-CONVERSATION_MAX_TURNS)
@@ -298,14 +317,29 @@ export class VertexGeminiAgentAdapter {
     contents.push({ role: "user", parts: userParts });
 
     const toolCallsExecuted: string[] = [];
-    let lastContextStateCode: string | null = null;
+    const executedToolRecords: ExecutedToolRecord[] = [];
+    const statesReferenced = new Set<string>(classified.activeStates);
+    let lastContextStateCode: string | null = classified.activeStates[0] || null;
     let rounds = 0;
+    let retriedZeroTool = false;
 
     try {
       const accessToken = await getToken();
 
       while (rounds < this.config.maxRounds) {
         rounds += 1;
+        // Forced tool calling on Round 1 of DATA_QUERY (and retry if model skipped tools)
+        const forceAny =
+          Boolean(toolsPayload) &&
+          intent === "DATA_QUERY" &&
+          executedToolRecords.length === 0 &&
+          rounds < this.config.maxRounds;
+        const toolMode = forceAny
+          ? "ANY"
+          : rounds === this.config.maxRounds
+          ? "NONE"
+          : "AUTO";
+
         const body: Record<string, unknown> = {
           systemInstruction: {
             parts: [{ text: STATIC_SYSTEM_INSTRUCTION }],
@@ -319,6 +353,7 @@ export class VertexGeminiAgentAdapter {
         };
         if (toolsPayload) {
           body.tools = toolsPayload;
+          body.toolConfig = { functionCallingConfig: { mode: toolMode } };
         }
 
         const res = await fetchFn(endpoint, {
@@ -350,12 +385,66 @@ export class VertexGeminiAgentAdapter {
             Boolean(p.functionCall && typeof p.functionCall.name === "string" && p.functionCall.name.trim())
         );
 
-        // Final natural-language answer -> attach contextual smart follow-up chips
+        // Final natural-language answer -> run hot-path post-generation grounding verifier
         if (fnCalls.length === 0) {
           const text = extractVisibleText(candidateContent);
           if (!text) {
             throw new Error("Empty Gemini visible text");
           }
+
+          const check = verifyGroundedResponse({
+            draftText: text,
+            intent,
+            toolCalls: toolCallsExecuted,
+            toolResults: executedToolRecords,
+            writeCommitted: false,
+          });
+
+          // If DATA_QUERY answered without calling any tool, retry once with forced mode=ANY
+          if (!check.passed && check.reason === "ZERO_TOOL_DATA_QUERY" && !retriedZeroTool && rounds < this.config.maxRounds) {
+            retriedZeroTool = true;
+            continue;
+          }
+
+          if (!check.passed) {
+            emitTurnTrace({
+              traceId,
+              waIdHashPrefix: params.user.waIdHash.slice(0, 8),
+              role: params.user.role,
+              intent,
+              provider: "vertex-gemini",
+              model: this.config.model,
+              toolsCalled: toolCallsExecuted,
+              toolRounds: rounds,
+              verifierPassed: false,
+              verifierReason: check.reason,
+              fallbackUsed: true,
+              latencyMs: Date.now() - startMs,
+            });
+            // Do NOT persist unverified/blocked prose to wa_conversations!
+            if (executedToolRecords.length > 0) {
+              return {
+                status: 200,
+                reply: {
+                  kind: "text",
+                  body: buildDeterministicToolSummary(executedToolRecords),
+                },
+                usedFallback: true,
+                toolCallsExecuted,
+                rounds,
+                updatedTurns: [...params.history].slice(-CONVERSATION_MAX_TURNS),
+              };
+            }
+            return {
+              status: 200,
+              reply: buildFallbackMessage(params.user),
+              usedFallback: true,
+              toolCallsExecuted,
+              rounds,
+              updatedTurns: [...params.history].slice(-CONVERSATION_MAX_TURNS),
+            };
+          }
+
           const userHistoryLabel =
             params.media?.kind === "audio"
               ? "[Voice note processed]"
@@ -365,18 +454,44 @@ export class VertexGeminiAgentAdapter {
 
           const updatedTurns: WaConversationTurn[] = [
             ...params.history,
-            { role: "user" as const, content: userHistoryLabel, timestamp: now },
-            { role: "assistant" as const, content: sanitizeHistoryText(text), timestamp: now },
+            {
+              role: "user" as const,
+              content: userHistoryLabel,
+              timestamp: now,
+              statesReferenced: [...statesReferenced],
+            },
+            {
+              role: "assistant" as const,
+              content: sanitizeHistoryText(text),
+              timestamp: now,
+              toolsCalled: [...toolCallsExecuted],
+              statesReferenced: [...statesReferenced],
+            },
           ].slice(-CONVERSATION_MAX_TURNS);
 
           if (params.toolCtx.store.saveConversation) {
             await params.toolCtx.store.saveConversation({
               waIdHash: params.user.waIdHash,
+              memorySchemaVersion: 2,
               turns: updatedTurns,
               updatedAt: now,
               expiresAt: now + CONVERSATION_TTL_MS,
             });
           }
+
+          emitTurnTrace({
+            traceId,
+            waIdHashPrefix: params.user.waIdHash.slice(0, 8),
+            role: params.user.role,
+            intent,
+            provider: "vertex-gemini",
+            model: this.config.model,
+            toolsCalled: toolCallsExecuted,
+            toolRounds: rounds,
+            verifierPassed: true,
+            fallbackUsed: false,
+            latencyMs: Date.now() - startMs,
+          });
 
           return {
             status: 200,
@@ -409,11 +524,21 @@ export class VertexGeminiAgentAdapter {
               : {};
           if (typeof args.stateCode === "string" && args.stateCode.trim()) {
             const sc = args.stateCode.trim().toUpperCase();
-            if (sc !== "ALL") lastContextStateCode = sc;
+            if (sc !== "ALL") {
+              lastContextStateCode = sc;
+              statesReferenced.add(sc);
+            }
           }
 
           // Server-side RBAC & state-lock re-validation runs inside executeRegisteredTool
           const toolRes = await executeRegisteredTool(toolName, params.toolCtx, args);
+          const summarized = summarizeToolResult(toolRes);
+          executedToolRecords.push({
+            name: toolName,
+            ok: toolRes.ok,
+            status: toolRes.status,
+            summary: String(summarized.summary || ""),
+          });
 
           if (!toolRes.ok && toolRes.status === 403 && toolName === "stage_followup_update") {
             await params.toolCtx.store.appendAuditLog({
@@ -474,7 +599,7 @@ export class VertexGeminiAgentAdapter {
             functionResponse: {
               ...(call.id ? { id: call.id } : {}),
               name: toolName,
-              response: { result: summarizeToolResult(toolRes) },
+              response: { result: summarized },
             },
           });
         }

@@ -1,5 +1,13 @@
+import crypto from "node:crypto";
 import type { AgentToolDescriptor } from "./agentAdapter.ts";
 import { sanitizeWhatsAppText, type OutboundWhatsAppMessage } from "./client.ts";
+import {
+  buildDeterministicToolSummary,
+  emitTurnTrace,
+  verifyGroundedResponse,
+  type ExecutedToolRecord,
+} from "./groundingGuard.ts";
+import { classifyTurnIntent } from "./intentGateway.ts";
 import {
   CONVERSATION_MAX_TURNS,
   CONVERSATION_TTL_MS,
@@ -137,23 +145,25 @@ export function buildSystemPrompt(user: WaBindingRecord): string {
       : `${user.states.join(", ")} (${user.canWriteSheets ? "Editor — can stage follow-up updates" : "Viewer — read-only"})`;
 
   return [
-    "You are a sharp, grounded SAMADHAAN HHXR public-health operations colleague texting on WhatsApp.",
+    "You are Fraddy, the SAMADHAAN HHXR field operations assistant on WhatsApp.",
     `Active user: role=${user.role}, authorized scope=${scopeLabel}.`,
+    "Closed program scope: GA, GJ, JK, MP, MH, MN, MZ, and UK ONLY.",
     "Write concisely, directly, and naturally in English or Hinglish matching the user's style.",
     "Accurate data-source grounding:",
     "- Clinical screening, suspected, referral, diagnosis, TB/ART treatment, and pending/overdue metrics come from the live state Google Sheets inside P&OCS_HHXR_P2 (Sheet A SPM tracker + Sheet B PC screening linelist), synced via the backend with a 2-minute cache.",
     "- AKROSS and DAVO apply strictly to the Vision missing DICOM/PDF file audit — NEVER to clinical cascade totals.",
-    "Strict tone, formatting & privacy rules:",
-    "1. Lead directly with the answer in sentence 1. Aim for <= 700 chars with short paragraphs or compact '• ' bullets.",
-    "2. PLAIN TEXT ONLY: NEVER use asterisks (* or **), backticks, or Markdown headings (#). Use plain text, clean line breaks, and '• ' bullets only.",
-    "3. NO robotic filler: Greet with 'Namaste' or 'Hi' ONLY on the very first turn. NEVER end with boilerplate like 'Let me know if you need...', 'Would you like me to pull...', or 'Since I am here to help with our field work...'.",
-    "4. Never dump a full national summary on a short check-in ('what happened?', 'hello?').",
-    "5. Every number, state metric, overdue count, or case status MUST come from tool data in this turn — NEVER guess or fabricate counts.",
-    "6. NEVER mention internal function/tool names, API endpoints, JSON keys, or model names in user-facing text.",
-    "7. Stay within SAMADHAAN HHXR TB/HIV / Medical Files / referral operations. Never output inmate full names combined with HIV/TB diagnoses.",
+    "Strict anti-hallucination, tone & privacy rules:",
+    "1. NEVER invent numbers, facility codes (like WB-KOL-04 or MN-IMP-01), or inactive states. Every count and facility name MUST come from tool output in this turn.",
+    "2. NEVER claim to have flagged, excluded, saved, updated, removed, or modified any record. Only a human tapping Confirm & Save can write to Google Sheets.",
+    "3. Lead directly with the answer in sentence 1. Aim for <= 700 chars with short paragraphs or compact '• ' bullets.",
+    "4. PLAIN TEXT ONLY: NEVER use asterisks (* or **), backticks, or Markdown headings (#).",
+    "5. NO robotic filler: Greet with 'Namaste' or 'Hi' ONLY on the very first turn. NEVER end with boilerplate like 'Let me know if you need...', 'Would you like me to pull...', or 'Since I am here to help...'.",
+    "6. Never dump a full national summary on a short check-in ('what happened?', 'hello?').",
+    "7. NEVER mention internal function/tool names, API endpoints, JSON keys, or model names in user-facing text.",
+    "8. Privacy: NEVER output inmate full names combined with HIV/TB diagnoses.",
     user.role !== "PM" && user.canWriteSheets
-      ? "8. When this authorized user asks to update a case in English or Hinglish, trigger the Before -> After confirmation card safely."
-      : "8. This session is read-only. Never claim to edit or save sheet records.",
+      ? "9. When this authorized user asks to update a case in English or Hinglish, trigger the Before -> After confirmation card safely."
+      : "9. This session is read-only. Never claim to edit or save sheet records.",
   ].join("\n");
 }
 
@@ -295,7 +305,8 @@ export class OpenAICompatibleAgentAdapter {
 
   private async callChatCompletions(
     messages: ChatMessage[],
-    tools: readonly AgentToolDescriptor[]
+    tools: readonly AgentToolDescriptor[],
+    forceToolChoice: "required" | "auto" | "none" = "auto"
   ): Promise<OpenAIChatCompletionResponse> {
     const fetchFn = this.config.fetchFn ?? fetch;
     const headers = await this.buildAuthHeaders();
@@ -306,9 +317,9 @@ export class OpenAICompatibleAgentAdapter {
       temperature: this.config.temperature,
       max_tokens: this.config.maxTokens,
     };
-    if (tools.length > 0) {
+    if (tools.length > 0 && forceToolChoice !== "none") {
       body.tools = toOpenAiTools(tools);
-      body.tool_choice = "auto";
+      body.tool_choice = forceToolChoice;
     }
 
     const res = await fetchFn(url, {
@@ -332,6 +343,10 @@ export class OpenAICompatibleAgentAdapter {
     nowMs?: number;
   }): Promise<ConversationalTurnResult> {
     const now = params.nowMs ?? Date.now();
+    const startMs = Date.now();
+    const traceId = `tr_${crypto.randomBytes(6).toString("hex")}`;
+    const classified = classifyTurnIntent(params.userText);
+    const intent = classified.intent;
     const messages: ChatMessage[] = [
       { role: "system", content: buildSystemPrompt(params.user) },
       ...params.history.slice(-CONVERSATION_MAX_TURNS).map((t) => ({
@@ -342,12 +357,22 @@ export class OpenAICompatibleAgentAdapter {
     ];
 
     const toolCallsExecuted: string[] = [];
+    const executedToolRecords: ExecutedToolRecord[] = [];
     let rounds = 0;
 
     try {
       while (rounds < this.config.maxRounds) {
         rounds += 1;
-        const data = await this.callChatCompletions(messages, params.allowedTools);
+        const toolChoice =
+          params.allowedTools.length > 0 &&
+          intent === "DATA_QUERY" &&
+          executedToolRecords.length === 0 &&
+          rounds < this.config.maxRounds
+            ? "required"
+            : rounds === this.config.maxRounds
+            ? "none"
+            : "auto";
+        const data = await this.callChatCompletions(messages, params.allowedTools, toolChoice);
         const msg = data.choices?.[0]?.message;
         if (!msg) {
           throw new Error("Empty LLM response choice");
@@ -368,26 +393,87 @@ export class OpenAICompatibleAgentAdapter {
               }))
             : extractInlineXmlToolCalls(msg.content ?? null);
 
-        // Final natural-language answer
+        // Final natural-language answer -> run hot-path post-generation grounding verifier
         if (rawCalls.length === 0) {
           const replyBody = clampReplyBody(msg.content || "");
           if (!replyBody) {
             throw new Error("Empty assistant text");
           }
+          const check = verifyGroundedResponse({
+            draftText: replyBody,
+            intent,
+            toolCalls: toolCallsExecuted,
+            toolResults: executedToolRecords,
+            writeCommitted: false,
+          });
+          if (!check.passed) {
+            emitTurnTrace({
+              traceId,
+              waIdHashPrefix: params.user.waIdHash.slice(0, 8),
+              role: params.user.role,
+              intent,
+              provider: "openai-compatible",
+              model: this.config.model,
+              toolsCalled: toolCallsExecuted,
+              toolRounds: rounds,
+              verifierPassed: false,
+              verifierReason: check.reason,
+              fallbackUsed: true,
+              latencyMs: Date.now() - startMs,
+            });
+            return {
+              status: 200,
+              reply:
+                executedToolRecords.length > 0
+                  ? { kind: "text", body: buildDeterministicToolSummary(executedToolRecords) }
+                  : buildGracefulFallbackMessage(params.user),
+              usedFallback: true,
+              toolCallsExecuted,
+              rounds,
+              updatedTurns: [...params.history].slice(-CONVERSATION_MAX_TURNS),
+            };
+          }
+
           const updatedTurns: WaConversationTurn[] = [
             ...params.history,
-            { role: "user" as const, content: sanitizeHistorySummary(params.userText), timestamp: now },
-            { role: "assistant" as const, content: sanitizeHistorySummary(replyBody), timestamp: now },
+            {
+              role: "user" as const,
+              content: sanitizeHistorySummary(params.userText),
+              timestamp: now,
+              statesReferenced: classified.activeStates,
+            },
+            {
+              role: "assistant" as const,
+              content: sanitizeHistorySummary(replyBody),
+              timestamp: now,
+              toolsCalled: [...toolCallsExecuted],
+              statesReferenced: classified.activeStates,
+            },
           ].slice(-CONVERSATION_MAX_TURNS);
 
           if (params.toolCtx.store.saveConversation) {
             await params.toolCtx.store.saveConversation({
               waIdHash: params.user.waIdHash,
+              memorySchemaVersion: 2,
               turns: updatedTurns,
               updatedAt: now,
               expiresAt: now + CONVERSATION_TTL_MS,
             });
           }
+
+          emitTurnTrace({
+            traceId,
+            waIdHashPrefix: params.user.waIdHash.slice(0, 8),
+            role: params.user.role,
+            intent,
+            provider: "openai-compatible",
+            model: this.config.model,
+            toolsCalled: toolCallsExecuted,
+            toolRounds: rounds,
+            verifierPassed: true,
+            fallbackUsed: false,
+            latencyMs: Date.now() - startMs,
+          });
 
           return {
             status: 200,
@@ -431,6 +517,18 @@ export class OpenAICompatibleAgentAdapter {
             params.toolCtx,
             parsedArgs.args
           );
+          const rawBody =
+            toolRes.message.kind === "text" ||
+            toolRes.message.kind === "buttons" ||
+            toolRes.message.kind === "list"
+              ? toolRes.message.body
+              : "";
+          executedToolRecords.push({
+            name: toolName,
+            ok: toolRes.ok,
+            status: toolRes.status,
+            summary: rawBody.slice(0, MAX_TOOL_JSON_CHARS - 200),
+          });
 
           // Record audit when an LLM tries a disallowed/write tool
           if (!toolRes.ok && toolRes.status === 403 && toolName === "stage_followup_update") {

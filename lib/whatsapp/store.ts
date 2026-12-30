@@ -65,10 +65,15 @@ export interface WaConversationTurn {
   role: "user" | "assistant";
   content: string;
   timestamp: number;
+  toolsCalled?: string[];
+  statesReferenced?: string[];
 }
+
+export const CONVERSATION_SCHEMA_VERSION = 2;
 
 export interface WaConversationRecord {
   waIdHash: string;
+  memorySchemaVersion?: number;
   turns: WaConversationTurn[];
   updatedAt: number;
   expiresAt: number;
@@ -89,6 +94,12 @@ export function sanitizeConversationTurn(turn: WaConversationTurn): WaConversati
     role: turn.role === "assistant" ? "assistant" : "user",
     content,
     timestamp: Number.isFinite(turn.timestamp) ? turn.timestamp : Date.now(),
+    ...(Array.isArray(turn.toolsCalled) && turn.toolsCalled.length > 0
+      ? { toolsCalled: turn.toolsCalled.slice(0, 8) }
+      : {}),
+    ...(Array.isArray(turn.statesReferenced) && turn.statesReferenced.length > 0
+      ? { statesReferenced: turn.statesReferenced.slice(0, 8) }
+      : {}),
   };
 }
 
@@ -306,7 +317,10 @@ export class MemoryWhatsAppStore implements WhatsAppStore {
   ): Promise<WaConversationRecord | null> {
     const rec = this.conversations.get(waIdHash);
     if (!rec) return null;
-    if (nowMs > rec.expiresAt) {
+    if (
+      rec.memorySchemaVersion !== CONVERSATION_SCHEMA_VERSION ||
+      nowMs > rec.expiresAt
+    ) {
       this.conversations.delete(waIdHash);
       return null;
     }
@@ -322,6 +336,7 @@ export class MemoryWhatsAppStore implements WhatsAppStore {
       .map(sanitizeConversationTurn);
     this.conversations.set(record.waIdHash, {
       waIdHash: record.waIdHash,
+      memorySchemaVersion: CONVERSATION_SCHEMA_VERSION,
       turns: bounded,
       updatedAt: record.updatedAt,
       expiresAt: record.expiresAt,
@@ -506,7 +521,13 @@ export class FirestoreWhatsAppStore implements WhatsAppStore {
     nowMs = Date.now()
   ): Promise<WaConversationRecord | null> {
     const rec = await this.getJson<WaConversationRecord>("wa_conversations", waIdHash);
-    if (!rec || nowMs > rec.expiresAt) return null;
+    if (
+      !rec ||
+      rec.memorySchemaVersion !== CONVERSATION_SCHEMA_VERSION ||
+      nowMs > rec.expiresAt
+    ) {
+      return null;
+    }
     return rec;
   }
 
@@ -519,6 +540,7 @@ export class FirestoreWhatsAppStore implements WhatsAppStore {
       record.waIdHash,
       {
         waIdHash: record.waIdHash,
+        memorySchemaVersion: CONVERSATION_SCHEMA_VERSION,
         turns: bounded,
         updatedAt: record.updatedAt,
         expiresAt: record.expiresAt,

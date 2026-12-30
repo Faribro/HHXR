@@ -3,6 +3,12 @@ import {
   type NaturalLanguageAgentAdapter,
 } from "./agentAdapter.ts";
 import type { OutboundWhatsAppMessage } from "./client.ts";
+import {
+  buildInactiveStateReply,
+  classifyTurnIntent,
+  LLM_DAILY_MAX_TURNS,
+  LLM_DAILY_WINDOW_MS,
+} from "./intentGateway.ts";
 import type { ConversationalTurnResult } from "./llmAgentAdapter.ts";
 import type { MultimodalMediaInput } from "./vertexGeminiAdapter.ts";
 import {
@@ -448,8 +454,36 @@ export async function handleInboundWhatsAppEvent(
     return { status: r.status, reply: r.message };
   }
 
+  // 7b. Deterministic Pre-LLM Inactive State Gateway (zero LLM, zero fake "flagged" claims)
+  const preCheck = classifyTurnIntent(rawText);
+  if (preCheck.intent === "INACTIVE_STATE" && preCheck.inactiveState) {
+    return {
+      status: 200,
+      reply: {
+        kind: "text",
+        body: buildInactiveStateReply(preCheck.inactiveState),
+      },
+    };
+  }
+
   // 8. Phase-2 Conversational AI Agent (Cloud Tasks async OR inline)
   if (deps.conversationalAdapter) {
+    const dayBudget = await deps.store.checkRateLimit(
+      `llm_day:${user.waIdHash}`,
+      LLM_DAILY_MAX_TURNS,
+      LLM_DAILY_WINDOW_MS,
+      now
+    );
+    if (!dayBudget.allowed) {
+      return {
+        status: 429,
+        reply: {
+          kind: "text",
+          body: "Daily conversational limit reached. You can still use 'menu', 'summary', 'pending', or 'states' anytime.",
+        },
+      };
+    }
+
     deps.onTypingNeeded?.(event.messageId);
     if (deps.tasksMode === "cloud-tasks" && deps.enqueueConversationalTurn) {
       const enq = await deps.enqueueConversationalTurn(event);
