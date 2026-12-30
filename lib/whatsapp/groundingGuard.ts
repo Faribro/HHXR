@@ -89,12 +89,15 @@ export function verifyGroundedResponse(
   const toolCorpus = input.toolResults.map((t) => `${t.name}\n${t.summary}`).join("\n");
   const toolCorpusLower = toolCorpus.toLowerCase();
 
-  // 1. Zero-tool block on DATA_QUERY
-  if (input.intent === "DATA_QUERY" && input.toolResults.length === 0) {
+  // 1. Zero-tool block on DATA_QUERY and POLICY_OR_SOP_QUERY
+  if (
+    (input.intent === "DATA_QUERY" || input.intent === "POLICY_OR_SOP_QUERY") &&
+    input.toolResults.length === 0
+  ) {
     return {
       passed: false,
       reason: "ZERO_TOOL_DATA_QUERY",
-      detail: "DATA_QUERY answered without executing any live read tool",
+      detail: `${input.intent} answered without executing any live read/knowledge tool`,
     };
   }
 
@@ -134,8 +137,11 @@ export function verifyGroundedResponse(
     };
   }
 
-  // 5. Numeric grounding audit for DATA_QUERY (and whenever tool results were consulted)
-  if (input.intent === "DATA_QUERY" && input.toolResults.length > 0) {
+  // 5. Numeric grounding audit for DATA_QUERY & POLICY_OR_SOP_QUERY (quotes numbers from live tools & OKF docs)
+  if (
+    (input.intent === "DATA_QUERY" || input.intent === "POLICY_OR_SOP_QUERY") &&
+    input.toolResults.length > 0
+  ) {
     const toolInts = extractIntegers(toolCorpus);
     const toolIntSet = new Set(toolInts);
 

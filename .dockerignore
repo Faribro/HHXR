@@ -11,4 +11,6 @@ node_modules
 *.sqlite
 *.log
 *.md
+!.okf/
+!.okf/**/*.md
 tests

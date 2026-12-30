@@ -57,6 +57,7 @@ export interface StateDetailSummary {
   topFacilities: Array<{ facility: string; pending: number }>;
 }
 
+import { lookupProgramKnowledge } from "../okfKnowledge.ts";
 import type { PendingReasonsSummary } from "../metricsHelpers.ts";
 
 export interface BacklogSummary {
@@ -214,6 +215,28 @@ function denyResult(status: 403 | 400 | 404 | 409, code: string, text: string): 
 }
 
 export const WHATSAPP_TOOL_REGISTRY: readonly RegisteredWhatsAppTool[] = [
+  {
+    name: "lookup_program_knowledge",
+    description: "Read-only lookup of curated SAMADHAAN HHXR operational definitions, P&OCS_HHXR_P2 vs AKROSS/DAVO scope, overdue SLAs, missing-date rules, Remarks taxonomy, RBAC write safety policy, and WhatsApp SOPs.",
+    allowedRoles: ["PM", "SPM", "ME"],
+    parametersSchema: {
+      type: "object",
+      properties: { query: { type: "string" } },
+      required: ["query"],
+    },
+    async execute(_ctx, args) {
+      const q = String(args.query || "").trim();
+      const hit = lookupProgramKnowledge(q);
+      return {
+        ok: true,
+        status: 200,
+        message: {
+          kind: "text",
+          body: hit.content,
+        },
+      };
+    },
+  },
   {
     name: "get_national_cascade",
     description: "Read-only reconciled national TB/HIV screening cascade totals across all 8 states.",

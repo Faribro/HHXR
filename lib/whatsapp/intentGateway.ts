@@ -82,9 +82,13 @@ export function buildInactiveStateReply(inactiveStateName: string): string {
 
 export type TurnIntent =
   | "INACTIVE_STATE"
+  | "POLICY_OR_SOP_QUERY"
   | "WRITE_REQUEST"
   | "DATA_QUERY"
   | "GREETING_OR_META";
+
+const POLICY_SOP_RE =
+  /\b(how\s+is\s+.{0,25}(calculat|defin|track|count)\w*|which\s+sheet|what\s+sheet|difference\s+between|why\s+does\s+.{0,30}differ\w*|missing\s*date|unparsed\s*date|what\s+(are|is)\s+the\s+(sla|threshold|rule|policy|rbac|permission|taxonom|sop|command)\w*|how\s+do\s+i\s+(logout|unlink|reset|update|start)|who\s+can\s+(write|edit|update)|dry[- ]?run|confirm\s*&?\s*save|read[- ]?only|cache\s+(ttl|work|refresh)|what\s+is\s+(akross|davo|p&ocs|hhxr|sheet\s*[ab])|can\s+pm\s+(edit|write|update)|remarks?\s+(bucket|categor|taxonom)\w*)/i;
 
 const WRITE_INTENT_RE =
   /\b(update|mark|log|save|set|record|change|edit|initiated|completed|kar\s*do|bhej\s*do|update\s*kar)\b/i;
@@ -122,6 +126,10 @@ export function classifyTurnIntent(
 
   if (GREETING_META_RE.test(trimmed)) {
     return { intent: "GREETING_OR_META", activeStates, inactiveState };
+  }
+
+  if (POLICY_SOP_RE.test(trimmed)) {
+    return { intent: "POLICY_OR_SOP_QUERY", activeStates, inactiveState };
   }
 
   if (

@@ -269,10 +269,11 @@ export class VertexGeminiAgentAdapter {
         ? [{ functionDeclarations: toGeminiFunctionDeclarations(params.allowedTools) }]
         : undefined;
 
-    // Pass 53: LOW thinking budget on DATA_QUERY / WRITE_REQUEST / media; MINIMAL only on greetings/meta
+    // Pass 53/54: LOW thinking budget on DATA_QUERY / POLICY_OR_SOP_QUERY / WRITE_REQUEST / media
     const thinkingLevel =
       params.media ||
       intent === "DATA_QUERY" ||
+      intent === "POLICY_OR_SOP_QUERY" ||
       intent === "WRITE_REQUEST" ||
       isAnalyticalComparison(params.userText)
         ? "LOW"
@@ -328,10 +329,10 @@ export class VertexGeminiAgentAdapter {
 
       while (rounds < this.config.maxRounds) {
         rounds += 1;
-        // Forced tool calling on Round 1 of DATA_QUERY (and retry if model skipped tools)
+        // Forced tool calling on Round 1 of DATA_QUERY / POLICY_OR_SOP_QUERY (and retry if model skipped tools)
         const forceAny =
           Boolean(toolsPayload) &&
-          intent === "DATA_QUERY" &&
+          (intent === "DATA_QUERY" || intent === "POLICY_OR_SOP_QUERY") &&
           executedToolRecords.length === 0 &&
           rounds < this.config.maxRounds;
         const toolMode = forceAny
