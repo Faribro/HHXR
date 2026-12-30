@@ -82,6 +82,8 @@ export function buildInactiveStateReply(inactiveStateName: string): string {
 
 export type TurnIntent =
   | "INACTIVE_STATE"
+  | "PURE_GREETING"
+  | "SMALL_TALK_OR_SUPPORT"
   | "POLICY_OR_SOP_QUERY"
   | "WRITE_REQUEST"
   | "DATA_QUERY"
@@ -97,8 +99,11 @@ const CASE_ID_RE = /\b[A-Z]{2}-[A-Z]{2}-[A-Z0-9-]{3,}\b|\b(MP|MH|GJ|JK|GA|MN|MZ|
 const DATA_QUERY_RE =
   /\b(count|counts|total|totals|summary|sum|compare|comparison|rank|ranking|breakdown|pending|overdue|backlog|refer|referred|referral|sputum|cbnaat|truenat|test|result|diagnos|tb\b|hiv\b|att\b|art\b|treatment|link|linkage|screen|screened|screening|suspect|suspected|presumptive|jail|prison|facility|facilities|district|camp|reason|reasons|remark|remarks|why|missing|dicom|pdf|vision|akross|davo|files|how\s+many|kitna|kitne|highest|lowest|top|worst|best|how\s+about|what\s+about|and\s+(goa|gujarat|j&k|jammu|mp|mh|mn|mz|uk|manipur|mizoram|maharashtra|madhya|uttarakhand))\b/i;
 
-const GREETING_META_RE =
-  /^\s*(hi+|hello+|hey+|namaste|thanks|thank\s+you|ok+|okay|sure|got\s+it|who\s+are\s+you|what\s+can\s+you\s+do|are\s+you\s+secure|is\s+this\s+secure|what\s+happened\??)\s*[!.?]*\s*$/i;
+const PURE_GREETING_RE =
+  /^\s*(?:(?:hi+|hey+|hello+|helo+|hii+|namaste|gm|good\s+(?:morning|afternoon|evening|day)|yo|sup)(?:\s+(?:there|fraddy|bhai|ji|team|all|everyone|good\s+(?:morning|afternoon|evening)|morning|afternoon|evening))?|kya\s+haal(?:\s+hai)?|kaise\s+ho)(?:[\s,!?.]+(?:there|fraddy|bhai|ji|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|how's\s+it\s+going))*[\s!?.😊👋🙏✨]*$/i;
+
+const SMALL_TALK_SUPPORT_RE =
+  /^\s*(how\s+are\s+you|how['’]?s\s+it\s+going|hows\s+it\s+going|thanks?(?:\s+(?:a\s+lot|so\s+much|fraddy|bhai))?|thank\s+you(?:\s+(?:so\s+much|fraddy))?|thx|ty|ok+|okay|cool|great|nice|awesome|got\s+it|sure|sounds\s+good|understood|what\s+can\s+you\s+do|who\s+are\s+you|i['’]?m\s+stuck|stuck|how\s+do\s+i\s+use\s+this|are\s+you\s+secure|is\s+this\s+secure|what\s+happened)\s*[!.?🙏👍😊]*\s*$/i;
 
 export function classifyTurnIntent(
   text: string,
@@ -124,8 +129,12 @@ export function classifyTurnIntent(
     return { intent: "INACTIVE_STATE", activeStates, inactiveState };
   }
 
-  if (GREETING_META_RE.test(trimmed)) {
-    return { intent: "GREETING_OR_META", activeStates, inactiveState };
+  if (PURE_GREETING_RE.test(trimmed) && activeStates.length === 0 && !DATA_QUERY_RE.test(trimmed)) {
+    return { intent: "PURE_GREETING", activeStates, inactiveState };
+  }
+
+  if (SMALL_TALK_SUPPORT_RE.test(trimmed) && activeStates.length === 0) {
+    return { intent: "SMALL_TALK_OR_SUPPORT", activeStates, inactiveState };
   }
 
   if (POLICY_SOP_RE.test(trimmed)) {
@@ -144,6 +153,74 @@ export function classifyTurnIntent(
   }
 
   return { intent: "GREETING_OR_META", activeStates, inactiveState };
+}
+
+export const GREETING_FRESH_GAP_MS = 4 * 60 * 60 * 1000; // 4 hours
+
+export function getIstPartOfDay(nowMs: number): "morning" | "afternoon" | "evening" {
+  const ist = new Date(nowMs + 5.5 * 60 * 60 * 1000);
+  const hour = ist.getUTCHours();
+  if (hour >= 4 && hour < 12) return "morning";
+  if (hour >= 12 && hour < 17) return "afternoon";
+  return "evening";
+}
+
+export function buildHumanGreetingText(
+  userText: string,
+  nowMs: number,
+  isFreshSession: boolean
+): string {
+  const lower = String(userText || "").toLowerCase();
+  const isNamaste = /\bnamaste\b/.test(lower);
+  const isHinglish = /\b(kya\s+haal|kaise\s+ho|bhai)\b/.test(lower);
+  const tod = getIstPartOfDay(nowMs);
+
+  if (!isFreshSession) {
+    if (isHinglish) return "Haan, bilkul yahin hoon — batao aage kya dekhna hai?";
+    if (isNamaste) return "Namaste! Still here — what would you like to check next?";
+    return "Hey! Still here — what do you want to look into next?";
+  }
+
+  if (isHinglish) {
+    return "Hey! Main Fraddy hoon. Badhiya hoon — batao aaj kaunse state ya pending cases check karne hain? Seedha likh do ya neeche se pick kar lo.";
+  }
+  if (isNamaste) {
+    return "Namaste! I'm Fraddy. Hope your day's going smoothly — what would you like to check or work on today? Ask me directly or tap a quick option below.";
+  }
+  return `Good ${tod}! I'm Fraddy. Hope your day's off to a smooth start — what would you like to check or work on today? You can ask me anything directly or tap a quick option below.`;
+}
+
+export function buildSmallTalkOrSupportText(
+  userText: string,
+  role: "PM" | "SPM" | "ME",
+  states: readonly string[]
+): string {
+  const lower = String(userText || "").toLowerCase();
+  if (/\b(thanks?|thank\s+you|thx|ty)\b/.test(lower)) {
+    return "Anytime! Ping me whenever you need another pull.";
+  }
+  if (/\b(ok+|okay|cool|great|nice|awesome|got\s+it|sure|sounds\s+good|understood)\b/.test(lower)) {
+    return "Sounds good — just drop a message whenever you're ready for the next check.";
+  }
+  if (/\b(how\s+are\s+you|how['’]?s\s+it\s+going|hows\s+it\s+going)\b/.test(lower)) {
+    const scope = role === "PM" ? "all 8 states" : states.join(", ") || "your state";
+    return `Doing well, thanks! Ready whenever you want to look at ${scope}. What's on your mind?`;
+  }
+  if (/\b(are\s+you\s+secure|is\s+this\s+secure)\b/.test(lower)) {
+    return "Yes — access is verified against your Google Sheet permissions via Email OTP, locked to your assigned role and state, and replies never include patient names alongside TB or HIV status.";
+  }
+  if (/\b(what\s+happened)\b/.test(lower)) {
+    return "Looks like we paused a moment — nothing was changed on any sheet. What would you like me to check?";
+  }
+  const canEdit = role !== "PM";
+  const scope = role === "PM" ? "all 8 states (read-only)" : `${states.join(", ")}`;
+  return [
+    `I'm Fraddy, your SAMADHAAN HHXR teammate for ${scope}.`,
+    canEdit
+      ? "I can check live TB/HIV cascade counts, flag overdue follow-ups and remarks reasons, look up coded cases, or stage sheet updates for your confirmation."
+      : "I can pull live TB/HIV cascade counts, compare states, break down pending reasons, check Vision missing DICOM/PDF files, and answer program rules.",
+    "Ask in plain English or Hinglish anytime, or send menu for quick shortcuts.",
+  ].join(" ");
 }
 
 export const LLM_DAILY_MAX_TURNS = 120;

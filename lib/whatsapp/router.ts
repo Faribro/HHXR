@@ -5,11 +5,13 @@ import {
 import type { OutboundWhatsAppMessage } from "./client.ts";
 import {
   buildInactiveStateReply,
+  buildSmallTalkOrSupportText,
   classifyTurnIntent,
   LLM_DAILY_MAX_TURNS,
   LLM_DAILY_WINDOW_MS,
 } from "./intentGateway.ts";
 import type { ConversationalTurnResult } from "./llmAgentAdapter.ts";
+import { buildStarterGreetingMessage } from "./smartChips.ts";
 import type { MultimodalMediaInput } from "./vertexGeminiAdapter.ts";
 import {
   buildWelcomeMenuForRole,
@@ -18,7 +20,14 @@ import {
   refreshBindingIfStale,
   type ResolvedAclIdentity,
 } from "./onboarding.ts";
-import type { WaBindingRecord, WaConversationTurn, WaRole, WhatsAppStore } from "./store.ts";
+import {
+  CONVERSATION_MAX_TURNS,
+  CONVERSATION_TTL_MS,
+  type WaBindingRecord,
+  type WaConversationTurn,
+  type WaRole,
+  type WhatsAppStore,
+} from "./store.ts";
 import type { QueueableInboundEvent } from "./taskDispatcher.ts";
 import {
   executeRegisteredTool,
@@ -382,7 +391,7 @@ export async function handleInboundWhatsAppEvent(
       },
     };
   }
-  if (lower === "menu" || lower === "help" || lower === "start" || lower === "hi" || lower === "hello") {
+  if (lower === "menu" || lower === "help" || lower === "start") {
     return { status: 200, reply: buildWelcomeMenuForRole(user) };
   }
   if (lower === "summary" || lower === "kpi" || lower === "national") {
@@ -454,7 +463,7 @@ export async function handleInboundWhatsAppEvent(
     return { status: r.status, reply: r.message };
   }
 
-  // 7b. Deterministic Pre-LLM Inactive State Gateway (zero LLM, zero fake "flagged" claims)
+  // 7b. Deterministic Pre-LLM Gateways (zero LLM, zero hallucination)
   const preCheck = classifyTurnIntent(rawText);
   if (preCheck.intent === "INACTIVE_STATE" && preCheck.inactiveState) {
     return {
@@ -464,6 +473,51 @@ export async function handleInboundWhatsAppEvent(
         body: buildInactiveStateReply(preCheck.inactiveState),
       },
     };
+  }
+  if (preCheck.intent === "PURE_GREETING") {
+    const historyRec = deps.store.getConversation
+      ? await deps.store.getConversation(user.waIdHash, now)
+      : null;
+    const history = historyRec?.turns ?? [];
+    const reply = buildStarterGreetingMessage(user, rawText, history, now);
+    const replyBody = reply.kind === "text" || reply.kind === "buttons" ? reply.body : "";
+    if (deps.store.saveConversation) {
+      const updatedTurns: WaConversationTurn[] = [
+        ...history,
+        { role: "user" as const, content: rawText.slice(0, 160), timestamp: now },
+        { role: "assistant" as const, content: replyBody.slice(0, 480), timestamp: now },
+      ].slice(-CONVERSATION_MAX_TURNS);
+      await deps.store.saveConversation({
+        waIdHash: user.waIdHash,
+        memorySchemaVersion: 2,
+        turns: updatedTurns,
+        updatedAt: now,
+        expiresAt: now + CONVERSATION_TTL_MS,
+      });
+    }
+    return { status: 200, reply };
+  }
+  if (preCheck.intent === "SMALL_TALK_OR_SUPPORT") {
+    const historyRec = deps.store.getConversation
+      ? await deps.store.getConversation(user.waIdHash, now)
+      : null;
+    const history = historyRec?.turns ?? [];
+    const replyText = buildSmallTalkOrSupportText(rawText, user.role, user.states);
+    if (deps.store.saveConversation) {
+      const updatedTurns: WaConversationTurn[] = [
+        ...history,
+        { role: "user" as const, content: rawText.slice(0, 160), timestamp: now },
+        { role: "assistant" as const, content: replyText.slice(0, 480), timestamp: now },
+      ].slice(-CONVERSATION_MAX_TURNS);
+      await deps.store.saveConversation({
+        waIdHash: user.waIdHash,
+        memorySchemaVersion: 2,
+        turns: updatedTurns,
+        updatedAt: now,
+        expiresAt: now + CONVERSATION_TTL_MS,
+      });
+    }
+    return { status: 200, reply: { kind: "text", body: replyText } };
   }
 
   // 8. Phase-2 Conversational AI Agent (Cloud Tasks async OR inline)

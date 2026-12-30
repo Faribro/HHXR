@@ -20,11 +20,46 @@ export interface GroundingVerificationResult {
   passed: boolean;
   reason?:
     | "ZERO_TOOL_DATA_QUERY"
+    | "UNGROUNDED_METRIC_WITHOUT_TOOL"
     | "FABRICATED_FACILITY_CODE"
     | "INACTIVE_STATE_LEAKAGE"
     | "FAKE_MUTATION_CLAIM"
     | "UNGROUNDED_NUMBER";
   detail?: string;
+}
+
+const CLINICAL_METRIC_TERM_RE =
+  /\b(pending|overdue|suspected|presumptive|screened|screening|referred|referral|diagnosed|diagnosis|follow[- ]?ups?|cases?|missing|jails?|facilities|facility|tb|hiv|att|art)\b|%/i;
+
+/**
+ * Checks whether a sentence contains a clinical/program metric number (not a static
+ * policy constant like "8 states", "3 days", "7 days", "2 min", "5 min", or a year).
+ */
+function findUngroundedMetricWithoutTool(draft: string): string | null {
+  const sentences = draft.split(/(?<=[.!?])\s+|\n+/);
+  for (const sentence of sentences) {
+    if (!CLINICAL_METRIC_TERM_RE.test(sentence)) continue;
+    const numRe = /\b\d{1,3}(?:,\d{3})+\b|\b\d+(?:\.\d+)?\b/g;
+    let m: RegExpExecArray | null;
+    while ((m = numRe.exec(sentence)) !== null) {
+      const raw = m[0];
+      const val = Number(raw.replace(/,/g, ""));
+      if (!Number.isFinite(val)) continue;
+      if (val >= 2020 && val <= 2035) continue;
+      const before = sentence.slice(Math.max(0, m.index - 16), m.index).toLowerCase();
+      const after = sentence.slice(m.index + raw.length, m.index + raw.length + 22).toLowerCase();
+      // Allow static program constants only (never counts of pending/overdue/etc.)
+      if (val === 8 && /^\s*(active\s+)?states?\b/.test(after)) continue;
+      if ((val === 3 || val === 7) && /^\s*\+?\s*days?\b/.test(after)) continue;
+      if ((val === 2 || val === 5) && /^\s*(-|\s)?(min|minute)\b/.test(after)) continue;
+      if (val === 1 && /^\s*(st|nd|rd|th)?\s*(turn|round|tap|step)\b/.test(after)) continue;
+      if (val <= 10 && /^\s*$/.test(before) && /^[.)]\s/.test(after)) continue;
+      // Allow dates like "29 Dec" or "2026-12-29"
+      if (/\d{4}-\d{2}-?$/.test(before) || /^-\d{2}/.test(after)) continue;
+      return raw;
+    }
+  }
+  return null;
 }
 
 const SYNTHETIC_CODE_RE = /\b[A-Z]{2}-[A-Z]{2,5}-\d{2,3}\b/g;
@@ -108,6 +143,18 @@ export function verifyGroundedResponse(
       reason: "FAKE_MUTATION_CLAIM",
       detail: "Draft claimed a sheet/state mutation without a committed write",
     };
+  }
+
+  // 2b. Universal zero-tool clinical metric blocker (blocks hallucinated counts on ANY intent)
+  if (input.toolResults.length === 0) {
+    const offendingNum = findUngroundedMetricWithoutTool(draft);
+    if (offendingNum !== null) {
+      return {
+        passed: false,
+        reason: "UNGROUNDED_METRIC_WITHOUT_TOOL",
+        detail: `${input.intent}: clinical metric "${offendingNum}" emitted with zero tool calls`,
+      };
+    }
   }
 
   // 3. Fabricated facility/state code detector (e.g. WB-KOL-04, MN-IMP-01)
