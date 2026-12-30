@@ -287,4 +287,56 @@ export class FirestoreAuthStore implements AuthStore {
   async listSignupRequests(): Promise<SignupAuditRecord[]> {
     return [];
   }
+
+  /**
+   * Optional stateless web session persistence (`hhxr_auth_sessions/{sessionHash}`).
+   * Stores strictly hashed session keys and non-secret claims with lazy expiry.
+   */
+  async putSession(
+    sessionHash: string,
+    claims: { email: string; role: string; states: string[]; canWriteSheets: boolean; expiresAtMs: number }
+  ): Promise<void> {
+    const token = await this.getToken();
+    const res = await this.fetchFn(
+      `${this.baseUrl()}/${this.docPath("sessions", sessionHash)}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ fields: encodeJsonDoc(claims, claims.expiresAtMs) }),
+        cache: "no-store",
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`Firestore putSession HTTP ${res.status}`);
+    }
+  }
+
+  async getSession(
+    sessionHash: string,
+    nowMs = this.nowMs()
+  ): Promise<{ email: string; role: string; states: string[]; canWriteSheets: boolean; expiresAtMs: number } | null> {
+    const token = await this.getToken();
+    const doc = await this.getDoc(token, "sessions", sessionHash);
+    const rec = decodeJsonDoc<{
+      email: string;
+      role: string;
+      states: string[];
+      canWriteSheets: boolean;
+      expiresAtMs: number;
+    }>(doc);
+    if (!rec || nowMs > rec.expiresAtMs) return null;
+    return rec;
+  }
+
+  async deleteSession(sessionHash: string): Promise<void> {
+    const token = await this.getToken();
+    await this.fetchFn(`${this.baseUrl()}/${this.docPath("sessions", sessionHash)}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    }).catch(() => undefined);
+  }
 }

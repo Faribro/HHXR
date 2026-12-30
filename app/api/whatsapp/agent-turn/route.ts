@@ -5,6 +5,11 @@ import {
   MAX_AUDIO_BYTES,
   MAX_IMAGE_BYTES,
 } from "@/lib/whatsapp/client";
+import {
+  DEAD_LETTER_MAX_RETRY,
+  parseCloudTasksHeaders,
+  recordDeadLetter,
+} from "@/lib/whatsapp/deadLetter";
 import { executeConversationalTurnForBoundUser } from "@/lib/whatsapp/router";
 import { getProductionRouterDeps } from "@/lib/whatsapp/runtimeDeps";
 import {
@@ -12,6 +17,7 @@ import {
   type QueueableInboundEvent,
 } from "@/lib/whatsapp/taskDispatcher";
 import type { MultimodalMediaInput } from "@/lib/whatsapp/vertexGeminiAdapter";
+import { hashWaId } from "@/lib/whatsapp/webhook";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -21,11 +27,17 @@ const SEC_HEADERS = {
   "X-Content-Type-Options": "nosniff",
 } as const;
 
+const DEAD_LETTER_FALLBACK_TEXT =
+  "Sorry, I hit a brief delay processing that request. Please send it again or type menu for quick options.";
+
 /**
  * Private Cloud Tasks target executing multi-turn conversational + multimodal LLM turns
  * asynchronously after the Meta webhook returns `200` within ~300ms.
- * Strictly guarded by timing-safe `X-HHXR-Task-Secret` / Bearer token.
- * Media bytes are processed strictly in memory and discarded immediately after the turn.
+ * - Permanent payload errors return `200` (no pointless retry).
+ * - Transient failures return `500` on early retries so Cloud Tasks retries cleanly.
+ * - On final retry (`retryCount >= 2` for `maxAttempts=3`), writes a zero-PII dead-letter
+ *   doc to `wa_dead_letters`, emits `hhxr_wa_dead_letter`, sends a polite fallback reply,
+ *   and closes the task with `200 { ok: false, deadLettered: true }`.
  */
 export async function POST(req: NextRequest) {
   const expectedSecret =
@@ -46,13 +58,15 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const taskMeta = parseCloudTasksHeaders(req.headers);
+
   let body: { event?: QueueableInboundEvent };
   try {
     body = (await req.json()) as { event?: QueueableInboundEvent };
   } catch {
     return NextResponse.json(
-      { error: "Invalid JSON payload" },
-      { status: 400, headers: SEC_HEADERS }
+      { ok: false, permanentError: "INVALID_JSON" },
+      { status: 200, headers: SEC_HEADERS }
     );
   }
 
@@ -72,8 +86,8 @@ export async function POST(req: NextRequest) {
 
   if (!ev || (!isValidText && !isValidMedia)) {
     return NextResponse.json(
-      { error: "Invalid agent-turn event" },
-      { status: 400, headers: SEC_HEADERS }
+      { ok: false, permanentError: "INVALID_EVENT" },
+      { status: 200, headers: SEC_HEADERS }
     );
   }
 
@@ -107,10 +121,47 @@ export async function POST(req: NextRequest) {
     if (outcome.reply) {
       await dispatchOutboundWhatsApp(ev.from, outcome.reply);
     }
+    return NextResponse.json({ ok: true }, { status: 200, headers: SEC_HEADERS });
+  } catch (err) {
+    const errorCode = err instanceof Error ? err.name : "TRANSIENT_ERROR";
+    if (taskMeta.retryCount >= DEAD_LETTER_MAX_RETRY) {
+      const pepper =
+        (process.env.AUTH_OTP_PEPPER || "").trim() ||
+        (process.env.NEXTAUTH_SECRET || "").trim() ||
+        "dev-only-hhxr-wa-pepper";
+      let waIdHashPrefix = "unknown";
+      try {
+        waIdHashPrefix = hashWaId(ev.from, pepper).slice(0, 8);
+      } catch {
+        // ignore invalid phone format
+      }
+
+      await recordDeadLetter({
+        taskName: taskMeta.taskName,
+        waIdHashPrefix,
+        eventKind: ev.kind,
+        retryCount: taskMeta.retryCount,
+        errorCode,
+        httpStatus: 500,
+        createdAt: Date.now(),
+      });
+      await dispatchOutboundWhatsApp(ev.from, {
+        kind: "text",
+        body: DEAD_LETTER_FALLBACK_TEXT,
+      }).catch(() => undefined);
+
+      return NextResponse.json(
+        { ok: false, deadLettered: true },
+        { status: 200, headers: SEC_HEADERS }
+      );
+    }
+
+    return NextResponse.json(
+      { ok: false, retryable: true, errorCode },
+      { status: 500, headers: SEC_HEADERS }
+    );
   } finally {
     // Drop media buffer reference immediately after turn completes
     media = undefined;
   }
-
-  return NextResponse.json({ ok: true }, { status: 200, headers: SEC_HEADERS });
 }

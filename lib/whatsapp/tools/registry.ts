@@ -59,6 +59,12 @@ export interface StateDetailSummary {
 
 import { lookupProgramKnowledge } from "../okfKnowledge.ts";
 import type { PendingReasonsSummary } from "../metricsHelpers.ts";
+import {
+  buildWriteIdempotencyKey,
+  getWriteLedgerStore,
+  LEDGER_TTL_MS,
+  type WriteLedgerStore,
+} from "../writeLedger.ts";
 
 export interface BacklogSummary {
   pendingReferralOverdue: number;
@@ -118,6 +124,7 @@ export interface ToolContext {
   store: WhatsAppStore;
   data: WhatsAppDataProvider;
   writeMode: "dry-run" | "live";
+  writeLedger?: WriteLedgerStore;
   nowMs?: () => number;
 }
 
@@ -839,19 +846,59 @@ export const WHATSAPP_TOOL_REGISTRY: readonly RegisteredWhatsAppTool[] = [
       }
 
       const isLive = ctx.writeMode === "live";
-      if (isLive) {
-        await ctx.data.applySheetWrite({
-          stateCode: pending.stateCode,
-          sheetId: pending.sheetId,
-          tabName: pending.tabName,
-          rowNumber: pending.rowNumber,
-          caseId: pending.rowKey,
-          patch: pending.patch,
-          actorEmail: ctx.user.email,
-        });
-        if (ctx.data.invalidateStateCache) {
-          await ctx.data.invalidateStateCache(pending.stateCode);
+      const ledger = ctx.writeLedger ?? getWriteLedgerStore();
+      const idempotencyKey = buildWriteIdempotencyKey(token, ctx.user.waIdHash);
+      const lock = await ledger.acquireOrGet({
+        idempotencyKey,
+        mode: isLive ? "live" : "dry-run",
+        stateCode: pending.stateCode,
+        changedFields: Object.keys(pending.patch),
+        waIdHashPrefix: ctx.user.waIdHash.slice(0, 8),
+        createdAt: now,
+        expiresAt: now + LEDGER_TTL_MS,
+      });
+
+      if (!lock.acquired) {
+        if (lock.existing.status === "COMMITTED") {
+          return {
+            ok: true,
+            status: 200,
+            message: {
+              kind: "text",
+              body: `This update for ${pending.rowKey} (${pending.stateCode}) was already processed — no duplicate sheet write was made.`,
+            },
+          };
         }
+        return {
+          ok: true,
+          status: 200,
+          message: {
+            kind: "text",
+            body: `This update for ${pending.rowKey} (${pending.stateCode}) is currently being processed. Please wait a moment.`,
+          },
+        };
+      }
+
+      try {
+        if (isLive) {
+          await ctx.data.applySheetWrite({
+            stateCode: pending.stateCode,
+            sheetId: pending.sheetId,
+            tabName: pending.tabName,
+            rowNumber: pending.rowNumber,
+            caseId: pending.rowKey,
+            patch: pending.patch,
+            actorEmail: ctx.user.email,
+          });
+          if (ctx.data.invalidateStateCache) {
+            await ctx.data.invalidateStateCache(pending.stateCode);
+          }
+        }
+        await ledger.markCommitted(idempotencyKey, now);
+      } catch (err) {
+        const errCode = err instanceof Error ? err.name : "WRITE_ERROR";
+        await ledger.markFailed(idempotencyKey, errCode, now);
+        throw err;
       }
 
       await ctx.store.markPendingWriteConsumed(token);
@@ -875,7 +922,7 @@ export const WHATSAPP_TOOL_REGISTRY: readonly RegisteredWhatsAppTool[] = [
         status: 200,
         message: {
           kind: "text",
-          body: `${prefix} for *${pending.rowKey}* (${pending.stateCode}).\nFields: ${Object.keys(pending.patch).join(", ")}.`,
+          body: `${prefix} for ${pending.rowKey} (${pending.stateCode}).\nFields: ${Object.keys(pending.patch).join(", ")}.`,
         },
       };
     },

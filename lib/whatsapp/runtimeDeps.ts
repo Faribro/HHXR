@@ -18,7 +18,7 @@ import {
   summarizePendingReasons,
 } from "./metricsHelpers";
 import type { ResolvedAclIdentity } from "./onboarding";
-import { wrapWithReadCache } from "./readCache";
+import { FirestoreReadSnapshotStore, wrapWithReadCache } from "./readCache";
 import type { ConversationalAgentRunner, RouterDeps } from "./router";
 import { getWhatsAppStore } from "./store";
 import { enqueueAgentTurnTask } from "./taskDispatcher";
@@ -297,7 +297,11 @@ export function createProductionWhatsAppDataProvider(): WhatsAppDataProvider {
       );
     },
   };
-  const wrapped = wrapWithReadCache(base);
+  const useL2 =
+    (process.env.WHATSAPP_STORE_DRIVER || "memory").trim().toLowerCase() === "firestore";
+  const wrapped = wrapWithReadCache(base, {
+    l2Store: useL2 ? new FirestoreReadSnapshotStore() : null,
+  });
   gWa.__HHXR_WA_DATA_PROVIDER__ = wrapped;
   return wrapped;
 }
