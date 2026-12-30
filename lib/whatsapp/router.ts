@@ -7,6 +7,7 @@ import {
   buildInactiveStateReply,
   buildSmallTalkOrSupportText,
   classifyTurnIntent,
+  isFollowUpProbeIntent,
   LLM_DAILY_MAX_TURNS,
   LLM_DAILY_WINDOW_MS,
 } from "./intentGateway.ts";
@@ -23,6 +24,7 @@ import {
 import {
   CONVERSATION_MAX_TURNS,
   CONVERSATION_TTL_MS,
+  type WaActiveWorkflow,
   type WaBindingRecord,
   type WaConversationTurn,
   type WaRole,
@@ -86,6 +88,48 @@ export interface RouterOutcome {
   reason?: "duplicate" | "rate_limited";
   reply?: OutboundWhatsAppMessage;
   status: 200 | 400 | 403 | 404 | 409 | 429;
+}
+
+function formatProbePrompt(
+  workflow: WaActiveWorkflow
+): string {
+  const item = workflow.queue[workflow.index];
+  if (!item) return "All queued cases reviewed!";
+  const num = `${workflow.index + 1}/${workflow.queue.length}`;
+  const gapLabel =
+    item.gapType === "MISSING_FROM_SPM_TRACKER"
+      ? "suspected in PC sheet, not yet in SPM tracker"
+      : item.gapType === "REFERRAL_OVERDUE"
+      ? `referral pending (${item.daysPending}d)`
+      : item.gapType === "RESULT_OVERDUE"
+      ? `sputum/test result pending (${item.daysPending}d)`
+      : `ATT/ART initiation pending (${item.daysPending}d)`;
+  return [
+    `Case ${num}: ${item.caseId} (${workflow.stateCode} · ${item.facility})`,
+    `Gap: ${gapLabel}.`,
+    "Reply with the status/date (e.g. 'referred 2026-12-28' or 'att initiated'), or say 'skip' for the next one ('stop' to exit).",
+  ].join("\n");
+}
+
+function parseQuickProbePatch(text: string): Record<string, string> | null {
+  const lower = text.trim().toLowerCase();
+  const dateMatch = lower.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+  const patch: Record<string, string> = {};
+  if (/\b(not\s+referred)\b/.test(lower)) {
+    patch.referralStatus = "Not Referred";
+  } else if (/\breferred\b/.test(lower)) {
+    patch.referralStatus = "Referred";
+    if (dateMatch) patch.referralDate = dateMatch[1]!;
+  } else if (/\b(att|tb\s+tx|treatment)\s+(initiated|started)\b|\binitiated\b/.test(lower)) {
+    patch.tbTreatmentStatus = "Initiated";
+    if (dateMatch) patch.tbTreatmentDate = dateMatch[1]!;
+  } else if (/\b(tb\s+positive|diagnosed\s+yes|positive)\b/.test(lower)) {
+    patch.tbDiagnosed = "Yes";
+    if (dateMatch) patch.diagnosisDate = dateMatch[1]!;
+  } else if (/\b(sputum\s+pending|pending\s+result|released|transferred|bail|refused)\b/.test(lower)) {
+    patch.remarks = text.trim().slice(0, 120);
+  }
+  return Object.keys(patch).length > 0 ? patch : null;
 }
 
 function parseInlineUpdateArgs(rest: string): Record<string, string> | null {
@@ -461,6 +505,129 @@ export async function handleInboundWhatsAppEvent(
       patch,
     });
     return { status: r.status, reply: r.message };
+  }
+
+  // 7a. Guided FOLLOWUP_PROBE Workflow (SPM/ME step-by-step case triage; PM strictly read-only)
+  const existingConv = deps.store.getConversation
+    ? await deps.store.getConversation(user.waIdHash, now)
+    : null;
+  const activeWf = existingConv?.activeWorkflow;
+  if (activeWf && activeWf.kind === "FOLLOWUP_PROBE" && user.role !== "PM") {
+    if (lower === "stop" || lower === "exit" || lower === "cancel") {
+      if (deps.store.saveConversation && existingConv) {
+        await deps.store.saveConversation({
+          ...existingConv,
+          activeWorkflow: undefined,
+          updatedAt: now,
+          expiresAt: now + CONVERSATION_TTL_MS,
+        });
+      }
+      return {
+        status: 200,
+        reply: { kind: "text", body: "Guided follow-up probe closed. No unconfirmed changes were made." },
+      };
+    }
+
+    if (lower === "skip" || lower === "next") {
+      const nextIdx = activeWf.index + 1;
+      if (nextIdx >= activeWf.queue.length) {
+        if (deps.store.saveConversation && existingConv) {
+          await deps.store.saveConversation({
+            ...existingConv,
+            activeWorkflow: undefined,
+            updatedAt: now,
+            expiresAt: now + CONVERSATION_TTL_MS,
+          });
+        }
+        return {
+          status: 200,
+          reply: { kind: "text", body: `Done! You walked through all ${activeWf.queue.length} queued case(s) for ${activeWf.stateCode}.` },
+        };
+      }
+      const nextWf: WaActiveWorkflow = { ...activeWf, index: nextIdx, updatedAt: now };
+      if (deps.store.saveConversation && existingConv) {
+        await deps.store.saveConversation({
+          ...existingConv,
+          activeWorkflow: nextWf,
+          updatedAt: now,
+          expiresAt: now + CONVERSATION_TTL_MS,
+        });
+      }
+      return { status: 200, reply: { kind: "text", body: formatProbePrompt(nextWf) } };
+    }
+
+    const patch = parseQuickProbePatch(rawText);
+    const currentItem = activeWf.queue[activeWf.index];
+    if (patch && currentItem) {
+      const staged = await executeRegisteredTool("stage_followup_update", toolCtx, {
+        stateCode: activeWf.stateCode,
+        caseId: currentItem.caseId,
+        patch,
+      });
+      const nextIdx = activeWf.index + 1;
+      const updatedWf: WaActiveWorkflow | undefined =
+        nextIdx < activeWf.queue.length
+          ? { ...activeWf, index: nextIdx, updatedAt: now }
+          : undefined;
+      if (deps.store.saveConversation && existingConv) {
+        await deps.store.saveConversation({
+          ...existingConv,
+          activeWorkflow: updatedWf,
+          updatedAt: now,
+          expiresAt: now + CONVERSATION_TTL_MS,
+        });
+      }
+      return { status: staged.status, reply: staged.message };
+    }
+  }
+
+  if (isFollowUpProbeIntent(rawText)) {
+    if (user.role === "PM") {
+      const r = await executeRegisteredTool("get_weekly_reconciliation", toolCtx, {
+        mode: "monday-gaps",
+      });
+      return {
+        status: r.status,
+        reply: {
+          kind: "text",
+          body: `${r.message.kind === "text" ? r.message.body : ""}\n\nNote: PM sessions are read-only — state SPM/M&E users can run interactive write probes.`.trim(),
+        },
+      };
+    }
+    const sc = user.states[0] || "";
+    const queue = deps.data.getFollowUpProbeQueue
+      ? await deps.data.getFollowUpProbeQueue(sc, 5)
+      : [];
+    if (queue.length === 0) {
+      return {
+        status: 200,
+        reply: {
+          kind: "text",
+          body: `No pending or missing-in-SPM suspected cases found in ${sc}. Everything looks up to date!`,
+        },
+      };
+    }
+    const wf: WaActiveWorkflow = {
+      kind: "FOLLOWUP_PROBE",
+      stateCode: sc,
+      queue,
+      index: 0,
+      updatedAt: now,
+    };
+    if (deps.store.saveConversation) {
+      await deps.store.saveConversation({
+        waIdHash: user.waIdHash,
+        memorySchemaVersion: 2,
+        turns: existingConv?.turns ?? [],
+        activeWorkflow: wf,
+        updatedAt: now,
+        expiresAt: now + CONVERSATION_TTL_MS,
+      });
+    }
+    return {
+      status: 200,
+      reply: { kind: "text", body: formatProbePrompt(wf) },
+    };
   }
 
   // 7b. Deterministic Pre-LLM Gateways (zero LLM, zero hallucination)

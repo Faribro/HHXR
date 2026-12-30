@@ -97,7 +97,14 @@ const WRITE_INTENT_RE =
 const CASE_ID_RE = /\b[A-Z]{2}-[A-Z]{2}-[A-Z0-9-]{3,}\b|\b(MP|MH|GJ|JK|GA|MN|MZ|UK)[-\s]?\d{2,5}\b/i;
 
 const DATA_QUERY_RE =
-  /\b(count|counts|total|totals|summary|sum|compare|comparison|rank|ranking|breakdown|pending|overdue|backlog|refer|referred|referral|sputum|cbnaat|truenat|test|result|diagnos|tb\b|hiv\b|att\b|art\b|treatment|link|linkage|screen|screened|screening|suspect|suspected|presumptive|jail|prison|facility|facilities|district|camp|reason|reasons|remark|remarks|why|missing|dicom|pdf|vision|akross|davo|files|how\s+many|kitna|kitne|highest|lowest|top|worst|best|how\s+about|what\s+about|and\s+(goa|gujarat|j&k|jammu|mp|mh|mn|mz|uk|manipur|mizoram|maharashtra|madhya|uttarakhand))\b/i;
+  /\b(count|counts|total|totals|summary|sum|compare|comparison|rank|ranking|breakdown|pending|overdue|backlog|refer|referred|referral|sputum|cbnaat|truenat|test|result|diagnos|tb\b|hiv\b|att\b|art\b|treatment|link|linkage|screen|screened|screening|suspect|suspected|presumptive|jail|prison|facility|facilities|district|camp|reason|reasons|remark|remarks|why|missing|dicom|pdf|vision|akross|davo|files|how\s+many|kitna|kitne|highest|lowest|top|worst|best|how\s+about|what\s+about|reconcil\w*|week['’]?s?\s+update|this\s+week|friday\s+recap|monday\s+gap|pc\s+vs\s+spm|screening\s+date|not\s+in\s+spm|spm\s+tracker|and\s+(goa|gujarat|j&k|jammu|mp|mh|mn|mz|uk|manipur|mizoram|maharashtra|madhya|uttarakhand))\b/i;
+
+const FOLLOWUP_PROBE_RE =
+  /\b(probe|walk\s+me\s+through|walk\s+through|step\s+by\s+step|clear\s+(my\s+)?(pending|missing|overdue|backlog)|go\s+through\s+(my\s+)?(pending|missing|cases))\b/i;
+
+export function isFollowUpProbeIntent(text: string): boolean {
+  return FOLLOWUP_PROBE_RE.test(String(text || ""));
+}
 
 const PURE_GREETING_RE =
   /^\s*(?:(?:hi+|hey+|hello+|helo+|hii+|namaste|gm|good\s+(?:morning|afternoon|evening|day)|yo|sup)(?:\s+(?:there|fraddy|bhai|ji|team|all|everyone|good\s+(?:morning|afternoon|evening)|morning|afternoon|evening))?|kya\s+haal(?:\s+hai)?|kaise\s+ho)(?:[\s,!?.]+(?:there|fraddy|bhai|ji|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|how's\s+it\s+going))*[\s!?.😊👋🙏✨]*$/i;

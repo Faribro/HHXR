@@ -69,12 +69,28 @@ export interface WaConversationTurn {
   statesReferenced?: string[];
 }
 
+export interface WaProbeWorkflowItem {
+  caseId: string;
+  facility: string;
+  gapType: "MISSING_FROM_SPM_TRACKER" | "REFERRAL_OVERDUE" | "RESULT_OVERDUE" | "ATT_OVERDUE";
+  daysPending: number;
+}
+
+export interface WaActiveWorkflow {
+  kind: "FOLLOWUP_PROBE";
+  stateCode: string;
+  queue: WaProbeWorkflowItem[];
+  index: number;
+  updatedAt: number;
+}
+
 export const CONVERSATION_SCHEMA_VERSION = 2;
 
 export interface WaConversationRecord {
   waIdHash: string;
   memorySchemaVersion?: number;
   turns: WaConversationTurn[];
+  activeWorkflow?: WaActiveWorkflow;
   updatedAt: number;
   expiresAt: number;
 }
@@ -327,6 +343,14 @@ export class MemoryWhatsAppStore implements WhatsAppStore {
     return {
       ...rec,
       turns: rec.turns.map((t) => ({ ...t })),
+      ...(rec.activeWorkflow
+        ? {
+            activeWorkflow: {
+              ...rec.activeWorkflow,
+              queue: rec.activeWorkflow.queue.slice(0, 5).map((q) => ({ ...q })),
+            },
+          }
+        : {}),
     };
   }
 
@@ -334,10 +358,25 @@ export class MemoryWhatsAppStore implements WhatsAppStore {
     const bounded = record.turns
       .slice(-CONVERSATION_MAX_TURNS)
       .map(sanitizeConversationTurn);
+    const wf = record.activeWorkflow
+      ? {
+          kind: record.activeWorkflow.kind,
+          stateCode: record.activeWorkflow.stateCode.toUpperCase(),
+          queue: record.activeWorkflow.queue.slice(0, 5).map((q) => ({
+            caseId: String(q.caseId).slice(0, 48),
+            facility: String(q.facility).slice(0, 80),
+            gapType: q.gapType,
+            daysPending: q.daysPending,
+          })),
+          index: Math.max(0, record.activeWorkflow.index),
+          updatedAt: record.activeWorkflow.updatedAt,
+        }
+      : undefined;
     this.conversations.set(record.waIdHash, {
       waIdHash: record.waIdHash,
       memorySchemaVersion: CONVERSATION_SCHEMA_VERSION,
       turns: bounded,
+      ...(wf ? { activeWorkflow: wf } : {}),
       updatedAt: record.updatedAt,
       expiresAt: record.expiresAt,
     });
@@ -535,6 +574,20 @@ export class FirestoreWhatsAppStore implements WhatsAppStore {
     const bounded = record.turns
       .slice(-CONVERSATION_MAX_TURNS)
       .map(sanitizeConversationTurn);
+    const wf = record.activeWorkflow
+      ? {
+          kind: record.activeWorkflow.kind,
+          stateCode: record.activeWorkflow.stateCode.toUpperCase(),
+          queue: record.activeWorkflow.queue.slice(0, 5).map((q) => ({
+            caseId: String(q.caseId).slice(0, 48),
+            facility: String(q.facility).slice(0, 80),
+            gapType: q.gapType,
+            daysPending: q.daysPending,
+          })),
+          index: Math.max(0, record.activeWorkflow.index),
+          updatedAt: record.activeWorkflow.updatedAt,
+        }
+      : undefined;
     await this.putJson(
       "wa_conversations",
       record.waIdHash,
@@ -542,6 +595,7 @@ export class FirestoreWhatsAppStore implements WhatsAppStore {
         waIdHash: record.waIdHash,
         memorySchemaVersion: CONVERSATION_SCHEMA_VERSION,
         turns: bounded,
+        ...(wf ? { activeWorkflow: wf } : {}),
         updatedAt: record.updatedAt,
         expiresAt: record.expiresAt,
       },

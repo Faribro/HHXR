@@ -17,6 +17,12 @@ import {
   formatRealFacilityName,
   summarizePendingReasons,
 } from "./metricsHelpers";
+import {
+  buildFollowUpProbeQueue,
+  buildStateReconciliationFromRecords,
+  getIstWeekWindow,
+  type StateReconciliationSummary,
+} from "./reconciliationEngine";
 import type { ResolvedAclIdentity } from "./onboarding";
 import { FirestoreReadSnapshotStore, wrapWithReadCache } from "./readCache";
 import type { ConversationalAgentRunner, RouterDeps } from "./router";
@@ -195,6 +201,31 @@ export function createProductionWhatsAppDataProvider(): WhatsAppDataProvider {
         all.push(...st.records);
       }
       return summarizePendingReasons("ALL", all);
+    },
+
+    async getWeeklyReconciliation(
+      stateCode?: string,
+      mode: "friday-recap" | "monday-gaps" = "friday-recap"
+    ): Promise<StateReconciliationSummary[]> {
+      const cache = await getEngineCache();
+      const nowMs = Date.now();
+      const weekWindow = getIstWeekWindow(nowMs, mode === "monday-gaps" ? -1 : 0);
+      const targets =
+        stateCode && stateCode.toUpperCase() !== "ALL"
+          ? [stateCode.toUpperCase()]
+          : [...ACTIVE_STATES];
+      return targets.map((code) =>
+        buildStateReconciliationFromRecords(code, cache.states.get(code)?.records ?? [], {
+          weekWindow,
+          nowMs,
+        })
+      );
+    },
+
+    async getFollowUpProbeQueue(stateCode: string, limit = 5) {
+      const cache = await getEngineCache();
+      const st = cache.states.get(stateCode.toUpperCase());
+      return buildFollowUpProbeQueue(st?.records ?? [], limit);
     },
 
     async getMissingVisionFiles(): Promise<VisionMissingSummary> {

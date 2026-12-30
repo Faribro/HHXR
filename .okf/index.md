@@ -14,4 +14,4 @@ Progressive entry point for curated operational definitions, data sources, SLAs,
 - [TB/HIV Clinical Cascade Definitions](metrics/tb-hiv-cascade.md) — Exact definitions of Screened, Suspected, Referred, Diagnosed, ATT, and ART linkage.
 - [Overdue Thresholds, Missing Dates & Remarks](metrics/overdue-and-backlogs.md) — `>=3d` / `>=7d` SLAs, total pending vs. dated overdue, and non-PII `Remarks` buckets.
 - [RBAC & Two-Step Write Safety Policy](policies/rbac-and-write-safety.md) — `PM` read-only rules, `SPM`/`ME` state locking, HITL `Confirm & Save`, and `dry-run` vs. `live` mode.
-- [Field Follow-Up SOP & WhatsApp Commands](runbooks/field-followup-sop.md) — Practical workflow for clearing referral/ATT backlogs and using `START`, `menu`, `reset`, and `LOGOUT`.
+- [Field Follow-Up SOP & WhatsApp Commands](runbooks/field-followup-sop.md) — Clearing backlogs, Friday recap / Monday gap CC escalation, PC-vs-SPM reconciliation, and guided WhatsApp probing.

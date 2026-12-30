@@ -10,6 +10,7 @@ export type EmailCategory = "otp" | "digest";
 
 export interface TransactionalEmailInput {
   toEmail: string;
+  cc?: string[];
   subject: string;
   text: string;
   html: string;
@@ -270,6 +271,7 @@ export async function sendTransactionalEmail(
             body: JSON.stringify({
               from: `${fromName} <${fromEmail}>`,
               to: input.toEmail,
+              ...(input.cc && input.cc.length > 0 ? { cc: input.cc } : {}),
               subject: input.subject,
               text: input.text,
               html: input.html,
@@ -339,6 +341,9 @@ export async function sendTransactionalEmail(
             body: JSON.stringify({
               sender: { name: fromName, email: fromEmail },
               to: [{ email: input.toEmail }],
+              ...(input.cc && input.cc.length > 0
+                ? { cc: input.cc.map((email) => ({ email })) }
+                : {}),
               subject: input.subject,
               textContent: input.text,
               htmlContent: input.html,
@@ -390,43 +395,121 @@ export async function sendTransactionalEmail(
     }
 
     if (provider === "apps-script") {
-      if (!input.otpPayload) continue;
+      const genericEnabled =
+        (env.APPS_SCRIPT_GENERIC_EMAIL_ENABLED || "").trim().toLowerCase() === "true";
+      if (!input.otpPayload && !genericEnabled) continue;
       attemptedProviders.push("apps-script");
       const fallbackDepth = attemptedProviders.length - 1;
-      const poolRes = await dispatchOtpEmail(input.otpPayload, {
-        ...deps?.appsScriptDeps,
-        fetchFn: deps?.appsScriptDeps?.fetchFn ?? fetchFn,
-        timeoutMs: deps?.appsScriptDeps?.timeoutMs ?? timeoutMs,
-        nowMs,
-      });
 
-      const ok = poolRes.ok;
-      const statusCode = ok ? 200 : poolRes.lastHttpStatus ?? 0;
-      lastStatusCode = statusCode;
-      if (!ok) {
-        lastReasonCode = poolRes.reasonCode;
-        lastContentType = poolRes.lastContentType;
-      }
-      logFn({
-        event: "hhxr_email_dispatch",
-        timestamp: new Date(nowMs()).toISOString(),
-        provider: "apps-script",
-        category: input.category,
-        ok,
-        statusCode,
-        latencyMs: Math.max(0, nowMs() - startMs),
-        fallbackDepth,
-      });
-      if (ok) {
-        return {
-          ok: true,
+      if (input.otpPayload) {
+        const poolRes = await dispatchOtpEmail(input.otpPayload, {
+          ...deps?.appsScriptDeps,
+          fetchFn: deps?.appsScriptDeps?.fetchFn ?? fetchFn,
+          timeoutMs: deps?.appsScriptDeps?.timeoutMs ?? timeoutMs,
+          nowMs,
+        });
+
+        const ok = poolRes.ok;
+        const statusCode = ok ? 200 : poolRes.lastHttpStatus ?? 0;
+        lastStatusCode = statusCode;
+        if (!ok) {
+          lastReasonCode = poolRes.reasonCode;
+          lastContentType = poolRes.lastContentType;
+        }
+        logFn({
+          event: "hhxr_email_dispatch",
+          timestamp: new Date(nowMs()).toISOString(),
           provider: "apps-script",
-          senderSlotId: poolRes.senderSlotId,
-          remainingQuota: poolRes.remainingQuota,
-          statusCode: 200,
+          category: input.category,
+          ok,
+          statusCode,
+          latencyMs: Math.max(0, nowMs() - startMs),
           fallbackDepth,
-          attemptedProviders,
-        };
+        });
+        if (ok) {
+          return {
+            ok: true,
+            provider: "apps-script",
+            senderSlotId: poolRes.senderSlotId,
+            remainingQuota: poolRes.remainingQuota,
+            statusCode: 200,
+            fallbackDepth,
+            attemptedProviders,
+          };
+        }
+      } else {
+        // Generic digest mode gated behind APPS_SCRIPT_GENERIC_EMAIL_ENABLED=true
+        const genericUrl = (env.APPS_SCRIPT_GENERIC_EMAIL_URL || "").trim();
+        if (!genericUrl) {
+          logFn({
+            event: "hhxr_email_dispatch",
+            timestamp: new Date(nowMs()).toISOString(),
+            provider: "apps-script",
+            category: input.category,
+            ok: false,
+            statusCode: 0,
+            latencyMs: Math.max(0, nowMs() - startMs),
+            fallbackDepth,
+          });
+          lastReasonCode = "MAILER_NOT_CONFIGURED";
+          continue;
+        }
+        try {
+          const res = await fetchWithTimeout(
+            fetchFn,
+            genericUrl,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                kind: input.category,
+                toEmail: input.toEmail,
+                cc: input.cc ?? [],
+                subject: input.subject,
+                text: input.text,
+                html: input.html,
+              }),
+            },
+            timeoutMs
+          );
+          const ok = res.ok;
+          lastStatusCode = res.status;
+          logFn({
+            event: "hhxr_email_dispatch",
+            timestamp: new Date(nowMs()).toISOString(),
+            provider: "apps-script",
+            category: input.category,
+            ok,
+            statusCode: res.status,
+            latencyMs: Math.max(0, nowMs() - startMs),
+            fallbackDepth,
+          });
+          if (ok) {
+            return {
+              ok: true,
+              provider: "apps-script",
+              senderSlotId: "apps-script-generic",
+              remainingQuota: null,
+              statusCode: res.status,
+              fallbackDepth,
+              attemptedProviders,
+            };
+          }
+          lastReasonCode = classifyHttpFailure(res.status);
+        } catch {
+          lastStatusCode = 0;
+          lastReasonCode = "MAILER_UNREACHABLE";
+          logFn({
+            event: "hhxr_email_dispatch",
+            timestamp: new Date(nowMs()).toISOString(),
+            provider: "apps-script",
+            category: input.category,
+            ok: false,
+            statusCode: 0,
+            latencyMs: Math.max(0, nowMs() - startMs),
+            fallbackDepth,
+          });
+        }
       }
     }
   }

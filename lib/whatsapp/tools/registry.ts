@@ -60,6 +60,11 @@ export interface StateDetailSummary {
 import { lookupProgramKnowledge } from "../okfKnowledge.ts";
 import type { PendingReasonsSummary } from "../metricsHelpers.ts";
 import {
+  formatReconciliationSummaryText,
+  type FollowUpProbeItem,
+  type StateReconciliationSummary,
+} from "../reconciliationEngine.ts";
+import {
   buildWriteIdempotencyKey,
   getWriteLedgerStore,
   LEDGER_TTL_MS,
@@ -100,6 +105,14 @@ export interface WhatsAppDataProvider {
   getStateDetail(stateCode: string): Promise<StateDetailSummary | null>;
   getPendingBacklog(stateCode?: string): Promise<BacklogSummary>;
   getPendingReasons?(stateCode?: string): Promise<PendingReasonsSummary>;
+  getWeeklyReconciliation?(
+    stateCode?: string,
+    mode?: "friday-recap" | "monday-gaps"
+  ): Promise<StateReconciliationSummary[]>;
+  getFollowUpProbeQueue?(
+    stateCode: string,
+    limit?: number
+  ): Promise<FollowUpProbeItem[]>;
   getMissingVisionFiles(): Promise<VisionMissingSummary>;
   listDueCases(
     stateCode: string,
@@ -659,6 +672,73 @@ export const WHATSAPP_TOOL_REGISTRY: readonly RegisteredWhatsAppTool[] = [
             { id: `upd:tx:${snap.stateCode}:${snap.caseId}`, title: "Update Treatment" },
           ],
         },
+      };
+    },
+  },
+  {
+    name: "get_weekly_reconciliation",
+    description: "Read-only screening-date audit and PC Sheet vs SPM Tracker suspected-case reconciliation for current week (friday-recap) or completed week (monday-gaps).",
+    allowedRoles: ["PM", "SPM", "ME"],
+    parametersSchema: {
+      type: "object",
+      properties: {
+        stateCode: { type: "string" },
+        mode: { type: "string", enum: ["friday-recap", "monday-gaps"] },
+      },
+    },
+    async execute(ctx, args) {
+      let scopeCode: string | undefined;
+      if (ctx.user.role === "PM") {
+        const raw = String(args.stateCode || "").trim().toUpperCase();
+        scopeCode = raw && raw !== "ALL" ? raw : undefined;
+      } else {
+        const requested = String(args.stateCode || ctx.user.states[0] || "").trim().toUpperCase();
+        const allowed = assertStateScope(ctx.user, requested);
+        if (!allowed) {
+          return denyResult(
+            403,
+            "CROSS_STATE_FORBIDDEN",
+            `Access denied for state ${requested}. You are scoped to: ${ctx.user.states.join(", ")}.`
+          );
+        }
+        scopeCode = allowed;
+      }
+
+      if (!ctx.data.getWeeklyReconciliation) {
+        return denyResult(
+          404,
+          "RECONCILIATION_UNAVAILABLE",
+          "Weekly PC vs SPM reconciliation is unavailable right now."
+        );
+      }
+
+      const rawMode = String(args.mode || "friday-recap").trim().toLowerCase();
+      const mode: "friday-recap" | "monday-gaps" =
+        rawMode === "monday-gaps" ? "monday-gaps" : "friday-recap";
+      const rows = await ctx.data.getWeeklyReconciliation(scopeCode, mode);
+      if (!rows || rows.length === 0) {
+        return denyResult(404, "STATE_NOT_FOUND", "No reconciliation data found for requested scope.");
+      }
+
+      if (rows.length === 1) {
+        return {
+          ok: true,
+          status: 200,
+          message: { kind: "text", body: formatReconciliationSummaryText(rows[0]!) },
+        };
+      }
+
+      const lines = [
+        `8-State PC vs SPM Reconciliation (${rows[0]!.weekWindow.startIso} to ${rows[0]!.weekWindow.endIso})`,
+        ...rows.map(
+          (r) =>
+            `• ${r.stateCode}: ${r.pcStatus === "UPDATED_THIS_WEEK" ? `${r.screeningDatesThisWeek.length}d PC` : r.pcStatus === "MISSING_IN_PC_SHEET" ? `missing ${r.missingPcDates.length}d PC` : "0d wk"} | ${r.suspectedMissingInSpmCount} missing SPM | ${r.suspectedStaleInSpmCount} stale`
+        ),
+      ];
+      return {
+        ok: true,
+        status: 200,
+        message: { kind: "text", body: lines.join("\n") },
       };
     },
   },
