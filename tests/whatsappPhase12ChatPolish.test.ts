@@ -333,7 +333,7 @@ test("Pass 62.4: Unconfigured POCS sheet refuses all-zero file; configured sheet
     assert.equal(totCell.result, 120);
   }
 
-  // facility_distribution view adds 5th tab
+  // facility_distribution produces clean 4-tab layout with full Facility Distribution tab (zero duplicate tab)
   const distWb = await compileExcelReport({
     reportType: "hhxr_cascade",
     scopeStates: ["MP"],
@@ -344,9 +344,8 @@ test("Pass 62.4: Unconfigured POCS sheet refuses all-zero file; configured sheet
   assert.deepEqual(distWb.sheets, [
     "Executive Summary",
     "State Cascade",
-    "Facility Backlog",
-    "PC vs SPM Gaps",
     "Facility Distribution",
+    "PC vs SPM Gaps",
   ]);
 });
 

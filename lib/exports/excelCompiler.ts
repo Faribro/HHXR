@@ -11,9 +11,15 @@ export interface FacilityBacklogExportRow {
   stateCode: string;
   district: string;
   facility: string;
+  screened?: number;
+  suspected?: number;
+  referred?: number;
+  diagnosedTb?: number;
+  attInitiated?: number;
   pendingReferral: number;
   overdue3d: number;
   missingDate: number;
+  pendingAtt?: number;
   topRemarkCategory: string;
 }
 
@@ -107,7 +113,33 @@ function titleCaseClean(raw: string): string {
   return norm
     .split(" ")
     .map((w) => (w.length > 0 ? w[0]!.toUpperCase() + w.slice(1) : w))
-    .join(" ");
+    .join(" ")
+    .replace(/\bDdrc\s+Ddac(?:\s+Pvt\s+Dac)?\b/gi, "DDRC / DDAC")
+    .replace(/\bCci\b/g, "CCI")
+    .replace(/\bOcs\b/g, "OCS")
+    .replace(/\bDrc\b/g, "DRC")
+    .replace(/\bJh\b/g, "JH")
+    .replace(/\bTb\b/g, "TB")
+    .replace(/\bArt\b/g, "ART")
+    .replace(/\bIctc\b/g, "ICTC");
+}
+
+function humanizePcStatus(raw: string): string {
+  switch (String(raw || "").trim().toUpperCase()) {
+    case "NO_SCREENING_LOGGED_THIS_WEEK":
+      return "No camps logged this week";
+    case "UPDATED_THIS_WEEK":
+      return "Updated this week";
+    case "MISSING_IN_PC_SHEET":
+      return "Missing dates in PC sheet";
+    default:
+      return String(raw || "Unknown").replace(/_/g, " ");
+  }
+}
+
+function isMeaningfulRemark(raw: string | undefined | null): boolean {
+  const s = String(raw || "").trim().toLowerCase();
+  return Boolean(s && s !== "no remarks recorded" && s !== "none" && s !== "-" && s !== "n/a" && s !== "unspecified");
 }
 
 function formatIstStamp(nowMs: number): string {
@@ -142,7 +174,7 @@ function styleBanner(ws: ExcelJS.Worksheet, cols: number, title: string, subtitl
 }
 
 function styleHeaderRow(row: ExcelJS.Row, colCount: number) {
-  row.height = 22;
+  row.height = 32;
   for (let c = 1; c <= colCount; c++) {
     const cell = row.getCell(c);
     cell.font = { bold: true, size: 10, color: { argb: "FFFFFFFF" }, name: "Calibri" };
@@ -158,48 +190,104 @@ function styleHeaderRow(row: ExcelJS.Row, colCount: number) {
 }
 
 function styleDataRow(row: ExcelJS.Row, colCount: number, isEven: boolean) {
+  row.height = 20;
   for (let c = 1; c <= colCount; c++) {
     const cell = row.getCell(c);
     cell.font = { size: 10, color: { argb: "FF0F172A" }, name: "Calibri" };
+    cell.alignment = { vertical: "middle" };
     if (isEven) {
       cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: ZEBRA_FILL_ARGB } };
     }
     cell.border = {
-      bottom: { style: "thin", color: { argb: "FFCBD5E1" } },
-      left: { style: "hair", color: { argb: "FFE2E8F0" } },
-      right: { style: "hair", color: { argb: "FFE2E8F0" } },
+      top: { style: "thin", color: { argb: "FFD9E2EC" } },
+      bottom: { style: "thin", color: { argb: "FFD9E2EC" } },
+      left: { style: "thin", color: { argb: "FFD9E2EC" } },
+      right: { style: "thin", color: { argb: "FFD9E2EC" } },
     };
   }
 }
 
 function styleTotalRow(row: ExcelJS.Row, colCount: number) {
-  row.height = 20;
+  row.height = 24;
   for (let c = 1; c <= colCount; c++) {
     const cell = row.getCell(c);
     cell.font = { bold: true, size: 10, color: { argb: "FF0F172A" }, name: "Calibri" };
+    cell.alignment = { vertical: "middle" };
     cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: TOTAL_FILL_ARGB } };
     cell.border = {
       top: { style: "thin", color: { argb: "FF1B365D" } },
       bottom: { style: "double", color: { argb: "FF1B365D" } },
+      left: { style: "thin", color: { argb: "FFD9E2EC" } },
+      right: { style: "thin", color: { argb: "FFD9E2EC" } },
     };
   }
 }
 
-function autoFitColumns(ws: ExcelJS.Worksheet, minWidth = 10, maxWidth = 34) {
-  ws.columns.forEach((col) => {
-    let longest = minWidth;
-    col.eachCell?.({ includeEmpty: false }, (cell) => {
-      const v = cell.value;
+function configureLandscapePrint(ws: ExcelJS.Worksheet) {
+  ws.pageSetup = {
+    orientation: "landscape",
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 0,
+    paperSize: 9, // A4
+  };
+}
+
+/**
+ * Deterministic column auto-fit skipping merged banner rows (1..2) and explicitly
+ * assigning widths to EVERY column `1..colCount` so Excel never falls back to 8.43.
+ */
+function autoFitSheetColumns(
+  ws: ExcelJS.Worksheet,
+  colCount: number,
+  minWidth = 10,
+  maxWidth = 38,
+  overrides: Record<number, number> = {}
+) {
+  for (let c = 1; c <= colCount; c++) {
+    if (overrides[c] !== undefined) {
+      ws.getColumn(c).width = overrides[c];
+      continue;
+    }
+    const headerVal = ws.getRow(3).getCell(c).value;
+    const headerText = String(headerVal ?? "");
+    let longest = Math.max(minWidth, Math.min(maxWidth, headerText.length + 3));
+    const lowerHdr = headerText.toLowerCase();
+
+    if (/^(state|state code)$/.test(lowerHdr)) {
+      ws.getColumn(c).width = 10;
+      continue;
+    }
+
+    for (let r = 4; r <= ws.rowCount; r++) {
+      const v = ws.getRow(r).getCell(c).value;
+      if (v === null || v === undefined) continue;
       const text =
-        v && typeof v === "object" && "result" in v
+        typeof v === "object" && "result" in v
           ? String(v.result ?? "")
-          : v && typeof v === "object" && "formula" in v
+          : typeof v === "object" && "formula" in v
           ? "999,999"
-          : String(v ?? "");
-      if (text.length + 3 > longest) longest = text.length + 3;
-    });
-    col.width = Math.min(maxWidth, Math.max(minWidth, longest));
-  });
+          : String(v);
+      const len = text.length + 3;
+      if (len > longest) longest = len;
+    }
+
+    let width = Math.min(maxWidth, Math.max(minWidth, longest));
+    if (/\bdistrict\b|\bstate name\b/.test(lowerHdr)) {
+      width = Math.max(20, Math.min(26, width));
+    } else if (/\bfacility\b/.test(lowerHdr)) {
+      width = Math.max(30, Math.min(36, width));
+    } else if (/\bnotes\b|\bstatus\b|\bremark\b/.test(lowerHdr)) {
+      width = Math.max(28, Math.min(38, width));
+    } else if (/%|rate|screened|suspected|referred|diagnosed|initiated|pending|overdue|missing|stale|reconciled|tb|hiv|att/.test(lowerHdr)) {
+      width = Math.max(14, Math.min(16, width));
+    }
+    ws.getColumn(c).width = Math.round(width * 10) / 10;
+  }
+}
+
+function autoFitColumns(ws: ExcelJS.Worksheet, minWidth = 10, maxWidth = 34) {
+  autoFitSheetColumns(ws, Math.max(1, ws.columnCount || ws.getRow(3).cellCount), minWidth, maxWidth);
 }
 
 function colLetter(colIdx1Based: number): string {
@@ -257,14 +345,14 @@ function buildHhxrCascadeWorkbook(input: HhxrCascadeExportInput, nowMs: number):
       : "All Program Dates";
   const bannerMeta = `Scope: ${scopeLabel} | Range: ${dateLabel} | Generated: ${stamp} | Template v1.0 | Zero-PII Aggregate`;
 
-  // 0. Create Executive Summary FIRST so it sits at tab index 0 cleanly
+  // 0. Create Executive Summary FIRST (4 wide columns so A1:D2 banner never clips)
   const wsExec = wb.addWorksheet("Executive Summary", {
     views: [{ state: "frozen", ySplit: 3 }],
   });
-  styleBanner(wsExec, 3, input.title || "SAMADHAAN HHXR — Executive Summary", bannerMeta);
+  styleBanner(wsExec, 4, input.title || "SAMADHAAN HHXR — Executive Summary", bannerMeta);
   const eHdr = wsExec.getRow(3);
-  eHdr.values = ["Indicator", "Value", "Notes"];
-  styleHeaderRow(eHdr, 3);
+  eHdr.values = ["Indicator", "National Value", "% / Share", "Operational Note"];
+  styleHeaderRow(eHdr, 4);
 
   // 1. State Cascade Sheet (referenced by Executive Summary live SUM formulas)
   const wsState = wb.addWorksheet("State Cascade", {
@@ -357,66 +445,123 @@ function buildHhxrCascadeWorkbook(input: HhxrCascadeExportInput, nowMs: number):
   styleTotalRow(stTot, stateHeaders.length);
   for (const c of [3, 4, 6, 7, 8, 9, 10, 11, 13]) stTot.getCell(c).numFmt = "#,##0";
   for (const c of [5, 12]) stTot.getCell(c).numFmt = "0.0%";
-  autoFitColumns(wsState);
+  wsState.autoFilter = `A3:${colLetter(stateHeaders.length)}${stLastDataRow}`;
+  autoFitSheetColumns(wsState, stateHeaders.length, 10, 26, { 1: 11, 2: 22 });
+  configureLandscapePrint(wsState);
 
-  // 2. Facility Backlog Sheet
-  const wsFac = wb.addWorksheet("Facility Backlog", {
+  // 2. Complete Facility Distribution Sheet (replaces narrow Facility Backlog; reconciles 100%)
+  const wsFac = wb.addWorksheet("Facility Distribution", {
     views: [{ state: "frozen", ySplit: 3 }],
   });
+  const allFacsRaw = input.states.flatMap((s) => s.facilities);
+  const includeRemarks = allFacsRaw.some((f) => isMeaningfulRemark(f.topRemarkCategory));
   const facHeaders = [
     "State",
     "District",
     "Facility",
+    "Screened",
+    "Suspected",
+    "Suspect %",
+    "Referred",
+    "TB Diagnosed",
+    "ATT Initiated",
     "Pending Referral",
     "Overdue >=3d",
-    "Missing Date",
-    "Top Remark Category",
+    "Pending ATT",
+    "Total Pending",
+    ...(includeRemarks ? ["Top Remark Category"] : []),
   ];
-  styleBanner(wsFac, facHeaders.length, "SAMADHAAN HHXR — Facility Backlog (Aggregated)", bannerMeta);
+  styleBanner(wsFac, facHeaders.length, "SAMADHAAN HHXR — Facility Distribution (Aggregated)", bannerMeta);
   const fHdr = wsFac.getRow(3);
   fHdr.values = facHeaders;
   styleHeaderRow(fHdr, facHeaders.length);
 
-  const allFacs = input.states
-    .flatMap((s) => s.facilities)
-    .sort((a, b) => b.pendingReferral - a.pendingReferral);
+  const allFacs = [...allFacsRaw].sort((a, b) => {
+    const aTot = a.pendingReferral + (a.pendingAtt ?? 0);
+    const bTot = b.pendingReferral + (b.pendingAtt ?? 0);
+    if (bTot !== aTot) return bTot - aTot;
+    return (b.screened ?? 0) - (a.screened ?? 0);
+  });
 
-  let facPendSum = 0;
+  let fScrSum = 0;
+  let fSusSum = 0;
+  let fRefSum = 0;
+  let fTbSum = 0;
+  let fAttSum = 0;
+  let facPendRefSum = 0;
   let facOverSum = 0;
-  let facMissSum = 0;
+  let facPendAttSum = 0;
+  let facTotalPendSum = 0;
+
   allFacs.forEach((f, i) => {
-    facPendSum += f.pendingReferral;
+    const rIdx = 4 + i;
+    const scr = f.screened ?? 0;
+    const sus = f.suspected ?? 0;
+    const ref = f.referred ?? 0;
+    const tb = f.diagnosedTb ?? 0;
+    const att = f.attInitiated ?? 0;
+    const pendRef = f.pendingReferral;
+    const pendAtt = f.pendingAtt ?? 0;
+    const totPend = pendRef + pendAtt;
+    fScrSum += scr;
+    fSusSum += sus;
+    fRefSum += ref;
+    fTbSum += tb;
+    fAttSum += att;
+    facPendRefSum += pendRef;
     facOverSum += f.overdue3d;
-    facMissSum += f.missingDate;
-    const row = wsFac.getRow(4 + i);
+    facPendAttSum += pendAtt;
+    facTotalPendSum += totPend;
+
+    const row = wsFac.getRow(rIdx);
     row.values = [
       f.stateCode,
       titleCaseClean(f.district),
       titleCaseClean(f.facility),
-      f.pendingReferral,
+      scr,
+      sus,
+      { formula: `IF(D${rIdx}>0,E${rIdx}/D${rIdx},0)`, result: scr > 0 ? sus / scr : 0 },
+      ref,
+      tb,
+      att,
+      pendRef,
       f.overdue3d,
-      f.missingDate,
-      f.topRemarkCategory || "No remarks recorded",
+      pendAtt,
+      { formula: `J${rIdx}+L${rIdx}`, result: totPend },
+      ...(includeRemarks ? [isMeaningfulRemark(f.topRemarkCategory) ? f.topRemarkCategory : "—"] : []),
     ];
     styleDataRow(row, facHeaders.length, i % 2 === 1);
-    for (const c of [4, 5, 6]) row.getCell(c).numFmt = "#,##0";
+    for (const c of [4, 5, 7, 8, 9, 10, 11, 12, 13]) row.getCell(c).numFmt = "#,##0";
+    row.getCell(6).numFmt = "0.0%";
   });
+
   const facLast = Math.max(4, 3 + allFacs.length);
-  const facTotRow = wsFac.getRow(4 + allFacs.length);
+  const facTotRowIdx = 4 + allFacs.length;
+  const facTotRow = wsFac.getRow(facTotRowIdx);
   facTotRow.values = [
     "TOTAL",
     "",
     `${allFacs.length} facilities`,
-    allFacs.length > 0 ? { formula: `SUM(D4:D${facLast})`, result: facPendSum } : 0,
-    allFacs.length > 0 ? { formula: `SUM(E4:E${facLast})`, result: facOverSum } : 0,
-    allFacs.length > 0 ? { formula: `SUM(F4:F${facLast})`, result: facMissSum } : 0,
-    "",
+    allFacs.length > 0 ? { formula: `SUM(D4:D${facLast})`, result: fScrSum } : 0,
+    allFacs.length > 0 ? { formula: `SUM(E4:E${facLast})`, result: fSusSum } : 0,
+    allFacs.length > 0 ? { formula: `IF(D${facTotRowIdx}>0,E${facTotRowIdx}/D${facTotRowIdx},0)`, result: fScrSum > 0 ? fSusSum / fScrSum : 0 } : 0,
+    allFacs.length > 0 ? { formula: `SUM(G4:G${facLast})`, result: fRefSum } : 0,
+    allFacs.length > 0 ? { formula: `SUM(H4:H${facLast})`, result: fTbSum } : 0,
+    allFacs.length > 0 ? { formula: `SUM(I4:I${facLast})`, result: fAttSum } : 0,
+    allFacs.length > 0 ? { formula: `SUM(J4:J${facLast})`, result: facPendRefSum } : 0,
+    allFacs.length > 0 ? { formula: `SUM(K4:K${facLast})`, result: facOverSum } : 0,
+    allFacs.length > 0 ? { formula: `SUM(L4:L${facLast})`, result: facPendAttSum } : 0,
+    allFacs.length > 0 ? { formula: `SUM(M4:M${facLast})`, result: facTotalPendSum } : 0,
+    ...(includeRemarks ? [""] : []),
   ];
   styleTotalRow(facTotRow, facHeaders.length);
-  for (const c of [4, 5, 6]) facTotRow.getCell(c).numFmt = "#,##0";
-  autoFitColumns(wsFac);
+  for (const c of [4, 5, 7, 8, 9, 10, 11, 12, 13]) facTotRow.getCell(c).numFmt = "#,##0";
+  facTotRow.getCell(6).numFmt = "0.0%";
+  wsFac.autoFilter = `A3:${colLetter(facHeaders.length)}${facLast}`;
+  autoFitSheetColumns(wsFac, facHeaders.length, 10, 36, { 1: 10, 2: 22, 3: 32 });
+  configureLandscapePrint(wsFac);
 
-  // 3. PC vs SPM Gaps Sheet
+  // 3. PC vs SPM Gaps Sheet (human-readable PC Status labels)
   const wsGap = wb.addWorksheet("PC vs SPM Gaps", {
     views: [{ state: "frozen", ySplit: 3 }],
   });
@@ -445,7 +590,7 @@ function buildHhxrCascadeWorkbook(input: HhxrCascadeExportInput, nowMs: number):
     const row = wsGap.getRow(4 + i);
     row.values = [
       s.stateCode,
-      r.pcStatus,
+      humanizePcStatus(r.pcStatus),
       r.screeningDatesThisWeek.join(", ") || "None",
       r.suspectedMissingInSpmCount,
       r.suspectedStaleInSpmCount,
@@ -468,96 +613,42 @@ function buildHhxrCascadeWorkbook(input: HhxrCascadeExportInput, nowMs: number):
   ];
   styleTotalRow(gapTot, gapHeaders.length);
   for (const c of [4, 5, 6]) gapTot.getCell(c).numFmt = "#,##0";
-  autoFitColumns(wsGap);
+  wsGap.autoFilter = `A3:${colLetter(gapHeaders.length)}${gapLast}`;
+  autoFitSheetColumns(wsGap, gapHeaders.length, 10, 38, { 1: 10, 2: 28, 3: 30 });
+  configureLandscapePrint(wsGap);
 
-  // 3b. Optional full State x District x Facility Distribution tab
-  if (input.view === "facility_distribution" || input.includeFacilityDistribution === true) {
-    const wsDist = wb.addWorksheet("Facility Distribution", {
-      views: [{ state: "frozen", ySplit: 3 }],
-    });
-    const distHeaders = [
-      "State",
-      "District",
-      "Facility",
-      "Pending Follow-Up",
-      "Overdue >=3d",
-      "Missing Date",
-      "Top Remark Category",
-    ];
-    styleBanner(wsDist, distHeaders.length, "SAMADHAAN HHXR — Facility Distribution (State × District × Facility)", bannerMeta);
-    const dHdr = wsDist.getRow(3);
-    dHdr.values = distHeaders;
-    styleHeaderRow(dHdr, distHeaders.length);
-
-    const distRows = input.states
-      .flatMap((s) => s.facilities)
-      .sort((a, b) =>
-        a.stateCode.localeCompare(b.stateCode) ||
-        titleCaseClean(a.district).localeCompare(titleCaseClean(b.district)) ||
-        titleCaseClean(a.facility).localeCompare(titleCaseClean(b.facility))
-      );
-
-    let dPend = 0;
-    let dOver = 0;
-    let dMiss = 0;
-    distRows.forEach((f, i) => {
-      dPend += f.pendingReferral;
-      dOver += f.overdue3d;
-      dMiss += f.missingDate;
-      const row = wsDist.getRow(4 + i);
-      row.values = [
-        f.stateCode,
-        titleCaseClean(f.district),
-        titleCaseClean(f.facility),
-        f.pendingReferral,
-        f.overdue3d,
-        f.missingDate,
-        f.topRemarkCategory || "No remarks recorded",
-      ];
-      styleDataRow(row, distHeaders.length, i % 2 === 1);
-      for (const c of [4, 5, 6]) row.getCell(c).numFmt = "#,##0";
-    });
-    const dLast = Math.max(4, 3 + distRows.length);
-    const dTot = wsDist.getRow(4 + distRows.length);
-    dTot.values = [
-      "TOTAL",
-      "",
-      `${distRows.length} facilities`,
-      distRows.length > 0 ? { formula: `SUM(D4:D${dLast})`, result: dPend } : 0,
-      distRows.length > 0 ? { formula: `SUM(E4:E${dLast})`, result: dOver } : 0,
-      distRows.length > 0 ? { formula: `SUM(F4:F${dLast})`, result: dMiss } : 0,
-      "",
-    ];
-    styleTotalRow(dTot, distHeaders.length);
-    for (const c of [4, 5, 6]) dTot.getCell(c).numFmt = "#,##0";
-    autoFitColumns(wsDist);
-  }
-
-  // 4. Populate Executive Summary (already at tab position 0 with live cross-sheet links)
-  const execRows: Array<[string, ExcelJS.CellValue, string, string]> = [
-    ["Screened", { formula: `'State Cascade'!C${stTotalRowIdx}`, result: totalScreened }, "#,##0", "Total records across scoped states"],
-    ["Suspected", { formula: `'State Cascade'!D${stTotalRowIdx}`, result: totalSuspected }, "#,##0", "Presumptive / suspected TB pool"],
-    ["Suspect Rate %", { formula: `'State Cascade'!E${stTotalRowIdx}`, result: totalScreened > 0 ? totalSuspected / totalScreened : 0 }, "0.0%", "Suspected / Screened"],
-    ["Referred (Incl. Implied)", { formula: `'State Cascade'!F${stTotalRowIdx}`, result: totalReferred }, "#,##0", "Includes diagnosed/treated cases with blank Col S"],
-    ["Missing Col-S Ref Dates", { formula: `'State Cascade'!G${stTotalRowIdx}`, result: totalMissingColS }, "#,##0", "Diagnosed/treated rows missing referral date"],
-    ["Diagnosed TB+", { formula: `'State Cascade'!H${stTotalRowIdx}`, result: totalTbDx }, "#,##0", "Confirmed TB diagnoses"],
-    ["HIV+", { formula: `'State Cascade'!I${stTotalRowIdx}`, result: totalHiv }, "#,##0", "HIV reactive / positive"],
-    ["TB-HIV Co-infected", { formula: `'State Cascade'!J${stTotalRowIdx}`, result: totalCoinf }, "#,##0", "Dual TB+ and HIV+"],
-    ["ATT Initiated", { formula: `'State Cascade'!K${stTotalRowIdx}`, result: totalAtt }, "#,##0", "TB treatment initiated"],
-    ["ATT Rate %", { formula: `'State Cascade'!L${stTotalRowIdx}`, result: totalTbDx > 0 ? totalAtt / totalTbDx : 0 }, "0.0%", "ATT Initiated / Diagnosed TB+"],
-    ["Total Pending Referral", { formula: `'Facility Backlog'!D${4 + allFacs.length}`, result: facPendSum }, "#,##0", "Mutually exclusive backlog total"],
-    ["Overdue >=3d", { formula: `'Facility Backlog'!E${4 + allFacs.length}`, result: facOverSum }, "#,##0", "Confirmed overdue by screening date"],
-    ["Missing Dates", { formula: `'Facility Backlog'!F${4 + allFacs.length}`, result: facMissSum }, "#,##0", "Pending rows lacking parseable date"],
+  // 4. Populate Executive Summary (4 columns, zero mismatch across State Cascade & Facility Distribution)
+  const useFacTotals = allFacs.length > 0;
+  const execRows: Array<[string, ExcelJS.CellValue, string, ExcelJS.CellValue, string]> = [
+    ["Screened", { formula: `'State Cascade'!C${stTotalRowIdx}`, result: totalScreened }, "#,##0", 1, "Total records across scoped states"],
+    ["Suspected", { formula: `'State Cascade'!D${stTotalRowIdx}`, result: totalSuspected }, "#,##0", { formula: `'State Cascade'!E${stTotalRowIdx}`, result: totalScreened > 0 ? totalSuspected / totalScreened : 0 }, "Presumptive / suspected TB pool (% of Screened)"],
+    ["Referred (Incl. Implied)", { formula: `'State Cascade'!F${stTotalRowIdx}`, result: totalReferred }, "#,##0", { formula: `IF(B5>0,B6/B5,0)`, result: totalSuspected > 0 ? totalReferred / totalSuspected : 0 }, "Includes diagnosed/treated rows with blank Col S"],
+    ["Missing Col-S Ref Dates", { formula: `'State Cascade'!G${stTotalRowIdx}`, result: totalMissingColS }, "#,##0", "—", "Diagnosed/treated rows missing referral date"],
+    ["Diagnosed TB+", { formula: `'State Cascade'!H${stTotalRowIdx}`, result: totalTbDx }, "#,##0", { formula: `IF(B5>0,B8/B5,0)`, result: totalSuspected > 0 ? totalTbDx / totalSuspected : 0 }, "Confirmed TB diagnoses (% of Suspected)"],
+    ["HIV+", { formula: `'State Cascade'!I${stTotalRowIdx}`, result: totalHiv }, "#,##0", "—", "HIV reactive / positive"],
+    ["TB-HIV Co-infected", { formula: `'State Cascade'!J${stTotalRowIdx}`, result: totalCoinf }, "#,##0", "—", "Dual TB+ and HIV+"],
+    ["ATT Initiated", { formula: `'State Cascade'!K${stTotalRowIdx}`, result: totalAtt }, "#,##0", { formula: `'State Cascade'!L${stTotalRowIdx}`, result: totalTbDx > 0 ? totalAtt / totalTbDx : 0 }, "TB treatment initiated (% of TB Diagnosed)"],
+    ["Pending Referral", useFacTotals ? { formula: `'Facility Distribution'!J${facTotRowIdx}`, result: facPendRefSum } : { formula: `'State Cascade'!M${stTotalRowIdx}`, result: totalPending }, "#,##0", { formula: `IF(B5>0,B12/B5,0)`, result: totalSuspected > 0 ? (useFacTotals ? facPendRefSum : totalPending) / totalSuspected : 0 }, "Suspected cases awaiting referral"],
+    ["Pending ATT / Post-Referral", useFacTotals ? { formula: `'Facility Distribution'!L${facTotRowIdx}`, result: facPendAttSum } : 0, "#,##0", { formula: `IF(B14>0,B13/B14,0)`, result: (useFacTotals ? facTotalPendSum : totalPending) > 0 && useFacTotals ? facPendAttSum / facTotalPendSum : 0 }, "Awaiting test result, ATT, or ART initiation"],
+    ["Total Pending Follow-Up", { formula: `'State Cascade'!M${stTotalRowIdx}`, result: totalPending }, "#,##0", { formula: `IF(B5>0,B14/B5,0)`, result: totalSuspected > 0 ? totalPending / totalSuspected : 0 }, "Reconciles Pending Referral + Pending ATT (0 mismatch)"],
+    ["Overdue >=3d (Referral)", useFacTotals ? { formula: `'Facility Distribution'!K${facTotRowIdx}`, result: facOverSum } : 0, "#,##0", "—", "Confirmed overdue referral >= 3 days by date"],
   ];
 
-  execRows.forEach(([label, val, numFmt, note], i) => {
+  execRows.forEach(([label, val, numFmt, pctVal, note], i) => {
     const r = wsExec.getRow(4 + i);
-    r.values = [label, val, note];
-    styleDataRow(r, 3, i % 2 === 1);
+    r.values = [label, val, pctVal, note];
+    styleDataRow(r, 4, i % 2 === 1);
     r.getCell(1).font = { bold: true, size: 10, color: { argb: "FF0F172A" } };
     r.getCell(2).numFmt = numFmt;
+    if (typeof pctVal !== "string") {
+      r.getCell(3).numFmt = "0.0%";
+      r.getCell(3).alignment = { horizontal: "right", vertical: "middle" };
+    } else {
+      r.getCell(3).alignment = { horizontal: "center", vertical: "middle" };
+    }
   });
-  autoFitColumns(wsExec);
+  autoFitSheetColumns(wsExec, 4, 14, 48, { 1: 30, 2: 16, 3: 14, 4: 48 });
+  configureLandscapePrint(wsExec);
 
   return wb;
 }
@@ -630,7 +721,9 @@ function buildPocsCompilationWorkbook(input: PocsCompilationExportInput, nowMs: 
     ];
     styleTotalRow(totRow, headers.length);
     for (let c = 3; c <= headers.length; c++) totRow.getCell(c).numFmt = "#,##0";
-    autoFitColumns(ws);
+    ws.autoFilter = `A3:${colLetter(headers.length)}${lastData}`;
+    autoFitSheetColumns(ws, headers.length, 10, 24, { 1: 10, 2: 22 });
+    configureLandscapePrint(ws);
   }
 
   // Populate Combined tab with live cross-tab SUM formulas across the 4 setting sheets
@@ -667,7 +760,9 @@ function buildPocsCompilationWorkbook(input: PocsCompilationExportInput, nowMs: 
   ];
   styleTotalRow(combTot, headers.length);
   for (let c = 3; c <= headers.length; c++) combTot.getCell(c).numFmt = "#,##0";
-  autoFitColumns(wsCombined);
+  wsCombined.autoFilter = `A3:${colLetter(headers.length)}7`;
+  autoFitSheetColumns(wsCombined, headers.length, 10, 24, { 1: 10, 2: 22 });
+  configureLandscapePrint(wsCombined);
 
   return wb;
 }

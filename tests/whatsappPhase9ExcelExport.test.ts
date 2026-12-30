@@ -122,7 +122,7 @@ test("Pass 59.1: hhxr_cascade compiles 4 styled tabs with live SUM formulas & no
   assert.deepEqual(res.sheets, [
     "Executive Summary",
     "State Cascade",
-    "Facility Backlog",
+    "Facility Distribution",
     "PC vs SPM Gaps",
   ]);
 
@@ -130,7 +130,7 @@ test("Pass 59.1: hhxr_cascade compiles 4 styled tabs with live SUM formulas & no
   await wb.xlsx.load(new Uint8Array(res.buffer).buffer);
 
   // Verify normalized district ("Gir-Somnath" -> "Gir Somnath")
-  const wsFac = wb.getWorksheet("Facility Backlog")!;
+  const wsFac = wb.getWorksheet("Facility Distribution")!;
   assert.equal(wsFac.getCell("B4").value, "Gir Somnath");
 
   // Verify genuine live SUM formulas on State Cascade total row (row 6)

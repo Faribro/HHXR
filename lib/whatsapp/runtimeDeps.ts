@@ -254,11 +254,22 @@ export function createProductionWhatsAppDataProvider(): WhatsAppDataProvider {
 
       const facMap = new Map<
         string,
-        { district: string; facility: string; pendingReferral: number; overdue3d: number; missingDate: number; remarks: Map<string, number> }
+        {
+          district: string;
+          facility: string;
+          screened: number;
+          suspected: number;
+          referred: number;
+          diagnosedTb: number;
+          attInitiated: number;
+          pendingReferral: number;
+          overdue3d: number;
+          missingDate: number;
+          pendingAtt: number;
+          remarks: Map<string, number>;
+        }
       >();
       for (const r of filtered) {
-        const c = classifyRecordOverdue(r, nowMs);
-        if (c.category !== "referral") continue;
         const fac = formatRealFacilityName(r.prisonFacility, r.district);
         const key = `${r.district}|${fac}`;
         let entry = facMap.get(key);
@@ -266,23 +277,59 @@ export function createProductionWhatsAppDataProvider(): WhatsAppDataProvider {
           entry = {
             district: r.district || "Unspecified",
             facility: fac,
+            screened: 0,
+            suspected: 0,
+            referred: 0,
+            diagnosedTb: 0,
+            attInitiated: 0,
             pendingReferral: 0,
             overdue3d: 0,
             missingDate: 0,
+            pendingAtt: 0,
             remarks: new Map(),
           };
           facMap.set(key, entry);
         }
-        entry.pendingReferral += 1;
-        if (c.days === null) entry.missingDate += 1;
-        else if (c.days >= 3) entry.overdue3d += 1;
-        const bucket = normalizePendingReasonBucket(r.remarks, r.clinicalNotes);
-        entry.remarks.set(bucket, (entry.remarks.get(bucket) || 0) + 1);
+        entry.screened += 1;
+        if (r.isPresumptive || r.isReferred) entry.suspected += 1;
+        const isImpliedRef =
+          r.isTbDiagnosed ||
+          Boolean(r.diagnosisDate?.trim()) ||
+          r.isTbTreatmentInitiated ||
+          Boolean(r.tbTreatmentDate?.trim()) ||
+          Boolean(r.nikshayId?.trim());
+        if (r.isReferred && (r.referralDate?.trim() || r.referralFacility?.trim() || isImpliedRef)) {
+          entry.referred += 1;
+        }
+        if (r.isTbDiagnosed) entry.diagnosedTb += 1;
+        if (r.isTbTreatmentInitiated) entry.attInitiated += 1;
+
+        const c = classifyRecordOverdue(r, nowMs);
+        if (c.category === "referral") {
+          entry.pendingReferral += 1;
+          if (c.days === null) entry.missingDate += 1;
+          else if (c.days >= 3) entry.overdue3d += 1;
+          const bucket = normalizePendingReasonBucket(r.remarks, r.clinicalNotes);
+          if (bucket && bucket !== "No remarks recorded") {
+            entry.remarks.set(bucket, (entry.remarks.get(bucket) || 0) + 1);
+          }
+        } else if (c.category === "test_result" || c.category === "att_init") {
+          entry.pendingAtt += 1;
+          const bucket = normalizePendingReasonBucket(r.remarks, r.clinicalNotes);
+          if (bucket && bucket !== "No remarks recorded") {
+            entry.remarks.set(bucket, (entry.remarks.get(bucket) || 0) + 1);
+          }
+        }
       }
 
       const facilities = Array.from(facMap.values())
-        .sort((a, b) => b.pendingReferral - a.pendingReferral)
-        .slice(0, 100)
+        .sort((a, b) => {
+          const aTot = a.pendingReferral + a.pendingAtt;
+          const bTot = b.pendingReferral + b.pendingAtt;
+          if (bTot !== aTot) return bTot - aTot;
+          return b.screened - a.screened;
+        })
+        .slice(0, 5000)
         .map((e) => {
           const topRemark =
             Array.from(e.remarks.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ||
@@ -291,9 +338,15 @@ export function createProductionWhatsAppDataProvider(): WhatsAppDataProvider {
             stateCode: upper,
             district: e.district,
             facility: e.facility,
+            screened: e.screened,
+            suspected: e.suspected,
+            referred: e.referred,
+            diagnosedTb: e.diagnosedTb,
+            attInitiated: e.attInitiated,
             pendingReferral: e.pendingReferral,
             overdue3d: e.overdue3d,
             missingDate: e.missingDate,
+            pendingAtt: e.pendingAtt,
             topRemarkCategory: topRemark,
           };
         });
