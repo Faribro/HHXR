@@ -23,6 +23,11 @@ import {
   formatUtilityRoleLabel,
   useScrollHeader,
 } from "@/lib/useScrollHeader";
+import {
+  canShowMedicalFilesButton,
+  createSessionProbeTracker,
+  resolveEffectiveHeaderRole,
+} from "@/lib/auth/headerSessionGuard";
 import { AnimatedVisionEye } from "./AnimatedVisionEye";
 
 interface TopHeaderProps {
@@ -36,6 +41,7 @@ interface TopHeaderProps {
   isSyncing?: boolean;
   onSync?: () => void;
   roleBadge?: string;
+  userRole?: string | null;
   notifications?: readonly ScopedNotificationItem[];
 }
 
@@ -50,17 +56,74 @@ export function TopHeader({
   isSyncing = false,
   onSync,
   roleBadge,
+  userRole,
   notifications = [],
 }: TopHeaderProps) {
   const pathname = usePathname();
-  const { data: session } = useSession();
+  const { data: session, status: sessionStatus } = useSession();
   const [open, setOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
+  const [probedRole, setProbedRole] = useState<string | null>(null);
   const utilityRef = useRef<HTMLDivElement>(null);
+  const probeTrackerRef = useRef(createSessionProbeTracker(null));
 
   const { isCompact, progress } = useScrollHeader(open || bellOpen);
 
-  const isPmUser = session?.user?.role === "PM";
+  const sessionEmail = session?.user?.email || "";
+  const sessionRole = session?.user?.role || null;
+
+  // Guard against stale pre-login SessionProvider cache (e.g. immediately after OTP login)
+  useEffect(() => {
+    if (sessionRole) {
+      probeTrackerRef.current.reset();
+      setProbedRole(sessionRole);
+      return;
+    }
+
+    const controller = new AbortController();
+    const ticket = probeTrackerRef.current.begin();
+
+    fetch("/api/auth/session", {
+      method: "GET",
+      cache: "no-store",
+      credentials: "include",
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (controller.signal.aborted || !ticket.isCurrent()) return;
+        let role: string | null = null;
+        let email: string | null = null;
+        if (res.ok) {
+          const body = (await res.json().catch(() => null)) as
+            | { user?: { role?: string; email?: string } }
+            | null;
+          role = typeof body?.user?.role === "string" ? body.user.role : null;
+          email = typeof body?.user?.email === "string" ? body.user.email : null;
+        }
+        const committed = probeTrackerRef.current.commit(ticket.seq, {
+          status: res.status,
+          role,
+          email,
+        });
+        if (committed.applied) {
+          setProbedRole(committed.role);
+        }
+      })
+      .catch(() => {
+        // Ignore aborted or transient offline errors; never clear a verified server role
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [sessionEmail, sessionRole, sessionStatus]);
+
+  const effectiveRole = resolveEffectiveHeaderRole({
+    sessionRole,
+    probedRole,
+    serverRole: userRole,
+  });
+  const isPmUser = canShowMedicalFilesButton(effectiveRole);
   const isVisionActive = pathname.startsWith("/vision");
   const isMapActive = pathname.startsWith("/dashboard/map");
   const mapScopeTooltip = isPmUser
@@ -74,7 +137,7 @@ export function TopHeader({
       ? `PROGRAM MANAGER (${(stateName || stateCode || "STATE").toUpperCase()})`
       : `SPM & M&E (${(stateName || stateCode || "STATE").toUpperCase()})`);
 
-  const utilityRoleLabel = formatUtilityRoleLabel(mode, session?.user?.role, stateCode);
+  const utilityRoleLabel = formatUtilityRoleLabel(mode, effectiveRole || undefined, stateCode);
   const routeContext = formatHeaderRouteContext(pathname, { stateName, stateCode });
 
   const displayName =

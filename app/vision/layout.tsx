@@ -21,7 +21,7 @@ export default async function VisionLayout({
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F7F6F1]">
-      <TopHeader mode="pm" />
+      <TopHeader mode="pm" userRole={guard.session?.user?.role || null} />
       <div className="vision-shell flex-1 min-w-0 bg-[#F7F6F1]">{children}</div>
     </div>
   );

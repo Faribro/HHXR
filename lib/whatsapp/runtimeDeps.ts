@@ -530,6 +530,13 @@ export function createProductionWhatsAppDataProvider(): WhatsAppDataProvider {
         gapClass: string;
         actionRequired: string;
         daysElapsed: number | null;
+        age?: string;
+        sex?: string;
+        inmateType?: string;
+        spreadsheetId?: string;
+        tabName?: string;
+        tabGid?: number | null;
+        rowNumber?: number | null;
       }> = [];
 
       for (const r of monthRows) {
@@ -560,6 +567,14 @@ export function createProductionWhatsAppDataProvider(): WhatsAppDataProvider {
         );
         stageCounts[status.stage] = (stageCounts[status.stage] || 0) + 1;
         if (stageFilter && status.stage !== stageFilter) continue;
+        const targetSheetId = inSpm
+          ? st.manifest.spmTracker?.id || st.manifest.pcTracker?.id || ""
+          : st.manifest.pcTracker?.id || st.manifest.spmTracker?.id || "";
+        const targetTabName = inSpm
+          ? r.spmTabName || st.spmTabName || undefined
+          : r.pcTabName || undefined;
+        const targetTabGid = inSpm ? (r.spmTabGid ?? null) : (r.pcTabGid ?? null);
+        const targetRowNumber = inSpm ? (r.spmSheetRowIndex ?? null) : (r.pcSheetRowIndex ?? null);
         cases.push({
           caseId: r.inmateId,
           facility: formatRealFacilityName(r.prisonFacility, r.district),
@@ -570,6 +585,13 @@ export function createProductionWhatsAppDataProvider(): WhatsAppDataProvider {
           gapClass: status.gapClass,
           actionRequired: status.actionRequired,
           daysElapsed: status.daysElapsed,
+          ...(r.age ? { age: String(r.age).replace(/[^\d]/g, "").slice(0, 3) } : {}),
+          ...(r.sex ? { sex: String(r.sex).trim().slice(0, 12) } : {}),
+          ...(r.inmateType ? { inmateType: String(r.inmateType).trim().slice(0, 32) } : {}),
+          ...(targetSheetId ? { spreadsheetId: targetSheetId } : {}),
+          ...(targetTabName ? { tabName: targetTabName } : {}),
+          tabGid: targetTabGid,
+          rowNumber: targetRowNumber,
         });
       }
 

@@ -35,6 +35,121 @@ function formatShortDate(iso?: string): string {
   return `${m[3]} ${MONTH_SHORT[mm - 1] || m[2]}`;
 }
 
+export function normalizeSexShort(raw?: string): "" | "M" | "F" | "O" {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return "";
+  if (s === "m" || s.startsWith("male")) return "M";
+  if (s === "f" || s.startsWith("female")) return "F";
+  if (s === "o" || s === "tg" || s.includes("trans") || s.includes("other")) return "O";
+  return "";
+}
+
+export function formatCompactAgeSex(age?: string, sex?: string): string {
+  const a = String(age || "").replace(/[^\d]/g, "").slice(0, 3);
+  const s = normalizeSexShort(sex);
+  if (a && s) return `${a}${s}`;
+  if (a) return a;
+  if (s) return s;
+  return "";
+}
+
+export function formatStageShort(stage: string, inSpm: boolean): string {
+  if (!inSpm) return "Missing SPM";
+  switch (stage) {
+    case "NOT_REFERRED":
+      return "Ref pend";
+    case "REFERRED_AWAITING_DIAGNOSIS":
+      return "Await dx";
+    case "TB_POSITIVE_AWAITING_ATT":
+      return "Await ATT";
+    case "ATT_INITIATED_ONGOING":
+      return "ATT on";
+    case "TREATMENT_COMPLETED":
+      return "Outcome pend";
+    case "TB_NEGATIVE_CLOSED":
+      return "TB- closed";
+    case "OUTCOME_RECORDED":
+      return "Closed";
+    default:
+      return stage.replace(/_/g, " ").toLowerCase().slice(0, 14);
+  }
+}
+
+export function detectIdPrefixMismatch(caseId: string, assignedStateCode?: string): boolean {
+  const expected = String(assignedStateCode || "").trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(expected)) return false;
+  const m = /^(?:AI-)?([A-Z]{2})-/.exec(String(caseId || "").trim().toUpperCase());
+  if (!m || !m[1]) return false;
+  return m[1] !== expected;
+}
+
+export function buildSheetRowDeepLink(
+  spreadsheetId?: string,
+  tabGid?: number | null,
+  rowNumber?: number | null
+): string | null {
+  const sid = String(spreadsheetId || "").trim();
+  if (!/^[A-Za-z0-9_-]{10,128}$/.test(sid)) return null;
+  if (typeof rowNumber !== "number" || !Number.isFinite(rowNumber) || rowNumber < 1) {
+    return null;
+  }
+  const gid =
+    typeof tabGid === "number" && Number.isFinite(tabGid) && tabGid >= 0
+      ? Math.floor(tabGid)
+      : 0;
+  return `https://docs.google.com/spreadsheets/d/${sid}/edit#gid=${gid}&range=A${Math.floor(rowNumber)}`;
+}
+
+/**
+ * Formats a Pass 64B `Select Case` row title within Meta's hard 24-char cap:
+ * `<shortId> · <age><sex> · <DD MMM>` (omitting missing age/sex cleanly without trailing dots).
+ */
+export function formatCaseRowTitle(c: WaLinelistCaseRef): string {
+  const ageSex = formatCompactAgeSex(c.age, c.sex);
+  const dateStr = formatShortDate(c.screeningDate);
+  const parts = [c.shortId, ...(ageSex ? [ageSex] : []), dateStr].filter(Boolean);
+  return clampText(parts.join(" · "), META_LIMITS.listRowTitleMax);
+}
+
+/**
+ * Formats a Pass 64B `Select Case` row description within Meta's hard 72-char cap:
+ * `<fullUniqueId> · <district> · <facility> · <stageShort> · <days>d`
+ * Truncates ONLY the middle district/facility segment if > 72 chars so the full
+ * Unique ID prefix and `<stageShort> · <days>d` suffix remain intact.
+ */
+export function formatCaseRowDescription(c: WaLinelistCaseRef): string {
+  const maxLen = META_LIMITS.listRowDescMax;
+  const fullId = String(c.caseId || "").trim();
+  const stageShort = formatStageShort(c.currentStage, c.inSpmTracker);
+  const daysPart = c.daysElapsed !== null ? `${c.daysElapsed}d` : "";
+  const suffixParts = [stageShort, ...(daysPart ? [daysPart] : [])];
+  const suffix = suffixParts.join(" · ");
+
+  const dist = String(c.district || "").trim();
+  const fac = String(c.facility || "").trim();
+  const showDist = Boolean(dist && dist.toLowerCase() !== "unspecified");
+  const showFac = Boolean(fac && (!showDist || fac.toLowerCase() !== dist.toLowerCase()));
+  const locParts = [
+    ...(showDist ? [dist] : []),
+    ...(showFac ? [fac] : []),
+  ];
+  const middle = locParts.join(" · ");
+
+  const full = [fullId, ...(middle ? [middle] : []), suffix].join(" · ");
+  if (full.length <= maxLen) return full;
+
+  if (!middle) return clampText(full, maxLen);
+
+  const prefix = `${fullId} · `;
+  const tail = ` · ${suffix}`;
+  const budget = maxLen - prefix.length - tail.length;
+  if (budget <= 1) {
+    return clampText(`${fullId} · ${suffix}`, maxLen);
+  }
+  const truncatedMiddle = middle.slice(0, Math.max(1, budget - 1)).trimEnd() + "…";
+  return `${prefix}${truncatedMiddle}${tail}`;
+}
+
 function shortStageLabel(stage: string, inSpm: boolean): string {
   if (!inSpm) return "PC suspect, promote";
   switch (stage) {
@@ -160,10 +275,8 @@ export function buildCaseLinelistList(
   const inSpmRows: WhatsAppListRow[] = [];
 
   for (const c of slice) {
-    const title = clampText(`${c.shortId} · ${formatShortDate(c.screeningDate)}`, META_LIMITS.listRowTitleMax);
-    const stageStr = shortStageLabel(c.currentStage, c.inSpmTracker);
-    const ageStr = c.daysElapsed !== null ? ` · ${c.daysElapsed}d` : "";
-    const desc = clampText(`${c.facility} · ${stageStr}${ageStr}`, META_LIMITS.listRowDescMax);
+    const title = formatCaseRowTitle(c);
+    const desc = formatCaseRowDescription(c);
     const row: WhatsAppListRow = {
       id: `linelist:case:${c.caseId}`,
       title,
@@ -225,15 +338,47 @@ export function buildCaseLinelistList(
 }
 
 /**
- * Step 3: Stage-Aware Smart Reply Buttons (max 3 buttons, title <= 20 chars).
+ * Step 3: Stage-Aware Smart Reply Buttons (max 3 buttons, title <= 20 chars)
+ * with enhanced zero-PII Case Detail Card & authenticated Sheet row deep-link.
  */
-export function buildStageActionButtons(c: WaLinelistCaseRef): OutboundWhatsAppMessage {
+export function buildStageActionButtons(
+  c: WaLinelistCaseRef,
+  assignedStateCode?: string
+): OutboundWhatsAppMessage {
   const header = clampText(`Case ${c.shortId} (${c.facility})`, META_LIMITS.interactiveHeaderMax);
   const trackerTag = c.inSpmTracker ? "In SPM Tracker" : "PC only (will promote)";
-  const body = clampText(
-    `Case: ${c.caseId}\nFacility: ${c.facility} · ${formatShortDate(c.screeningDate)}\nStatus: ${trackerTag} · ${shortStageLabel(c.currentStage, c.inSpmTracker)}\n\nChoose the next update:`,
-    META_LIMITS.interactiveBodyMax
-  );
+  const prefixNote = detectIdPrefixMismatch(c.caseId, assignedStateCode)
+    ? " (note: ID prefix mismatch)"
+    : "";
+
+  const sexLong = normalizeSexShort(c.sex);
+  const ageNum = String(c.age || "").replace(/[^\d]/g, "").slice(0, 3);
+  const ageSexDisplay = [
+    ...(ageNum ? [`${ageNum}y`] : []),
+    ...(sexLong ? [sexLong] : []),
+  ].join(" / ");
+  const profileParts = [
+    ...(ageSexDisplay ? [ageSexDisplay] : []),
+    ...(c.inmateType ? [c.inmateType.trim()] : []),
+  ];
+  const locationDisplay =
+    c.district && c.district.toLowerCase() !== "unspecified"
+      ? `${c.district} — ${c.facility}`
+      : c.facility;
+  const deepLink = buildSheetRowDeepLink(c.spreadsheetId, c.tabGid, c.rowNumber);
+
+  const lines = [
+    `Case ID: ${c.caseId}${prefixNote}`,
+    ...(profileParts.length > 0 ? [`Profile: ${profileParts.join(" · ")}`] : []),
+    `Location: ${locationDisplay}`,
+    `Screening Date: ${formatShortDate(c.screeningDate)}`,
+    `Current Stage: ${shortStageLabel(c.currentStage, c.inSpmTracker)} (${trackerTag})`,
+    ...(c.daysElapsed !== null ? [`Days Overdue: ${c.daysElapsed}d`] : []),
+    ...(deepLink ? [`Verify Name (Authorized Sheet): ${deepLink}`] : []),
+    "",
+    "Choose the next update:",
+  ];
+  const body = clampText(lines.join("\n"), META_LIMITS.interactiveBodyMax);
 
   if (c.currentStage === "REFERRED_AWAITING_DIAGNOSIS") {
     return {

@@ -98,6 +98,14 @@ export interface WaLinelistCaseRef {
   inSpmTracker: boolean;
   currentStage: string;
   daysElapsed: number | null;
+  // Pass 64B: strictly non-PII profile & authorized sheet deep-link coordinates
+  age?: string;
+  sex?: string;
+  inmateType?: string;
+  spreadsheetId?: string;
+  tabName?: string;
+  tabGid?: number | null;
+  rowNumber?: number | null;
 }
 
 export interface WaActiveWorkflow {
@@ -157,6 +165,19 @@ export function sanitizeActiveWorkflow(raw: WaActiveWorkflow): WaActiveWorkflow 
             inSpmTracker: Boolean(c.inSpmTracker),
             currentStage: String(c.currentStage).slice(0, 40),
             daysElapsed: typeof c.daysElapsed === "number" ? c.daysElapsed : null,
+            ...(c.age ? { age: String(c.age).replace(/[^\d]/g, "").slice(0, 3) } : {}),
+            ...(c.sex ? { sex: String(c.sex).trim().slice(0, 12) } : {}),
+            ...(c.inmateType ? { inmateType: String(c.inmateType).trim().slice(0, 32) } : {}),
+            ...(c.spreadsheetId && /^[A-Za-z0-9_-]{10,128}$/.test(c.spreadsheetId)
+              ? { spreadsheetId: c.spreadsheetId }
+              : {}),
+            ...(c.tabName ? { tabName: String(c.tabName).trim().slice(0, 64) } : {}),
+            ...(typeof c.tabGid === "number" && Number.isFinite(c.tabGid) && c.tabGid >= 0
+              ? { tabGid: Math.floor(c.tabGid) }
+              : {}),
+            ...(typeof c.rowNumber === "number" && Number.isFinite(c.rowNumber) && c.rowNumber > 0
+              ? { rowNumber: Math.floor(c.rowNumber) }
+              : {}),
           })),
         }
       : {}),

@@ -41,7 +41,7 @@ test("TopHeader gates Medical Files button + AnimatedVisionEye strictly behind i
     path.join(process.cwd(), "components", "hhxr", "TopHeader.tsx"),
     "utf8"
   );
-  assert.match(src, /const\s+isPmUser\s*=\s*session\?\.user\?\.role\s*===\s*"PM"/);
+  assert.match(src, /const\s+isPmUser\s*=\s*canShowMedicalFilesButton\(effectiveRole\)/);
   assert.match(src, /\{isPmUser\s*&&\s*\([\s\S]*?href="\/vision"[\s\S]*?<AnimatedVisionEye[\s\S]*?>Medical Files<\/span>/);
   assert.match(src, /data-testid="top-header-vision-btn"/);
   assert.match(src, /aria-current=\{isVisionActive\s*\?\s*"page"\s*:\s*undefined\}/);

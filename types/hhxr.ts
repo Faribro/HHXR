@@ -108,8 +108,13 @@ export interface InmateRecord {
   updatedBy: string;
   updatedAt: string;
   // Sheet coordinates for safe targeted write-back
+  inmateType?: string;
+  pcSheetRowIndex?: number | null;
+  pcTabName?: string | null;
+  pcTabGid?: number | null;
   spmSheetRowIndex: number | null; // 1-based row number in SPM & M&E Tracker
   spmTabName: string | null;
+  spmTabGid?: number | null;
   // Derived cascade state
   isPresumptive: boolean;
   isReferred: boolean;

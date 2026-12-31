@@ -30,6 +30,7 @@ import { FooterBar } from "./FooterBar";
 interface PmConsolidatedClientProps {
   initialData: PmSummaryPayload;
   hhxrArchiveUrl: string;
+  userRole?: string | null;
 }
 
 function InkedLinkageBar({ pct }: { pct: number | null }) {
@@ -355,6 +356,7 @@ function RowActionsMenu({
 export function PmConsolidatedClient({
   initialData,
   hhxrArchiveUrl,
+  userRole,
 }: PmConsolidatedClientProps) {
   const router = useRouter();
   const [data, setData] = useState<PmSummaryPayload>(initialData);
@@ -454,6 +456,7 @@ export function PmConsolidatedClient({
         lastSyncLabel={getRelativeMinutesLabel(data.lastSyncedAt)}
         isSyncing={isSyncing}
         onSync={handleSync}
+        userRole={userRole}
       />
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 space-y-4">

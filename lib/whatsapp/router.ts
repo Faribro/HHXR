@@ -212,6 +212,13 @@ async function loadZeroPiiLinelistCases(
         inSpmTracker: c.inSpmTracker,
         currentStage: c.currentStage,
         daysElapsed: c.daysElapsed,
+        ...(c.age ? { age: c.age } : {}),
+        ...(c.sex ? { sex: c.sex } : {}),
+        ...(c.inmateType ? { inmateType: c.inmateType } : {}),
+        ...(c.spreadsheetId ? { spreadsheetId: c.spreadsheetId } : {}),
+        ...(c.tabName ? { tabName: c.tabName } : {}),
+        ...(typeof c.tabGid === "number" ? { tabGid: c.tabGid } : {}),
+        ...(typeof c.rowNumber === "number" ? { rowNumber: c.rowNumber } : {}),
       }));
     }
   }
@@ -528,7 +535,7 @@ export async function handleInboundWhatsAppEvent(
             expiresAt: now + CONVERSATION_TTL_MS,
           });
         }
-        return { status: 200, reply: buildStageActionButtons(found) };
+        return { status: 200, reply: buildStageActionButtons(found, wf?.stateCode || sc) };
       }
 
       if (id.startsWith("linelist:act:")) {
@@ -590,7 +597,7 @@ export async function handleInboundWhatsAppEvent(
             expiresAt: now + CONVERSATION_TTL_MS,
           });
         }
-        return { status: 200, reply: buildStageActionButtons(nextCase) };
+        return { status: 200, reply: buildStageActionButtons(nextCase, wf?.stateCode || sc) };
       }
     }
 
@@ -1473,7 +1480,7 @@ export async function handleInboundWhatsAppEvent(
           expiresAt: now + CONVERSATION_TTL_MS,
         });
       }
-      return { status: 200, reply: buildStageActionButtons(matched) };
+      return { status: 200, reply: buildStageActionButtons(matched, activeIl.stateCode) };
     }
   }
 

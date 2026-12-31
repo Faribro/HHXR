@@ -195,6 +195,13 @@ export interface WhatsAppDataProvider {
       gapClass: string;
       actionRequired: string;
       daysElapsed: number | null;
+      age?: string;
+      sex?: string;
+      inmateType?: string;
+      spreadsheetId?: string;
+      tabName?: string;
+      tabGid?: number | null;
+      rowNumber?: number | null;
     }>;
   } | null>;
   lookupCaseSnapshotIncludingPc?(stateCode: string, caseId: string): Promise<CaseSnapshot | null>;

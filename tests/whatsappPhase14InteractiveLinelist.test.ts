@@ -11,8 +11,12 @@ import {
   buildFollowupFlowJsonTemplate,
   buildQuickDatePickerList,
   buildScopePickerList,
+  buildSheetRowDeepLink,
   buildStageActionButtons,
+  detectIdPrefixMismatch,
   extractShortCaseId,
+  formatCaseRowDescription,
+  formatCaseRowTitle,
   resolveCaseIdFromShortOrPosition,
 } from "../lib/whatsapp/interactiveLinelist.ts";
 import { handleInboundWhatsAppEvent } from "../lib/whatsapp/router.ts";
@@ -339,5 +343,92 @@ test("Pass 64.2: Native WhatsApp Flow payload & nfm_reply parser + full wizard &
     assert.ok(rFlow.reply.body.includes("AI-JK-DM-CJ-90006"));
     assert.ok(rFlow.reply.body.includes("AI-JK-DM-CJ-90008"));
     assert.ok(rFlow.reply.buttons[0]?.id.startsWith("confirm:"));
+  }
+});
+
+test("Pass 64B: Rich Select Case drawer (Age/Sex + DD MMM title, Full Unique ID + smart truncate desc, Zero-PII & Sheet deep-link)", () => {
+  const richCase: WaLinelistCaseRef = {
+    caseId: "AI-JK-DM-CJ-00008",
+    shortId: "00008",
+    facility: "Central Jail Jammu Very Long Complex Wing Name",
+    district: "Jammu",
+    screeningDate: "2026-01-16",
+    inSpmTracker: true,
+    currentStage: "REFERRED_AWAITING_DIAGNOSIS",
+    daysElapsed: 14,
+    age: "34",
+    sex: "Male",
+    inmateType: "Under Trial",
+    spreadsheetId: "1ZAgpHYZv5D1Dojzn9IB7EjPseY9joopLlRs7pMdA3wo",
+    tabName: "SPM Linelist",
+    tabGid: 123456,
+    rowNumber: 15,
+  };
+
+  // Title: <shortId> · <age><sex> · <DD MMM>, strictly <= 24 chars
+  const title = formatCaseRowTitle(richCase);
+  assert.equal(title, "00008 · 34M · 16 Jan");
+  assert.ok(title.length <= META_LIMITS.listRowTitleMax);
+
+  // Missing age/sex omits cleanly with NO trailing or double dots
+  const noDemoTitle = formatCaseRowTitle({ ...richCase, age: "", sex: "" });
+  assert.equal(noDemoTitle, "00008 · 16 Jan");
+  assert.ok(!noDemoTitle.includes("· ·"));
+  assert.ok(!noDemoTitle.endsWith("·"));
+
+  // Description: preserves full Unique ID prefix AND stageShort · days suffix even when facility truncates
+  const desc = formatCaseRowDescription(richCase);
+  assert.ok(desc.length <= META_LIMITS.listRowDescMax, `Expected <=72 got ${desc.length}: ${desc}`);
+  assert.ok(desc.startsWith("AI-JK-DM-CJ-00008 · "), `Missing full ID prefix: ${desc}`);
+  assert.ok(desc.endsWith(" · Await dx · 14d"), `Missing stage/days suffix: ${desc}`);
+  assert.ok(desc.includes("…"), `Expected middle truncation ellipsis: ${desc}`);
+
+  // Short facility keeps district + facility without truncation
+  const shortDesc = formatCaseRowDescription({
+    ...richCase,
+    facility: "District Jail Kathua",
+    district: "Kathua",
+    inSpmTracker: false,
+    daysElapsed: 9,
+  });
+  assert.ok(shortDesc.length <= META_LIMITS.listRowDescMax);
+  assert.ok(shortDesc.startsWith("AI-JK-DM-CJ-00008 · Kathua · District Jail Kathua"));
+  assert.ok(shortDesc.endsWith("Missing SPM · 9d"));
+
+  // Authorized Google Sheet row deep-link
+  const link = buildSheetRowDeepLink(richCase.spreadsheetId, richCase.tabGid, richCase.rowNumber);
+  assert.equal(
+    link,
+    "https://docs.google.com/spreadsheets/d/1ZAgpHYZv5D1Dojzn9IB7EjPseY9joopLlRs7pMdA3wo/edit#gid=123456&range=A15"
+  );
+  assert.equal(buildSheetRowDeepLink("bad", 0, 5), null);
+  assert.equal(buildSheetRowDeepLink(richCase.spreadsheetId, 0, 0), null);
+
+  // Prefix mismatch detection (e.g. AI-JK-* inside MN state)
+  assert.equal(detectIdPrefixMismatch("AI-JK-DM-CJ-00008", "MN"), true);
+  assert.equal(detectIdPrefixMismatch("AI-JK-DM-CJ-00008", "JK"), false);
+
+  // Enhanced Case Detail Card includes Profile, Location, Days Overdue, Deep-Link & prefix note
+  const card = buildStageActionButtons(richCase, "MN");
+  assert.equal(card.kind, "buttons");
+  if (card.kind === "buttons") {
+    assert.ok(card.body.length <= META_LIMITS.interactiveBodyMax);
+    assert.ok(card.body.includes("Case ID: AI-JK-DM-CJ-00008 (note: ID prefix mismatch)"));
+    assert.ok(card.body.includes("Profile: 34y / M · Under Trial"));
+    assert.ok(card.body.includes("Location: Jammu — Central Jail Jammu"));
+    assert.ok(card.body.includes("Days Overdue: 14d"));
+    assert.ok(card.body.includes("Verify Name (Authorized Sheet): https://docs.google.com/spreadsheets/d/1ZAgpHYZv5D1Dojzn9IB7EjPseY9joopLlRs7pMdA3wo/edit#gid=123456&range=A15"));
+    assert.ok(!/inmate name|father|aadhaar|mobile|phone/i.test(card.body));
+    assert.ok(card.buttons.every((b) => b.title.length <= 20));
+  }
+
+  // Full list drawer carries zero PII and respects caps
+  const drawer = buildCaseLinelistList("JK", [richCase], 0, 9);
+  assert.equal(drawer.kind, "list");
+  if (drawer.kind === "list") {
+    const serialized = JSON.stringify(drawer);
+    assert.ok(serialized.includes("AI-JK-DM-CJ-00008"));
+    assert.ok(serialized.includes("00008 · 34M · 16 Jan"));
+    assert.ok(!/father|aadhaar|guardian|9876543210|john doe/i.test(serialized));
   }
 });

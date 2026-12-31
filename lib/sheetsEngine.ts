@@ -60,6 +60,7 @@ import { googleApiFetch } from "./googleAuth";
 interface SheetMetadataResponse {
   sheets?: Array<{
     properties?: {
+      sheetId?: number;
       title?: string;
       gridProperties?: { rowCount?: number };
     };
@@ -180,21 +181,29 @@ interface SheetTableData {
   rows: IndexedSheetRow[];
   /** Optional per-row source tab name when merging multiple tabs (e.g. Phase 1st + Phase 2nd SPM Linelist). */
   rowTabNames?: Map<number, string>;
+  /** Map of tab title -> Google Sheets numeric gid for exact row deep-links. */
+  tabGids?: Map<string, number>;
 }
 
 async function fetchTabTable(
   spreadsheetId: string,
-  tabName: string
+  tabName: string,
+  knownGid?: number
 ): Promise<SheetTableData> {
   const encodedRange = encodeURIComponent(`'${tabName}'!A1:AZ`);
   const data = await googleApiFetch<SheetValuesResponse>(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodedRange}?valueRenderOption=FORMATTED_VALUE`
   );
   const detected = detectHeaderAndDataRows(data.values || []);
+  const tabGids = new Map<string, number>();
+  if (typeof knownGid === "number" && Number.isFinite(knownGid)) {
+    tabGids.set(tabName, knownGid);
+  }
   return {
     tabName,
     headers: detected.headers,
     rows: detected.rows,
+    tabGids,
   };
 }
 
@@ -204,11 +213,19 @@ async function fetchTabTable(
  */
 async function fetchAllPcTabs(spreadsheetId: string): Promise<SheetTableData | null> {
   const meta = await googleApiFetch<SheetMetadataResponse>(
-    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties(title,gridProperties.rowCount)`
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties(sheetId,title,gridProperties.rowCount)`
   );
-  const titles = (meta.sheets || [])
-    .map((s) => s.properties?.title || "")
-    .filter(Boolean);
+  const sheets = meta.sheets || [];
+  const tabGids = new Map<string, number>();
+  const titles: string[] = [];
+  for (const s of sheets) {
+    const t = s.properties?.title || "";
+    if (!t) continue;
+    titles.push(t);
+    if (typeof s.properties?.sheetId === "number") {
+      tabGids.set(t, s.properties.sheetId);
+    }
+  }
   if (titles.length === 0) return null;
 
   const monthlyTabs = titles.filter((t) => isMonthlyTabName(t));
@@ -227,19 +244,27 @@ async function fetchAllPcTabs(spreadsheetId: string): Promise<SheetTableData | n
 
   let mergedHeaders: string[] = [];
   const mergedRows: IndexedSheetRow[] = [];
+  const rowTabNames = new Map<number, string>();
+  const valueRanges = batchRes.valueRanges || [];
 
-  for (const vr of batchRes.valueRanges || []) {
-    const detected = detectHeaderAndDataRows(vr.values || []);
+  for (let tIdx = 0; tIdx < valueRanges.length; tIdx += 1) {
+    const tabTitle = tabsToRead[tIdx] || tabsToRead[0]!;
+    const detected = detectHeaderAndDataRows(valueRanges[tIdx]?.values || []);
     if (detected.headers.length > mergedHeaders.length) {
       mergedHeaders = detected.headers;
     }
-    mergedRows.push(...detected.rows);
+    for (const row of detected.rows) {
+      rowTabNames.set(mergedRows.length, tabTitle);
+      mergedRows.push(row);
+    }
   }
 
   return {
     tabName: tabsToRead.join(", "),
     headers: mergedHeaders,
     rows: mergedRows,
+    rowTabNames,
+    tabGids,
   };
 }
 
@@ -253,12 +278,20 @@ async function fetchSpmLinelistTab(
   preferredTab?: string
 ): Promise<SheetTableData> {
   const meta = await googleApiFetch<SheetMetadataResponse>(
-    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties(title,gridProperties.rowCount)`
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties(sheetId,title,gridProperties.rowCount)`
   );
 
   const sheets = meta.sheets || [];
   if (sheets.length === 0) {
-    return { tabName: "SPM Linelist", headers: [], rows: [] };
+    return { tabName: "SPM Linelist", headers: [], rows: [], tabGids: new Map() };
+  }
+
+  const tabGids = new Map<string, number>();
+  for (const s of sheets) {
+    const t = s.properties?.title || "";
+    if (t && typeof s.properties?.sheetId === "number") {
+      tabGids.set(t, s.properties.sheetId);
+    }
   }
 
   const allSpmTabs = sheets
@@ -278,12 +311,13 @@ async function fetchSpmLinelistTab(
   }
 
   if (tabsToRead.length === 1) {
-    const single = await fetchTabTable(spreadsheetId, tabsToRead[0]!);
+    const onlyTab = tabsToRead[0]!;
+    const single = await fetchTabTable(spreadsheetId, onlyTab, tabGids.get(onlyTab));
     const rowTabNames = new Map<number, string>();
     for (let i = 0; i < single.rows.length; i += 1) {
-      rowTabNames.set(i, tabsToRead[0]!);
+      rowTabNames.set(i, onlyTab);
     }
-    return { ...single, rowTabNames };
+    return { ...single, rowTabNames, tabGids };
   }
 
   const params = new URLSearchParams({
@@ -319,6 +353,7 @@ async function fetchSpmLinelistTab(
     headers: mergedHeaders,
     rows: mergedRows,
     rowTabNames,
+    tabGids,
   };
 }
 
@@ -365,7 +400,9 @@ function joinStateSheets(
     pcRow: string[] | null,
     spmRow: string[] | null,
     spmRowIndex: number | null,
-    spmSourceTab: string | null
+    spmSourceTab: string | null,
+    pcRowIndex: number | null = null,
+    pcSourceTab: string | null = null
   ): InmateRecord => {
     const getPc = (field: FieldKey) => (pcRow ? getCellValue(pcRow, pcHeaderMap, field) : "");
     const getSpm = (field: FieldKey) => (spmRow ? getCellValue(spmRow, spmHeaderMap, field) : "");
@@ -473,14 +510,23 @@ function joinStateSheets(
       clinicalNotes: getSpm("additionalNotes") || getSpm("clinicalNotes") || getSpm("remarks"),
       updatedBy: getSpm("updatedBy"),
       updatedAt: getSpm("updatedAt"),
+      inmateType: getPc("inmateType") || getSpm("inmateType"),
+      pcSheetRowIndex: pcRowIndex,
+      pcTabName: pcSourceTab || null,
+      pcTabGid: pcSourceTab ? (pcData?.tabGids?.get(pcSourceTab) ?? null) : null,
       spmSheetRowIndex: spmRowIndex,
       spmTabName: spmSourceTab || spmData?.tabName || null,
+      spmTabGid:
+        (spmSourceTab ? spmData?.tabGids?.get(spmSourceTab) : undefined) ??
+        (spmData?.tabName ? spmData?.tabGids?.get(spmData.tabName) : undefined) ??
+        null,
       ...derived,
     };
   };
 
   if (pcData) {
-    for (const entry of pcData.rows) {
+    for (let pIdx = 0; pIdx < pcData.rows.length; pIdx += 1) {
+      const entry = pcData.rows[pIdx]!;
       const inmateId = getCellValue(entry.row, pcHeaderMap, "inmateId");
       const pName = getCellValue(entry.row, pcHeaderMap, "patientName");
       if (isDummyTestRow(pName, inmateId)) continue;
@@ -502,13 +548,16 @@ function joinStateSheets(
         matchedSpmMergedIdx.add(spmMatch.mergedIdx);
       }
 
+      const pcTabName = pcData.rowTabNames?.get(pIdx) || pcData.tabName;
       records.push(
         buildFromJoined(
           inmateId,
           entry.row,
           spmMatch?.entry.row || null,
           spmMatch?.entry.sheetRowIndex ?? null,
-          spmMatch?.tabName ?? null
+          spmMatch?.tabName ?? null,
+          entry.sheetRowIndex,
+          pcTabName
         )
       );
     }

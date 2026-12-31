@@ -596,7 +596,12 @@ export function LockupGateExperience() {
         // ignore storage errors
       }
       dispatch({ type: "GATE_OPENED" });
-      router.replace(targetUrl);
+      // Hard navigation guarantees fresh SSR components + SessionProvider hydrated from the new HttpOnly cookie
+      if (typeof window !== "undefined" && typeof window.location?.replace === "function") {
+        window.location.replace(targetUrl);
+      } else {
+        router.replace(targetUrl);
+      }
     };
 
     if (prefersReducedMotion || state.useFallbackZoom) {
