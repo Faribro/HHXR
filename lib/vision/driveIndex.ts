@@ -11,6 +11,7 @@
 
 import {
   DRIVE_FOLDER_MIME,
+  getDriveStorageQuota,
   getFileMetadata,
   isDriveConfigured,
   listChildren,
@@ -20,6 +21,7 @@ import {
   getDriveExcludedFolders,
   getDriveRootFolderId,
   getMasterRegisterSheetConfigs,
+  getTrackerSheetConfigs,
 } from "./env.ts";
 import {
   getLiveTrackerBaselinesWithStatus,
@@ -33,6 +35,7 @@ import {
   type VisionDriveNode,
 } from "../visionDriveIndex.ts";
 import {
+  resolveVisionCrawlState,
   runVisionDeltaSync,
   runVisionFullBaselineScan,
   triggerBackgroundVisionSyncIfNeeded,
@@ -87,10 +90,70 @@ export interface MissingBreakdownEntry {
   conducted: number;
   ready: number;
   missingTotal: number;
+  missingEncounters: number;
+  totalMissingFiles: number;
   missingDcm: number;
   missingPdf: number;
   queueSharePercent: number;
   hasTargetBaseline: boolean;
+}
+
+export interface ReconciledEncounterMath {
+  conductedEncounters: number;
+  readyEncounters: number;
+  missingEncounters: number;
+  availableDcmFiles: number | null;
+  availablePdfFiles: number | null;
+  missingDcmFiles: number;
+  missingPdfFiles: number;
+  totalMissingFiles: number;
+}
+
+/**
+ * Pure Pass 64D mathematical invariant enforcer:
+ * - Strictly separates Encounters from Files (never fabricates Math.floor(ready / 2)!).
+ * - Guarantees `conductedEncounters - readyEncounters === missingEncounters`.
+ */
+export function reconcilePartnerEncounterMath(input: {
+  conducted: number;
+  readyInDrive: number;
+  missingEncounters?: number;
+  missingDcmFiles?: number;
+  missingPdfFiles?: number;
+  indexedDcmFiles?: number | null;
+  indexedPdfFiles?: number | null;
+}): ReconciledEncounterMath {
+  const conductedEncounters = Math.max(0, Math.round(input.conducted || 0));
+  const rawMissing =
+    typeof input.missingEncounters === "number" && input.missingEncounters > 0
+      ? Math.round(input.missingEncounters)
+      : Math.max(0, conductedEncounters - Math.max(0, Math.round(input.readyInDrive || 0)));
+  const missingEncounters = Math.min(conductedEncounters, Math.max(0, rawMissing));
+  const readyEncounters = Math.max(0, conductedEncounters - missingEncounters);
+
+  const missingDcmFiles = Math.max(0, Math.round(input.missingDcmFiles || 0));
+  const missingPdfFiles = Math.max(0, Math.round(input.missingPdfFiles || 0));
+  const totalMissingFiles = missingDcmFiles + missingPdfFiles;
+
+  const availableDcmFiles =
+    typeof input.indexedDcmFiles === "number" && input.indexedDcmFiles >= 0
+      ? Math.round(input.indexedDcmFiles)
+      : null;
+  const availablePdfFiles =
+    typeof input.indexedPdfFiles === "number" && input.indexedPdfFiles >= 0
+      ? Math.round(input.indexedPdfFiles)
+      : null;
+
+  return {
+    conductedEncounters,
+    readyEncounters,
+    missingEncounters,
+    availableDcmFiles,
+    availablePdfFiles,
+    missingDcmFiles,
+    missingPdfFiles,
+    totalMissingFiles,
+  };
 }
 
 export interface HeatmapBucket {
@@ -124,10 +187,14 @@ export interface DriveTreeResponse {
   kpis: {
     totalConducted: number;
     readyInDrive: number;
+    readyEncounters?: number;
     matchedReady: number;
     extrasCount: number;
     pdfCount: number;
     dcmCount: number;
+    availableDcmFiles?: number | null;
+    availablePdfFiles?: number | null;
+    totalMissingFiles?: number;
     missingTotal: number;
     syncPercent: number;
     hasTargetBaseline: boolean;
@@ -141,6 +208,9 @@ export interface DriveTreeResponse {
   heatmap: HeatmapBucket[];
   telemetry: {
     totalStorageBytes: number;
+    storageUsedBytes?: number;
+    storageLimitBytes?: number;
+    quotaPercent?: number | null;
     lastSyncedAt: string | null;
     syncDurationMs: number;
     streamRateMbps: number;
@@ -413,14 +483,23 @@ export function buildMissingBreakdown(
     const b = lookupPartnerBaseline(baselines, f.name);
     if (b) {
       seenKeys.add(b.partnerKey.toUpperCase());
+      const math = reconcilePartnerEncounterMath({
+        conducted: b.conducted,
+        readyInDrive: b.ready,
+        missingEncounters: b.missingTotal,
+        missingDcmFiles: b.missingDcm,
+        missingPdfFiles: b.missingPdf,
+      });
       raw.push({
         id: f.id,
         name: f.name,
-        conducted: b.conducted,
-        ready: b.ready,
-        missingTotal: Math.max(0, b.missingTotal),
-        missingDcm: Math.max(0, b.missingDcm),
-        missingPdf: Math.max(0, b.missingPdf),
+        conducted: math.conductedEncounters,
+        ready: math.readyEncounters,
+        missingTotal: math.missingEncounters,
+        missingEncounters: math.missingEncounters,
+        totalMissingFiles: math.totalMissingFiles,
+        missingDcm: math.missingDcmFiles,
+        missingPdf: math.missingPdfFiles,
         hasTargetBaseline: true,
       });
     } else {
@@ -430,6 +509,8 @@ export function buildMissingBreakdown(
         conducted: f.totalFiles,
         ready: f.totalFiles,
         missingTotal: 0,
+        missingEncounters: 0,
+        totalMissingFiles: 0,
         missingDcm: 0,
         missingPdf: 0,
         hasTargetBaseline: false,
@@ -440,14 +521,23 @@ export function buildMissingBreakdown(
   // Ensure configured partners with a baseline never disappear from the breakdown math
   for (const b of baselines.values()) {
     if (seenKeys.has(b.partnerKey.toUpperCase())) continue;
+    const math = reconcilePartnerEncounterMath({
+      conducted: b.conducted,
+      readyInDrive: b.ready,
+      missingEncounters: b.missingTotal,
+      missingDcmFiles: b.missingDcm,
+      missingPdfFiles: b.missingPdf,
+    });
     raw.push({
       id: `baseline-${b.partnerKey}`,
       name: b.partnerKey,
-      conducted: b.conducted,
-      ready: b.ready,
-      missingTotal: Math.max(0, b.missingTotal),
-      missingDcm: Math.max(0, b.missingDcm),
-      missingPdf: Math.max(0, b.missingPdf),
+      conducted: math.conductedEncounters,
+      ready: math.readyEncounters,
+      missingTotal: math.missingEncounters,
+      missingEncounters: math.missingEncounters,
+      totalMissingFiles: math.totalMissingFiles,
+      missingDcm: math.missingDcmFiles,
+      missingPdf: math.missingPdfFiles,
       hasTargetBaseline: true,
     });
   }
@@ -520,6 +610,10 @@ export async function getDriveTreeView(options: {
   );
   const warnings: string[] = [...baselineWarnings];
   const masterCfgs = getMasterRegisterSheetConfigs();
+  const trackerCfgs = getTrackerSheetConfigs();
+  const trackerByName = new Map(
+    trackerCfgs.filter((c) => c.name).map((c) => [c.name!.toUpperCase(), c.id])
+  );
   const masterByName = new Map(
     masterCfgs.filter((c) => c.name).map((c) => [c.name!.toUpperCase(), c.id])
   );
@@ -573,8 +667,9 @@ export async function getDriveTreeView(options: {
         const r = index.folderRollups.get(ch.id);
         const b = isRoot ? lookupPartnerBaseline(baselines, ch.name) : undefined;
         const totalFiles = r && r.totalFiles > 0 ? r.totalFiles : b?.ready ?? 0;
-        const dcmCount = r && r.totalFiles > 0 ? r.dcmCount : b ? Math.floor(b.ready / 2) : 0;
-        const pdfCount = r && r.totalFiles > 0 ? r.pdfCount : b ? b.ready - Math.floor(b.ready / 2) : 0;
+        // Pass 64D: NEVER fabricate a 50/50 split when real Drive file counts aren't indexed yet
+        const dcmCount = r && r.totalFiles > 0 ? r.dcmCount : 0;
+        const pdfCount = r && r.totalFiles > 0 ? r.pdfCount : 0;
         return {
           id: ch.id,
           name: ch.name,
@@ -586,9 +681,11 @@ export async function getDriveTreeView(options: {
           sizeBytes: r?.totalBytes ?? 0,
           modifiedTime: ch.modifiedTime,
           isQuarantine: ch.name.startsWith("_QUARANTINE"),
-          isPendingRollup: false,
+          isPendingRollup: !(r && r.totalFiles > 0),
           isDuplicateName: (nameCounts.get(ch.name.toLowerCase()) || 0) > 1,
-          trackerSheetUrl: isRoot ? sheetUrl(b?.sheetId) : undefined,
+          trackerSheetUrl: isRoot
+            ? sheetUrl(b?.sheetId || trackerByName.get(ch.name.toUpperCase()))
+            : undefined,
           masterRegisterSheetUrl: isRoot
             ? sheetUrl(masterByName.get(ch.name.toUpperCase()))
             : undefined,
@@ -622,20 +719,19 @@ export async function getDriveTreeView(options: {
       }
       folders = partners.map((ch) => {
         const b = lookupPartnerBaseline(baselines, ch.name);
-        const half = b ? Math.floor(b.ready / 2) : 0;
         return {
           id: ch.id, // ALWAYS real Google Drive folder ID (never b.sheetId!)
           name: ch.name,
           totalFiles: b?.ready ?? 0,
-          dcmCount: half,
-          pdfCount: b ? b.ready - half : 0,
+          dcmCount: 0,
+          pdfCount: 0,
           otherFilesCount: 0,
           childFolderCount: 0,
           sizeBytes: 0,
           modifiedTime: ch.modifiedTime || "",
           isQuarantine: false,
           isPendingRollup: !index,
-          trackerSheetUrl: sheetUrl(b?.sheetId),
+          trackerSheetUrl: sheetUrl(b?.sheetId || trackerByName.get(ch.name.toUpperCase())),
           masterRegisterSheetUrl: sheetUrl(masterByName.get(ch.name.toUpperCase())),
         };
       });
@@ -714,58 +810,84 @@ export async function getDriveTreeView(options: {
   const hasBaselines = baselines.size > 0;
   let totalConducted = 0;
   let readyInDrive = 0;
+  let readyEncounters = 0;
   let matchedReady = 0;
   let extrasCount = 0;
   let pdfCount = 0;
   let dcmCount = 0;
+  let availableDcmFiles: number | null = null;
+  let availablePdfFiles: number | null = null;
+  let totalMissingFiles = 0;
   let missingTotal = 0;
 
   if (isRoot && hasBaselines) {
     for (const b of baselines.values()) {
-      totalConducted += b.conducted;
+      const m = reconcilePartnerEncounterMath({
+        conducted: b.conducted,
+        readyInDrive: b.ready,
+        missingEncounters: b.missingTotal,
+        missingDcmFiles: b.missingDcm,
+        missingPdfFiles: b.missingPdf,
+      });
+      totalConducted += m.conductedEncounters;
       readyInDrive += b.ready;
+      readyEncounters += m.readyEncounters;
       matchedReady += b.matchedReady;
       extrasCount += b.extras;
-      const half = Math.floor(b.ready / 2);
-      pdfCount += b.ready - half;
-      dcmCount += half;
-      missingTotal += Math.max(0, b.missingTotal);
+      missingTotal += m.missingEncounters;
+      totalMissingFiles += m.totalMissingFiles;
+    }
+    if (index && index.compiledSummary.totalFiles > 0) {
+      availableDcmFiles = index.compiledSummary.dcmCount;
+      availablePdfFiles = index.compiledSummary.pdfCount;
+      dcmCount = availableDcmFiles;
+      pdfCount = availablePdfFiles;
     }
   } else if (index) {
     const r = index.folderRollups.get(targetId);
     readyInDrive = r?.totalFiles ?? files.length;
+    readyEncounters = readyInDrive;
     totalConducted = readyInDrive;
     matchedReady = readyInDrive;
     pdfCount = r?.pdfCount ?? files.filter((f) => f.ext === "pdf").length;
     dcmCount = r?.dcmCount ?? files.filter((f) => f.ext === "dcm").length;
+    availablePdfFiles = pdfCount;
+    availableDcmFiles = dcmCount;
   } else {
     readyInDrive = files.length;
+    readyEncounters = readyInDrive;
     totalConducted = readyInDrive;
     matchedReady = readyInDrive;
     pdfCount = files.filter((f) => f.ext === "pdf").length;
     dcmCount = files.filter((f) => f.ext === "dcm").length;
+    availablePdfFiles = files.length > 0 ? pdfCount : null;
+    availableDcmFiles = files.length > 0 ? dcmCount : null;
   }
 
   const syncPercent =
     totalConducted > 0
-      ? Math.round((Math.min(matchedReady || readyInDrive, totalConducted) / totalConducted) * 1000) / 10
+      ? Math.round((Math.min(readyEncounters, totalConducted) / totalConducted) * 1000) / 10
       : 0;
 
-  const pdfBreakdownLabel = hasBaselines
-    ? Array.from(baselines.values())
-        .map((b) => `${b.partnerKey}: ${(b.ready - Math.floor(b.ready / 2)).toLocaleString("en-IN")}`)
-        .join(" | ")
-    : index
-    ? `AKROSS: ${index.compiledSummary.byPartner.AKROSS.pdfCount.toLocaleString("en-IN")} | DAVO: ${index.compiledSummary.byPartner.DAVO.pdfCount.toLocaleString("en-IN")}`
-    : "";
+  const pdfBreakdownLabel =
+    availablePdfFiles !== null && index
+      ? `AKROSS: ${index.compiledSummary.byPartner.AKROSS.pdfCount.toLocaleString("en-IN")} | DAVO: ${index.compiledSummary.byPartner.DAVO.pdfCount.toLocaleString("en-IN")}`
+      : "Awaiting live Drive file index";
 
-  const dcmBreakdownLabel = hasBaselines
-    ? Array.from(baselines.values())
-        .map((b) => `${b.partnerKey}: ${Math.floor(b.ready / 2).toLocaleString("en-IN")}`)
-        .join(" | ")
-    : index
-    ? `AKROSS: ${index.compiledSummary.byPartner.AKROSS.dcmCount.toLocaleString("en-IN")} | DAVO: ${index.compiledSummary.byPartner.DAVO.dcmCount.toLocaleString("en-IN")}`
-    : "";
+  const dcmBreakdownLabel =
+    availableDcmFiles !== null && index
+      ? `AKROSS: ${index.compiledSummary.byPartner.AKROSS.dcmCount.toLocaleString("en-IN")} | DAVO: ${index.compiledSummary.byPartner.DAVO.dcmCount.toLocaleString("en-IN")}`
+      : "Awaiting live Drive file index";
+
+  const crawl = resolveVisionCrawlState(store);
+  const quota = isRoot ? await getDriveStorageQuota().catch(() => null) : null;
+  const indexedNodeCount = index ? index.nodesById.size : store.progress.nodesFetched;
+  const storageUsedBytes = quota?.usageBytes ?? index?.compiledSummary.totalBytes ?? 0;
+  const storageLimitBytes = quota?.limitBytes ?? 0;
+  const quotaPercent =
+    storageLimitBytes > 0
+      ? Math.min(100, Math.round((storageUsedBytes / storageLimitBytes) * 1000) / 10)
+      : null;
 
   return {
     configured: true,
@@ -774,9 +896,9 @@ export async function getDriveTreeView(options: {
     syncedAt: index?.lastSyncedAt ?? null,
     isPartial: !index,
     browseSource,
-    crawlState: index ? "ready" : store.progress.phase === "error" ? "error" : "indexing",
-    crawlError: store.progress.error,
-    indexedNodes: index ? index.nodesById.size : store.progress.nodesFetched,
+    crawlState: crawl.crawlState,
+    crawlError: crawl.crawlError,
+    indexedNodes: indexedNodeCount,
     baselineSource: hasBaselines ? "sheets" : "drive_only",
     currentFolder: {
       id: targetId,
@@ -788,15 +910,19 @@ export async function getDriveTreeView(options: {
     kpis: {
       totalConducted,
       readyInDrive,
+      readyEncounters,
       matchedReady,
       extrasCount,
       pdfCount,
       dcmCount,
+      availableDcmFiles,
+      availablePdfFiles,
+      totalMissingFiles,
       missingTotal,
       syncPercent,
       hasTargetBaseline: hasBaselines,
       childBreakdownLabel: hasBaselines
-        ? `Matched: ${matchedReady.toLocaleString("en-IN")} | Extras: ${extrasCount.toLocaleString("en-IN")}`
+        ? `Complete: ${readyEncounters.toLocaleString("en-IN")} | Missing: ${missingTotal.toLocaleString("en-IN")}`
         : `Live Drive Index (${readyInDrive.toLocaleString("en-IN")} files)`,
       pdfBreakdownLabel,
       dcmBreakdownLabel,
@@ -806,13 +932,16 @@ export async function getDriveTreeView(options: {
     missingBreakdown: isRoot ? buildMissingBreakdown(folders, baselines) : [],
     heatmap: isRoot ? buildHeatmapFromBaselinesAndIndex(baselines, index) : [],
     telemetry: {
-      totalStorageBytes: index?.compiledSummary.totalBytes ?? 0,
+      totalStorageBytes: index?.compiledSummary.totalBytes ?? storageUsedBytes,
+      storageUsedBytes,
+      storageLimitBytes,
+      quotaPercent,
       lastSyncedAt: index?.lastSyncedAt ?? null,
       syncDurationMs: index?.lastSyncDurationMs ?? store.progress.elapsedMs,
       streamRateMbps: 0,
       brokenLinksCount: 0,
       apiVersion: "Drive API v3",
-      indexedNodeCount: index ? index.nodesById.size : store.progress.nodesFetched,
+      indexedNodeCount,
     },
   };
 }

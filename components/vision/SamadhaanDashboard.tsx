@@ -141,11 +141,15 @@ export default function SamadhaanDashboard({ initialFolderName }: { initialFolde
     [burningFolderId, fetchTree, router]
   )
 
-  const handleSync = useCallback(async () => {
+  const handleSync = useCallback(async (full = false) => {
     setIsSyncing(true)
     setError(null)
     try {
-      await fetch('/api/vision/drive/sync', { method: 'POST' })
+      const syncRes = await fetch(`/api/vision/drive/sync${full ? '?full=true' : ''}`, { method: 'POST' })
+      if (!syncRes.ok) {
+        const body = (await syncRes.json().catch(() => ({}))) as { error?: string }
+        throw new Error(body.error || `Drive sync failed (HTTP ${syncRes.status})`)
+      }
       await loadFolder(tree?.currentFolder.isRoot ? undefined : tree?.currentFolder.id, false)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Drive sync failed')
@@ -154,10 +158,16 @@ export default function SamadhaanDashboard({ initialFolderName }: { initialFolde
     }
   }, [loadFolder, tree])
 
-  // Keep refreshing while background flat bulk scan is indexing until ready or error
+  // Bounded polling: stop after 6 polls so UI never spins forever on Cloud Run CPU throttling
+  const pollCountRef = React.useRef(0)
   useEffect(() => {
-    if (!tree || tree.crawlState !== 'indexing') return
+    if (!tree || tree.crawlState !== 'indexing') {
+      pollCountRef.current = 0
+      return
+    }
+    if (pollCountRef.current >= 6) return
     const timer = setTimeout(() => {
+      pollCountRef.current += 1
       void fetchTree(tree.currentFolder.isRoot ? undefined : tree.currentFolder.id)
         .then((next) => setTree(next))
         .catch(() => undefined)
@@ -190,12 +200,16 @@ export default function SamadhaanDashboard({ initialFolderName }: { initialFolde
     <div className="min-h-screen bg-[#F7F6F1] text-[#0F172A] flex flex-col">
       <TopHeader
         isSyncing={isSyncing}
-        onSync={handleSync}
+        onSync={() => void handleSync(false)}
         activeLocation={tree?.currentFolder.isRoot ? 'Archive Root' : tree?.currentFolder.name || 'Archive Root'}
         telemetryLabel={
           tree?.crawlState === 'indexing'
             ? `INDEXING · ${tree.indexedNodes.toLocaleString('en-IN')} NODES`
-            : 'INDEX READY · DELTA SYNC ACTIVE'
+            : tree?.crawlState === 'error'
+            ? 'INDEX PAUSED — RETRY'
+            : tree?.crawlState === 'idle' && tree.indexedNodes === 0
+            ? 'LIVE DRIVE · AWAITING INDEX'
+            : `INDEX READY · ${(tree?.indexedNodes ?? 0).toLocaleString('en-IN')} NODES`
         }
         onGoHome={() => {
           setActiveFile(null)
@@ -234,6 +248,25 @@ export default function SamadhaanDashboard({ initialFolderName }: { initialFolde
             {tree.warnings.map((w, idx) => (
               <div key={idx}>{w}</div>
             ))}
+          </div>
+        )}
+
+        {!error && (tree?.crawlState === 'error' || (tree?.crawlState === 'idle' && tree.indexedNodes === 0)) && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-3 border-2 border-[#0F172A] bg-[#FEF3C7] px-4 py-2.5 text-xs font-semibold text-[#78350F] shadow-[3px_3px_0_#0F172A]"
+          >
+            <span>
+              {tree?.crawlError || 'Live Drive folders are ready. Run a full index to compute exact file & storage totals.'}
+            </span>
+            <button
+              type="button"
+              disabled={isSyncing}
+              onClick={() => void handleSync(true)}
+              className="rounded-[2px] border-[1.5px] border-[#0F172A] bg-white px-3 py-1 text-xs font-bold text-[#0F172A] shadow-[2px_2px_0_#0F172A] hover:bg-[#EDE9FE] disabled:opacity-50 cursor-pointer"
+            >
+              {isSyncing ? 'Indexing…' : 'Retry Index'}
+            </button>
           </div>
         )}
 
@@ -648,7 +681,7 @@ export default function SamadhaanDashboard({ initialFolderName }: { initialFolde
               />
               <TelemetryCard
                 telemetry={tree.telemetry}
-                syncPercent={tree.kpis.syncPercent}
+                crawlState={tree.crawlState}
               />
             </aside>
           )}

@@ -592,6 +592,7 @@ export function PmConsolidatedClient({
                 {visibleStates.map((row) => {
                   const rowM = fromCascadeKpis(row.kpis);
                   const hasPending = rowM.pendingFollowUp > 0;
+                  const isUnavailable = row.status === "error" && rowM.screened === 0;
                   return (
                     <tr
                       key={row.code}
@@ -600,55 +601,89 @@ export function PmConsolidatedClient({
                     >
                       {/* STATE */}
                       <td className="py-3.5 px-4 min-w-[210px] whitespace-nowrap border-r-[1.5px] border-[#0F172A] sticky left-0 z-10 bg-white group-hover:bg-[#FFFDF5]">
-                        <Link
-                          href={`/dashboard/${row.code}`}
+                        <div className="flex items-center gap-2">
+                          <Link
+                            href={`/dashboard/${row.code}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className="text-[13.5px] font-semibold text-[#0F172A] hover:underline whitespace-nowrap"
+                          >
+                            {row.name}
+                          </Link>
+                          {row.stale && (
+                            <span className="border border-[#B45309] bg-[#FEF3C7] text-[#78350F] px-1.5 py-0.5 text-[9.5px] font-mono font-bold uppercase tracking-wider">
+                              STALE
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      {isUnavailable ? (
+                        <td
+                          colSpan={7}
                           onClick={(e) => e.stopPropagation()}
-                          className="text-[13.5px] font-semibold text-[#0F172A] hover:underline whitespace-nowrap"
+                          className="py-3 px-4 border-r-[1.5px] border-[#0F172A] bg-[#FFFBEB]"
                         >
-                          {row.name}
-                        </Link>
-                      </td>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-2 text-xs font-bold text-[#92400E]">
+                              <span className="inline-block border border-[#B45309] bg-[#FEF3C7] px-2 py-0.5 text-[10px] font-mono uppercase">
+                                {row.errorCode || "UNAVAILABLE"}
+                              </span>
+                              Unavailable &mdash; live sheet fetch failed (never showing fake 0s)
+                            </span>
+                            <button
+                              type="button"
+                              disabled={isSyncing}
+                              onClick={() => void handleSync()}
+                              className="rounded-[2px] border-[1.5px] border-[#0F172A] bg-white px-2.5 py-1 text-[11px] font-bold text-[#0F172A] shadow-[2px_2px_0_#0F172A] hover:bg-[#FEF3C7] disabled:opacity-50 cursor-pointer"
+                            >
+                              {isSyncing ? "Retrying…" : "Retry"}
+                            </button>
+                          </div>
+                        </td>
+                      ) : (
+                        <>
+                          {/* SCREENED */}
+                          <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-medium text-[#0F172A] border-r border-[#CBD5E1] whitespace-nowrap">
+                            {rowM.screened.toLocaleString("en-IN")}
+                          </td>
 
-                      {/* SCREENED */}
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-medium text-[#0F172A] border-r border-[#CBD5E1] whitespace-nowrap">
-                        {rowM.screened.toLocaleString("en-IN")}
-                      </td>
+                          {/* SUSPECTED */}
+                          <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-medium text-[#92400E] border-r border-[#CBD5E1] whitespace-nowrap">
+                            {rowM.suspected.toLocaleString("en-IN")}
+                          </td>
 
-                      {/* SUSPECTED */}
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-medium text-[#92400E] border-r border-[#CBD5E1] whitespace-nowrap">
-                        {rowM.suspected.toLocaleString("en-IN")}
-                      </td>
+                          {/* REFERRED (DOCUMENTED) */}
+                          <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-medium text-[#5B21B6] border-r border-[#CBD5E1] whitespace-nowrap">
+                            {rowM.referred.toLocaleString("en-IN")}
+                          </td>
 
-                      {/* REFERRED (DOCUMENTED) */}
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-medium text-[#5B21B6] border-r border-[#CBD5E1] whitespace-nowrap">
-                        {rowM.referred.toLocaleString("en-IN")}
-                      </td>
+                          {/* DIAGNOSED */}
+                          <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-medium text-[#0F172A] border-r-[1.5px] border-[#0F172A] whitespace-nowrap">
+                            {rowM.diagnosedTotal.toLocaleString("en-IN")}
+                          </td>
 
-                      {/* DIAGNOSED */}
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] font-medium text-[#0F172A] border-r-[1.5px] border-[#0F172A] whitespace-nowrap">
-                        {rowM.diagnosedTotal.toLocaleString("en-IN")}
-                      </td>
+                          {/* TB LINKAGE */}
+                          <td className="py-3.5 px-4 border-r border-[#CBD5E1]">
+                            <InkedLinkageBar pct={row.kpis.tbLinkagePct} />
+                          </td>
 
-                      {/* TB LINKAGE */}
-                      <td className="py-3.5 px-4 border-r border-[#CBD5E1]">
-                        <InkedLinkageBar pct={row.kpis.tbLinkagePct} />
-                      </td>
+                          {/* ART LINKAGE */}
+                          <td className="py-3.5 px-4 border-r border-[#CBD5E1]">
+                            <InkedLinkageBar pct={row.kpis.artLinkagePct} />
+                          </td>
 
-                      {/* ART LINKAGE */}
-                      <td className="py-3.5 px-4 border-r border-[#CBD5E1]">
-                        <InkedLinkageBar pct={row.kpis.artLinkagePct} />
-                      </td>
-
-                      {/* PENDING FOLLOW-UP */}
-                      <td
-                        className={`py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] border-r-[1.5px] border-[#0F172A] whitespace-nowrap ${
-                          hasPending
-                            ? "bg-[#FFE4E6] text-[#BE123C] font-bold shadow-[inset_4px_0_0_#E11D48]"
-                            : "text-[#64748B] font-medium"
-                        }`}
-                      >
-                        {row.kpis.pendingFollowUp.toLocaleString("en-IN")}
-                      </td>
+                          {/* PENDING FOLLOW-UP */}
+                          <td
+                            className={`py-3.5 px-4 text-right font-mono tabular-nums text-[13.5px] border-r-[1.5px] border-[#0F172A] whitespace-nowrap ${
+                              hasPending
+                                ? "bg-[#FFE4E6] text-[#BE123C] font-bold shadow-[inset_4px_0_0_#E11D48]"
+                                : "text-[#64748B] font-medium"
+                            }`}
+                          >
+                            {row.kpis.pendingFollowUp.toLocaleString("en-IN")}
+                          </td>
+                        </>
+                      )}
 
                       {/* SINGLE ACTIONS ▾ DROPDOWN (NO LINELIST) */}
                       <td

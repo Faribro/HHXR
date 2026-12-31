@@ -10,6 +10,10 @@ interface KpiSummaryBarProps {
 
 export default function KpiSummaryBar({ kpis, isLoading }: KpiSummaryBarProps) {
   const pct = Math.max(0, Math.min(100, kpis.syncPercent));
+  const hasRealPdf = kpis.availablePdfFiles !== null && kpis.availablePdfFiles !== undefined;
+  const hasRealDcm = kpis.availableDcmFiles !== null && kpis.availableDcmFiles !== undefined;
+  const pdfDisplay = hasRealPdf ? kpis.availablePdfFiles!.toLocaleString("en-IN") : "—";
+  const dcmDisplay = hasRealDcm ? kpis.availableDcmFiles!.toLocaleString("en-IN") : "—";
 
   return (
     <section
@@ -30,12 +34,12 @@ export default function KpiSummaryBar({ kpis, isLoading }: KpiSummaryBarProps) {
           <div className="text-right text-[10.5px] font-semibold leading-tight tabular-nums">
             {kpis.missingTotal > 0 ? (
               <div className="text-[#B45309]">
-                {kpis.missingTotal.toLocaleString("en-IN")} pending ·
+                {kpis.missingTotal.toLocaleString("en-IN")} pending &middot;
               </div>
             ) : (
               <div className="text-[#047857]">Live Drive Total</div>
             )}
-            <div className="text-[#334155]">{pct}% of Target</div>
+            <div className="text-[#334155]">{pct}% complete</div>
           </div>
         </div>
         <div className="h-[6px] w-full border border-[#0F172A] bg-white overflow-hidden">
@@ -46,13 +50,13 @@ export default function KpiSummaryBar({ kpis, isLoading }: KpiSummaryBarProps) {
         </div>
       </div>
 
-      {/* Col 2: Ready in Drive */}
+      {/* Col 2: Complete Encounters in Drive */}
       <div className="bg-[#ECFDF5] px-4 py-3.5 flex flex-col justify-between gap-2 sm:border-b-[1.5px] lg:border-b-0 border-[#0F172A]">
         <div className="font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] text-[#065F46]">
-          Ready in Drive
+          Complete Encounters
         </div>
         <div className="text-[28px] leading-none font-extrabold tracking-tight text-[#0F172A] tabular-nums font-mono">
-          {kpis.readyInDrive.toLocaleString("en-IN")}
+          {(kpis.readyEncounters ?? kpis.readyInDrive).toLocaleString("en-IN")}
         </div>
         <p className="text-[11px] font-semibold text-[#047857] truncate tabular-nums">
           {kpis.childBreakdownLabel}
@@ -65,7 +69,7 @@ export default function KpiSummaryBar({ kpis, isLoading }: KpiSummaryBarProps) {
           PDF Reports (.pdf)
         </div>
         <div className="text-[28px] leading-none font-extrabold tracking-tight text-[#0F172A] tabular-nums font-mono">
-          {kpis.pdfCount.toLocaleString("en-IN")}
+          {pdfDisplay}
         </div>
         <p className="text-[11px] font-semibold text-[#BE123C] truncate tabular-nums">
           {kpis.pdfBreakdownLabel}
@@ -78,7 +82,7 @@ export default function KpiSummaryBar({ kpis, isLoading }: KpiSummaryBarProps) {
           DICOM Scans (.dcm)
         </div>
         <div className="text-[28px] leading-none font-extrabold tracking-tight text-[#0F172A] tabular-nums font-mono">
-          {kpis.dcmCount.toLocaleString("en-IN")}
+          {dcmDisplay}
         </div>
         <p className="text-[11px] font-semibold text-[#4338CA] truncate tabular-nums">
           {kpis.dcmBreakdownLabel}

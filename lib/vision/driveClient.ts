@@ -26,6 +26,11 @@ export interface DriveChangesResult {
   nextPageToken?: string
 }
 
+export interface DriveStorageQuota {
+  usageBytes: number
+  limitBytes: number
+}
+
 export interface DriveClientAdapter {
   isConfigured(): boolean
   listChildren(folderId: string): Promise<DriveItem[]>
@@ -34,6 +39,7 @@ export interface DriveClientAdapter {
   getStartPageToken(): Promise<string>
   getChangesSince(pageToken: string): Promise<DriveChangesResult>
   streamFile(fileId: string, rangeHeader?: string | null): Promise<Response>
+  getStorageQuota?(): Promise<DriveStorageQuota | null>
 }
 
 let testAdapter: DriveClientAdapter | null = null
@@ -248,6 +254,27 @@ const realAdapter: DriveClientAdapter = {
       cache: 'no-store',
     })
   },
+
+  async getStorageQuota(): Promise<DriveStorageQuota | null> {
+    try {
+      const token = await getAccessToken()
+      const res = await fetchWithRetry(`${DRIVE_API_BASE}/about?fields=storageQuota(usage,limit)`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+      }, 2)
+      if (!res.ok) return null
+      const json = (await res.json()) as { storageQuota?: { usage?: string; limit?: string } }
+      const usageBytes = Number(json.storageQuota?.usage || '0')
+      const limitBytes = Number(json.storageQuota?.limit || '0')
+      if (!Number.isFinite(usageBytes) || usageBytes < 0) return null
+      return {
+        usageBytes,
+        limitBytes: Number.isFinite(limitBytes) && limitBytes > 0 ? limitBytes : 0,
+      }
+    } catch {
+      return null
+    }
+  },
 }
 
 function activeAdapter(): DriveClientAdapter {
@@ -276,6 +303,21 @@ export async function getStartPageToken(): Promise<string> {
 
 export async function getChangesSince(pageToken: string): Promise<DriveChangesResult> {
   return activeAdapter().getChangesSince(pageToken)
+}
+
+let cachedQuota: { fetchedAt: number; value: DriveStorageQuota | null } | null = null
+const QUOTA_TTL_MS = 10 * 60 * 1000
+
+export async function getDriveStorageQuota(): Promise<DriveStorageQuota | null> {
+  if (testAdapter) {
+    return testAdapter.getStorageQuota ? testAdapter.getStorageQuota() : null
+  }
+  if (cachedQuota && Date.now() - cachedQuota.fetchedAt < QUOTA_TTL_MS) {
+    return cachedQuota.value
+  }
+  const value = activeAdapter().getStorageQuota ? await activeAdapter().getStorageQuota!() : null
+  cachedQuota = { fetchedAt: Date.now(), value }
+  return value
 }
 
 export async function streamDriveFile(fileId: string, rangeHeader?: string | null): Promise<Response> {

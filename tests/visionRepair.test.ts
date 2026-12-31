@@ -288,7 +288,7 @@ test("SamadhaanDashboard, MissingFilesCard, and Vision API routes uphold error/a
   );
   assert.match(dashboardSrc, /role="alert"/);
   assert.match(dashboardSrc, /Retry/);
-  assert.match(dashboardSrc, /if \(!tree \|\| tree\.crawlState !== 'indexing'\) return/);
+  assert.match(dashboardSrc, /if \(!tree \|\| tree\.crawlState !== 'indexing'\)/);
   assert.ok(!dashboardSrc.includes("tree.indexedNodes > 0"));
   assert.match(dashboardSrc, /!error && sortedFolders\.length === 0/);
 

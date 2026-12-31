@@ -5,7 +5,8 @@ import type { DriveTreeResponse } from "@/lib/vision/driveIndex";
 
 interface TelemetryCardProps {
   telemetry: DriveTreeResponse["telemetry"];
-  syncPercent: number;
+  crawlState?: DriveTreeResponse["crawlState"];
+  syncPercent?: number;
 }
 
 function formatBytes(bytes: number): string {
@@ -32,13 +33,31 @@ function formatSyncTime(iso: string | null): string {
   });
 }
 
-export default function TelemetryCard({ telemetry, syncPercent }: TelemetryCardProps) {
-  // Strictly derived from live Drive/Sheet sync completion (zero hardcoded numbers)
-  const gaugePercent = Number.isFinite(syncPercent)
-    ? Math.max(0, Math.min(100, syncPercent))
-    : 0;
+export default function TelemetryCard({ telemetry, crawlState }: TelemetryCardProps) {
+  const usage = telemetry.storageUsedBytes ?? telemetry.totalStorageBytes ?? 0;
+  const limit = telemetry.storageLimitBytes ?? 0;
+  const hasQuotaPct =
+    typeof telemetry.quotaPercent === "number" &&
+    Number.isFinite(telemetry.quotaPercent) &&
+    limit > 0;
+  const hasAnyData = usage > 0 || telemetry.indexedNodeCount > 0;
+
+  // Never display a misleading Tracker Sheets % alongside 0 B / 0 Nodes
+  const gaugePercent = hasQuotaPct ? Math.max(0, Math.min(100, telemetry.quotaPercent!)) : 0;
   const circumference = 2 * Math.PI * 24;
   const dashOffset = circumference * (1 - gaugePercent / 100);
+
+  const storageLabel =
+    limit > 0
+      ? `${formatBytes(usage)} / ${formatBytes(limit)}`
+      : usage > 0
+      ? formatBytes(usage)
+      : "—";
+
+  const nodesLabel =
+    telemetry.indexedNodeCount > 0
+      ? telemetry.indexedNodeCount.toLocaleString("en-IN")
+      : "—";
 
   return (
     <section
@@ -58,39 +77,41 @@ export default function TelemetryCard({ telemetry, syncPercent }: TelemetryCardP
         <div className="relative h-14 w-14 shrink-0">
           <svg viewBox="0 0 60 60" className="h-14 w-14 -rotate-90" aria-hidden="true">
             <circle cx="30" cy="30" r="24" fill="none" stroke="#E2E8F0" strokeWidth="7" />
-            <circle
-              cx="30"
-              cy="30"
-              r="24"
-              fill="none"
-              stroke="#0F172A"
-              strokeWidth="7"
-              strokeDasharray={circumference}
-              strokeDashoffset={dashOffset}
-              strokeLinecap="butt"
-            />
+            {hasQuotaPct && (
+              <circle
+                cx="30"
+                cy="30"
+                r="24"
+                fill="none"
+                stroke="#0F172A"
+                strokeWidth="7"
+                strokeDasharray={circumference}
+                strokeDashoffset={dashOffset}
+                strokeLinecap="butt"
+              />
+            )}
           </svg>
           <span className="absolute inset-0 flex items-center justify-center font-mono text-[10px] font-extrabold text-[#0F172A] tabular-nums">
-            {Math.round(gaugePercent)}%
+            {hasQuotaPct ? `${Math.round(gaugePercent)}%` : "—"}
           </span>
         </div>
 
         <div className="grid flex-1 grid-cols-3 gap-2">
           <div>
-            <div className="text-sm font-extrabold font-mono text-[#0F172A] tabular-nums">
-              {formatBytes(telemetry.totalStorageBytes)}
+            <div className="text-[12.5px] font-extrabold font-mono text-[#0F172A] tabular-nums leading-tight">
+              {storageLabel}
             </div>
             <div className="text-[10.5px] font-semibold text-[#64748B]">Storage</div>
           </div>
           <div>
             <div className="text-sm font-extrabold font-mono text-[#0F172A] tabular-nums">
-              {telemetry.indexedNodeCount.toLocaleString("en-IN")}
+              {nodesLabel}
             </div>
             <div className="text-[10.5px] font-semibold text-[#64748B]">Nodes</div>
           </div>
           <div>
             <div className="text-sm font-extrabold font-mono text-[#0F172A] tabular-nums">
-              {telemetry.brokenLinksCount}
+              {hasAnyData ? telemetry.brokenLinksCount : "—"}
             </div>
             <div className="text-[10.5px] font-semibold text-[#64748B]">Broken</div>
           </div>
@@ -100,7 +121,11 @@ export default function TelemetryCard({ telemetry, syncPercent }: TelemetryCardP
       <div className="px-4 py-2 border-t border-[#E2E8F0] bg-[#F8FAFC] text-[10.5px] font-mono font-medium text-[#475569] tabular-nums">
         {telemetry.lastSyncedAt
           ? `Last sync: ${formatSyncTime(telemetry.lastSyncedAt)}`
-          : `Indexing… (${telemetry.indexedNodeCount.toLocaleString("en-IN")} nodes)`}
+          : crawlState === "error"
+          ? "Index paused — click Retry Index to refresh"
+          : hasAnyData
+          ? `Indexing… (${telemetry.indexedNodeCount.toLocaleString("en-IN")} nodes)`
+          : "Awaiting Drive file index"}
       </div>
     </section>
   );

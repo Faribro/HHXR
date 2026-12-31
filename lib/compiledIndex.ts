@@ -398,6 +398,8 @@ export function buildCompiledDashboardIndex(
         status: state.manifest.status,
         kpis: yearKpis,
         lastSyncedAt: state.manifest.lastSyncedAt,
+        ...(state.manifest.errorCode ? { errorCode: state.manifest.errorCode } : {}),
+        ...(state.manifest.stale ? { stale: true } : {}),
       });
 
       const monthlySeries: MonthlySeriesPoint[] = [];

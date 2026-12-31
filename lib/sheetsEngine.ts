@@ -55,7 +55,12 @@ import {
   isSpmLinelistTabName,
 } from "./driveDiscovery";
 import { getEnvConfig } from "./env";
-import { googleApiFetch } from "./googleAuth";
+import {
+  classifyGoogleFetchError,
+  googleApiFetch,
+  isRetryableGoogleError,
+  type GoogleErrorCode,
+} from "./googleAuth";
 
 interface SheetMetadataResponse {
   sheets?: Array<{
@@ -701,6 +706,47 @@ function buildDemoCache(): EngineCache {
   };
 }
 
+export function resolveStateSyncFallback(
+  prev: CachedStateData | undefined,
+  manifest: StateManifest,
+  err: unknown
+): { state: CachedStateData; errorCode: GoogleErrorCode; staleServed: boolean } {
+  const errMsg = err instanceof Error ? err.message : "Sheet sync failed";
+  const errorCode = classifyGoogleFetchError(err);
+  if (prev && prev.records.length > 0) {
+    return {
+      state: {
+        ...prev,
+        manifest: {
+          ...prev.manifest,
+          status: "partial",
+          error: errMsg,
+          errorCode,
+          stale: true,
+        },
+      },
+      errorCode,
+      staleServed: true,
+    };
+  }
+  return {
+    state: {
+      manifest: {
+        ...manifest,
+        status: "error",
+        error: errMsg,
+        errorCode,
+        stale: false,
+      },
+      records: [],
+      spmHeaderMap: new Map(),
+      spmTabName: null,
+    },
+    errorCode,
+    staleServed: false,
+  };
+}
+
 export async function syncLiveSheets(force = false): Promise<EngineCache> {
   const env = getEnvConfig();
   if (!force && store.memoryCache && store.memoryCache.expiresAt > Date.now()) {
@@ -728,7 +774,7 @@ export async function syncLiveSheets(force = false): Promise<EngineCache> {
       const states = new Map<string, CachedStateData>();
       let hadStateErrors = false;
 
-      // Process 2 states at a time with exponential backoff retry on transient 429/5xx/timeout
+      // Process 2 states at a time with exponential backoff retry on transient 429/5xx/timeout/network drops
       const CONCURRENCY = 2;
       for (let i = 0; i < manifests.length; i += CONCURRENCY) {
         const batch = manifests.slice(i, i + CONCURRENCY);
@@ -750,9 +796,10 @@ export async function syncLiveSheets(force = false): Promise<EngineCache> {
                 break;
               } catch (err) {
                 lastErr = err;
-                const msg = err instanceof Error ? err.message : String(err);
-                if (attempt < 2 && /429|5\d\d|quota|rate|timeout|ECONNRESET/i.test(msg)) {
-                  await new Promise((r) => setTimeout(r, 2000 * Math.pow(2, attempt)));
+                if (attempt < 2 && isRetryableGoogleError(err)) {
+                  await new Promise((r) =>
+                    setTimeout(r, 1500 * Math.pow(2, attempt) + Math.floor(Math.random() * 400))
+                  );
                   continue;
                 }
                 break;
@@ -760,30 +807,18 @@ export async function syncLiveSheets(force = false): Promise<EngineCache> {
             }
             if (lastErr) {
               hadStateErrors = true;
-              const errMsg = lastErr instanceof Error ? lastErr.message : "Sheet sync failed";
-              console.warn(`[HHXR_ENGINE] State ${code} sync failed (preserving prior cache if available):`, errMsg);
               const prev = store.memoryCache?.states.get(code);
-              if (prev && prev.records.length > 0) {
-                states.set(code, {
-                  ...prev,
-                  manifest: {
-                    ...prev.manifest,
-                    status: "partial",
-                    error: errMsg,
-                  },
-                });
-              } else {
-                states.set(code, {
-                  manifest: {
-                    ...manifest,
-                    status: "error",
-                    error: errMsg,
-                  },
-                  records: [],
-                  spmHeaderMap: new Map(),
-                  spmTabName: null,
-                });
-              }
+              const fallback = resolveStateSyncFallback(prev, manifest, lastErr);
+              states.set(code, fallback.state);
+              console.warn(
+                JSON.stringify({
+                  event: "hhxr_state_sync_failed",
+                  stateCode: code,
+                  errorCode: fallback.errorCode,
+                  staleServed: fallback.staleServed,
+                  timestamp: new Date().toISOString(),
+                })
+              );
             }
           })
         );
@@ -794,15 +829,15 @@ export async function syncLiveSheets(force = false): Promise<EngineCache> {
         states,
         dataSource: "sheets",
         lastSyncedAt: syncedAt,
-        // Wait past Google Sheets' 60s rolling quota window before retrying partial errors
-        expiresAt: Date.now() + (hadStateErrors ? 65_000 : env.sheetsCacheTtlMs),
+        // Fast 30s retry when any state errored; full cache TTL only on clean 8/8 sync
+        expiresAt: Date.now() + (hadStateErrors ? 30_000 : env.sheetsCacheTtlMs),
       };
       store.memoryCache = next;
 
       // Single-pass O(1) index build once per sync
       const compiled = buildCompiledDashboardIndex(states.values(), "sheets", syncedAt);
       store.compiledIndex = compiled;
-      store.compiledExpiresAt = Date.now() + (hadStateErrors ? 65_000 : SOFT_TTL_MS);
+      store.compiledExpiresAt = Date.now() + (hadStateErrors ? 30_000 : SOFT_TTL_MS);
       store.lastReadSource = "live";
 
       if (!hadStateErrors) {

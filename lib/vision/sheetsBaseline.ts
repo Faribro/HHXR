@@ -102,76 +102,109 @@ export async function getLiveTrackerBaselinesWithStatus(): Promise<BaselinesFetc
     return { baselines: out, warnings }
   }
 
-  await Promise.all(
-    configs.map(async (cfg) => {
-      const label = (cfg.name || cfg.id).trim()
-      try {
-        const range = encodeURIComponent("'Overall Summary'!A5:S16")
+  // Fetch sequentially with retry/backoff to stay well under Google Sheets 60 reads/min quota
+  const SUMMARY_TABS = ['Overall Summary', 'Summary']
+  for (const cfg of configs) {
+    const label = (cfg.name || cfg.id).trim()
+    try {
+      let rows: unknown[][] = []
+      let lastStatus = 0
+      for (const tab of SUMMARY_TABS) {
+        const range = encodeURIComponent(`'${tab}'!A5:S16`)
         const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(cfg.id)}/values/${range}?valueRenderOption=UNFORMATTED_VALUE`
-        const res = await fetch(url, {
-          headers: { Authorization: `Bearer ${token}` },
-          cache: 'no-store',
-        })
-        if (!res.ok) {
-          warnings.push(`${label.toUpperCase()} tracker sheet returned HTTP ${res.status}.`)
-          return
+        let res: Response | null = null
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            res = await fetch(url, {
+              headers: { Authorization: `Bearer ${token}` },
+              cache: 'no-store',
+              signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(20_000) : undefined,
+            })
+          } catch {
+            if (attempt < 2) {
+              await new Promise((r) => setTimeout(r, 800 * Math.pow(2, attempt)))
+              continue
+            }
+            res = null
+          }
+          if (res && (res.status === 429 || res.status >= 500) && attempt < 2) {
+            const retryAfter = Number(res.headers.get('retry-after') || '0')
+            const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(10_000, retryAfter * 1000) : 1000 * Math.pow(2, attempt)
+            await new Promise((r) => setTimeout(r, waitMs))
+            continue
+          }
+          break
         }
-        const json = (await res.json()) as { values?: unknown[][] }
-        const rows = json.values || []
-        const row = rows[0]
-        if (!row || row.length < 12) {
-          warnings.push(`${label.toUpperCase()} tracker sheet Overall Summary Row 5 is incomplete.`)
-          return
+        if (!res) {
+          lastStatus = 0
+          continue
         }
-
-        // Overall Summary Row 5 schema (0-indexed):
-        // 4: Conducted | 5: Suspected | 6: TB Positive | 9: Ready in Drive
-        // 10: Cannot Find Anywhere (Missing) | 11: Extra Records in Drive
-        // 17: Total Missing X-Rays (DCM) | 18: Total Missing Reports (PDF)
-        const conducted = parseNum(row[4])
-        const tbSuspected = parseNum(row[5])
-        const tbPositive = parseNum(row[6])
-        const ready = parseNum(row[9])
-        const missingTotal = parseNum(row[10])
-        const extras = parseNum(row[11])
-        const missingDcm = row.length > 17 ? parseNum(row[17]) : 0
-        const missingPdf = row.length > 18 ? parseNum(row[18]) : 0
-        const matchedReady = Math.max(0, ready - extras)
-
-        const monthly: MonthlyBaselineBucket[] = []
-        for (const mRow of rows.slice(1)) {
-          const parsedM = parseSheetMonth(mRow?.[0])
-          if (!parsedM) continue
-          monthly.push({
-            key: parsedM.key,
-            label: parsedM.label,
-            conducted: parseNum(mRow?.[4]),
-            ready: parseNum(mRow?.[9]),
-          })
+        lastStatus = res.status
+        if (res.ok) {
+          const json = (await res.json()) as { values?: unknown[][] }
+          rows = json.values || []
+          break
         }
-
-        const key = label.toUpperCase()
-        out.set(key, {
-          partnerKey: key,
-          sheetId: cfg.id,
-          sheetUrl: `https://docs.google.com/spreadsheets/d/${encodeURIComponent(cfg.id)}/edit`,
-          conducted,
-          ready,
-          matchedReady,
-          extras,
-          missingTotal,
-          missingDcm,
-          missingPdf,
-          tbSuspected,
-          tbPositive,
-          monthly,
-        })
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'fetch error'
-        warnings.push(`${label.toUpperCase()} tracker sheet failed: ${msg}`)
+        if (res.status !== 400) break
       }
-    })
-  )
+
+      if (rows.length === 0) {
+        warnings.push(`${label.toUpperCase()} tracker sheet returned ${lastStatus ? `HTTP ${lastStatus}` : 'network error'}.`)
+        continue
+      }
+      const row = rows[0]
+      if (!row || row.length < 12) {
+        warnings.push(`${label.toUpperCase()} tracker sheet Overall Summary Row 5 is incomplete.`)
+        continue
+      }
+
+      // Overall Summary Row 5 schema (0-indexed):
+      // 4: Conducted | 5: Suspected | 6: TB Positive | 9: Ready in Drive
+      // 10: Cannot Find Anywhere (Missing) | 11: Extra Records in Drive
+      // 17: Total Missing X-Rays (DCM) | 18: Total Missing Reports (PDF)
+      const conducted = parseNum(row[4])
+      const tbSuspected = parseNum(row[5])
+      const tbPositive = parseNum(row[6])
+      const ready = parseNum(row[9])
+      const missingTotal = parseNum(row[10])
+      const extras = parseNum(row[11])
+      const missingDcm = row.length > 17 ? parseNum(row[17]) : 0
+      const missingPdf = row.length > 18 ? parseNum(row[18]) : 0
+      const matchedReady = Math.max(0, ready - extras)
+
+      const monthly: MonthlyBaselineBucket[] = []
+      for (const mRow of rows.slice(1)) {
+        const parsedM = parseSheetMonth(mRow?.[0])
+        if (!parsedM) continue
+        monthly.push({
+          key: parsedM.key,
+          label: parsedM.label,
+          conducted: parseNum(mRow?.[4]),
+          ready: parseNum(mRow?.[9]),
+        })
+      }
+
+      const key = label.toUpperCase()
+      out.set(key, {
+        partnerKey: key,
+        sheetId: cfg.id,
+        sheetUrl: `https://docs.google.com/spreadsheets/d/${encodeURIComponent(cfg.id)}/edit`,
+        conducted,
+        ready,
+        matchedReady,
+        extras,
+        missingTotal,
+        missingDcm,
+        missingPdf,
+        tbSuspected,
+        tbPositive,
+        monthly,
+      })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'fetch error'
+      warnings.push(`${label.toUpperCase()} tracker sheet failed: ${msg}`)
+    }
+  }
 
   const data: BaselinesFetchResult = { baselines: out, warnings }
   cachedBaselines = {

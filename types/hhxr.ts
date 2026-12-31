@@ -26,6 +26,8 @@ export interface StateManifest {
   status: "connected" | "partial" | "missing_sheets" | "error";
   lastSyncedAt: string | null;
   error?: string;
+  errorCode?: "QUOTA_429" | "TIMEOUT" | "PARSE_ERROR" | "DISCOVERY_FAILED";
+  stale?: boolean;
 }
 
 export interface CascadeKpis {
@@ -136,6 +138,8 @@ export interface StateSummaryRow {
   status: StateManifest["status"];
   kpis: CascadeKpis;
   lastSyncedAt: string | null;
+  errorCode?: StateManifest["errorCode"];
+  stale?: boolean;
 }
 
 export interface MonthSummaryCard {

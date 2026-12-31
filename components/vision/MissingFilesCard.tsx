@@ -15,10 +15,12 @@ export default function MissingFilesCard({
   entries,
   totalMissing,
   totalConducted,
-  totalReady,
 }: MissingFilesCardProps) {
   const totalDcmMiss = entries.reduce((acc, e) => acc + e.missingDcm, 0);
   const totalPdfMiss = entries.reduce((acc, e) => acc + e.missingPdf, 0);
+  const totalMissingFiles = totalDcmMiss + totalPdfMiss;
+  // Pass 64D invariant: conductedEncounters - completeEncounters === missingEncounters ALWAYS
+  const completeEncounters = Math.max(0, totalConducted - totalMissing);
 
   return (
     <section
@@ -47,8 +49,11 @@ export default function MissingFilesCard({
           <div className={`grid gap-3 ${entries.length >= 2 ? "grid-cols-2" : "grid-cols-1"}`}>
             {entries.slice(0, 4).map((entry, idx) => {
               const isFirst = idx % 2 === 0;
-              const accentTop = isFirst ? "border-t-[4px] border-t-[#F59E0B]" : "border-t-[4px] border-t-[#E11D48]";
+              const accentTop = isFirst
+                ? "border-t-[4px] border-t-[#F59E0B]"
+                : "border-t-[4px] border-t-[#E11D48]";
               const totalColor = isFirst ? "text-[#B45309]" : "text-[#BE123C]";
+              const entryMissingFiles = entry.missingDcm + entry.missingPdf;
 
               return (
                 <div
@@ -59,11 +64,20 @@ export default function MissingFilesCard({
                     <span className="inline-flex items-center rounded-[2px] bg-[#0B3C68] px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-[0.05em] text-white whitespace-nowrap">
                       {entry.name} MISSING
                     </span>
-                    <div className={`mt-2 text-[17px] leading-tight font-extrabold font-mono tabular-nums ${totalColor}`}>
+                    <div
+                      className={`mt-2 text-[16px] leading-tight font-extrabold font-mono tabular-nums ${totalColor}`}
+                    >
                       {entry.hasTargetBaseline
-                        ? `${entry.missingTotal.toLocaleString("en-IN")} FILES`
+                        ? `${entry.missingTotal.toLocaleString("en-IN")} ENCOUNTERS`
                         : "Baseline unavailable"}
                     </div>
+                    {entry.hasTargetBaseline && entryMissingFiles > 0 && (
+                      <div className="mt-0.5 text-[10px] font-semibold text-[#475569] tabular-nums">
+                        {entryMissingFiles.toLocaleString("en-IN")} missing files (
+                        {entry.missingDcm.toLocaleString("en-IN")} DCM &bull;{" "}
+                        {entry.missingPdf.toLocaleString("en-IN")} PDF)
+                      </div>
+                    )}
                   </div>
 
                   {entry.hasTargetBaseline ? (
@@ -91,7 +105,7 @@ export default function MissingFilesCard({
                     </>
                   ) : (
                     <div className="text-[10.5px] font-medium text-[#64748B]">
-                      Tracker Sheet baseline unavailable for {entry.name}.
+                      Tracker Sheet baseline not configured for {entry.name}.
                     </div>
                   )}
                 </div>
@@ -103,18 +117,18 @@ export default function MissingFilesCard({
         <div className="mt-3 pt-2.5 border-t border-[#E2E8F0] space-y-1 text-[10.5px] font-medium text-[#475569] tabular-nums">
           <div>
             {totalConducted.toLocaleString("en-IN")} conducted &minus;{" "}
-            {totalReady.toLocaleString("en-IN")} ready ={" "}
+            {completeEncounters.toLocaleString("en-IN")} complete ={" "}
             <strong className="text-[#0F172A]">
               {totalMissing.toLocaleString("en-IN")} encounters missing &ge;1 file
             </strong>
           </div>
           <div className="text-[10px] text-[#64748B]">
-            Per-modality gap:{" "}
+            Total missing files:{" "}
             <strong className="text-[#0F172A]">
-              {totalDcmMiss.toLocaleString("en-IN")} DCM &bull;{" "}
-              {totalPdfMiss.toLocaleString("en-IN")} PDF
+              {totalMissingFiles.toLocaleString("en-IN")} ({totalDcmMiss.toLocaleString("en-IN")} DCM &bull;{" "}
+              {totalPdfMiss.toLocaleString("en-IN")} PDF)
             </strong>{" "}
-            (an encounter may be missing both)
+            &mdash; an encounter may be missing both.
           </div>
         </div>
       </div>

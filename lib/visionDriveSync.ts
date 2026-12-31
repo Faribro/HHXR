@@ -264,10 +264,51 @@ export async function runVisionDeltaSync(force = false): Promise<{
   }
 }
 
+export const STALE_INDEXING_TIMEOUT_MS = 25_000;
+
+export function resolveVisionCrawlState(
+  store: VisionIndexStore,
+  nowMs = Date.now()
+): { crawlState: "idle" | "indexing" | "ready" | "error"; crawlError?: string } {
+  if (store.index) return { crawlState: "ready" };
+  if (store.progress.phase === "error") {
+    return { crawlState: "error", crawlError: store.progress.error || "Drive indexing failed." };
+  }
+  if (store.progress.phase === "scanning" || store.progress.phase === "rolling_up") {
+    const started = store.progress.startedAtMs || 0;
+    if (started > 0 && nowMs - started > STALE_INDEXING_TIMEOUT_MS) {
+      store.progress = {
+        ...store.progress,
+        phase: "error",
+        error: "Drive indexing paused/timed out. Click Retry Index to run inside an active request.",
+      };
+      store.inFlightSync = null;
+      return { crawlState: "error", crawlError: store.progress.error };
+    }
+    return { crawlState: "indexing" };
+  }
+  return { crawlState: "idle" };
+}
+
 export function triggerBackgroundVisionSyncIfNeeded(): void {
   const store = ensureVisionIndexLoaded();
+  if (store.index) return;
+  // On Cloud Run with --cpu-throttling, unawaited background promises freeze between requests.
+  // Never spawn an unawaited crawl in managed K_SERVICE runtime; let Retry Index run synchronously.
+  if (process.env.K_SERVICE) {
+    if (store.progress.phase !== "error") {
+      resolveVisionCrawlState(store);
+    }
+    return;
+  }
   if (store.inFlightSync) return;
-  if (!store.index && getDriveRootFolderId()) {
+  if (getDriveRootFolderId()) {
+    store.progress = {
+      ...store.progress,
+      phase: "scanning",
+      startedAtMs: Date.now(),
+      error: undefined,
+    };
     const p = runVisionFullBaselineScan()
       .then((r) => r.index)
       .catch((err) => {

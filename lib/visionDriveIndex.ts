@@ -68,6 +68,7 @@ export interface VisionScanProgress {
   http403Count: number;
   http429Count: number;
   elapsedMs: number;
+  startedAtMs?: number;
   error?: string;
 }
 
